@@ -8,13 +8,19 @@ import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
+from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from utf.tarl.authority import AuthorityClaim, AuthorityIssuer, AuthorityVerifier
 from utf.thirsty_lang import shield
-from utf.thirsty_lang.shield import ShieldDenied, ShieldRun, stdout_grant
+from utf.thirsty_lang.shield import (
+    ShieldDenied,
+    ShieldRun,
+    stdout_grant,
+    stop_shield_run,
+)
 
 SOURCE = 'module status: governed\nshield {\n    pour "ready"\n}\n'
 SITE = (2, 1)
@@ -30,13 +36,15 @@ def credential():
     )
 
 
-def new_run(credential, directory, sink):
+def new_run(credential, directory, sink, *, run_id=None):
     encoded, key = credential
     claim = AuthorityClaim.from_dict(encoded)
     verifier = AuthorityVerifier().add_ed25519_key(claim.key_id, key)
     result = verifier.verify(claim)
     assert result.valid
-    return ShieldRun(SOURCE, SITE, result.authority, sink, state_dir=directory)
+    return ShieldRun(
+        SOURCE, SITE, result.authority, sink, state_dir=directory, run_id=run_id
+    )
 
 
 def crash_in_sink(credential, directory):
@@ -141,8 +149,8 @@ def test_stop_during_reservation_rolls_back_the_provisional_spend(
     reserve = shield._reserve_grant
 
     @contextmanager
-    def wait_before_handoff(directory, spend_id):
-        with reserve(directory, spend_id) as fresh:
+    def wait_before_handoff(directory, spend_id, run_id):
+        with reserve(directory, spend_id, run_id) as fresh:
             reserved.set()
             assert resume.wait(20)
             yield fresh
@@ -171,8 +179,8 @@ def test_uncertain_commit_acknowledgement_never_reaches_sink(
     reserve = shield._reserve_grant
 
     @contextmanager
-    def lose_acknowledgement(directory, spend_id):
-        with reserve(directory, spend_id) as fresh:
+    def lose_acknowledgement(directory, spend_id, run_id):
+        with reserve(directory, spend_id, run_id) as fresh:
             yield fresh
         raise sqlite3.OperationalError("lost acknowledgement")
 
@@ -185,6 +193,40 @@ def test_uncertain_commit_acknowledgement_never_reaches_sink(
     with new_run(credential, tmp_path, sink) as restarted:
         with pytest.raises(ShieldDenied, match="already spent"):
             restarted.dispatch("ready", lambda: True)
+    assert sink.getvalue() == b""
+
+
+def test_stop_upgrades_previous_ledger_without_losing_spends(credential, tmp_path):
+    ledger = tmp_path / "stdout.sqlite3"
+    with new_run(credential, tmp_path, io.BytesIO()) as run:
+        run.dispatch("ready", lambda: True)
+    with closing(sqlite3.connect(ledger)) as db, db:
+        db.execute("DROP TABLE stopped_runs")
+        db.execute("PRAGMA user_version = 0")
+    stopped_id = uuid4().hex
+    stop_shield_run(stopped_id, state_dir=tmp_path)
+    sink = io.BytesIO()
+    with new_run(credential, tmp_path, sink, run_id=stopped_id) as stopped:
+        with pytest.raises(ShieldDenied, match="stopped by operator"):
+            stopped.dispatch("other", lambda: True)
+    with new_run(credential, tmp_path, sink, run_id=uuid4().hex) as independent:
+        with pytest.raises(ShieldDenied, match="already spent"):
+            independent.dispatch("ready", lambda: True)
+        independent.dispatch("other", lambda: True)
+    assert sink.getvalue() == b"other\n"
+
+
+def test_damaged_operator_state_does_not_reopen_a_stopped_run(credential, tmp_path):
+    run_id = uuid4().hex
+    stop_shield_run(run_id, state_dir=tmp_path)
+    with closing(sqlite3.connect(tmp_path / "stdout.sqlite3")) as db, db:
+        db.execute("DROP TABLE stopped_runs")
+    with pytest.raises(ShieldDenied, match="operator stop unconfirmed"):
+        stop_shield_run(run_id, state_dir=tmp_path)
+    sink = io.BytesIO()
+    with new_run(credential, tmp_path, sink, run_id=run_id) as run:
+        with pytest.raises(ShieldDenied, match="ledger unavailable"):
+            run.dispatch("ready", lambda: True)
     assert sink.getvalue() == b""
 
 

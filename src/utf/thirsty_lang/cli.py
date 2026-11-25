@@ -128,6 +128,9 @@ def main():
             "otherwise a complete schema is derived from the policy"
         ),
     )
+    run_parser.add_argument(
+        "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
+    )
     run_parser.add_argument("--demo", action="store_true", help="Run demo program")
     run_parser.add_argument(
         "--locked",
@@ -283,6 +286,14 @@ def main():
         metavar="FILE",
         help="Trusted shield issuer public key file",
     )
+    js_runner.add_argument(
+        "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
+    )
+
+    shield_stop = subparsers.add_parser(
+        "shield-stop", help="Stop new dispatches for a shield run"
+    )
+    shield_stop.add_argument("run_id", metavar="ID", help="Host-selected shield run ID")
 
     # prove
     prove_parser = subparsers.add_parser(
@@ -392,6 +403,8 @@ def main():
             cmd_build(args)
         elif args.command == "run-js":
             cmd_run_js(args)
+        elif args.command == "shield-stop":
+            cmd_shield_stop(args)
         elif args.command == "prove":
             cmd_prove(args)
         elif args.command == "explain-denial":
@@ -549,6 +562,7 @@ def _cmd_run(args, resources):
     from utf.thirsty_lang.shield import ShieldDenied, ShieldRun
 
     unsafe_core = getattr(args, "unsafe_core", False)
+    run_id = getattr(args, "shield_run_id", None)
     execution_limits = _execution_limits(args)
     security_options = (
         "locked",
@@ -563,6 +577,7 @@ def _cmd_run(args, resources):
         "hardened",
         "audit_db",
         "require_audit",
+        "shield_run_id",
     )
     if unsafe_core and (
         any(
@@ -626,6 +641,7 @@ result
                 "hardened",
                 "audit_db",
                 "require_audit",
+                "shield_run_id",
             )
             if (
                 locked_imports is not None
@@ -675,6 +691,14 @@ result
         print(bundle.format_all(), file=sys.stderr)
         sys.exit(1)
 
+    shield = module_shield(ast)
+    if run_id is not None and shield is None:
+        print(
+            "Governance denied: --shield-run-id requires a shield module",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     interpreter = Interpreter(
         opt_level=args.opt,
         debug_mode=args.trace,
@@ -688,7 +712,7 @@ result
         interpreter.set_locked(locked_imports)
         print(
             "Lockfile verified. Content integrity checks enabled.",
-            file=sys.stderr if module_shield(ast) is not None else sys.stdout,
+            file=sys.stderr if shield is not None else sys.stdout,
         )
 
     # Governance wiring: bind the authority tag into the governance context,
@@ -802,10 +826,11 @@ result
         runtime.set_archive(archive).set_require_audit(require_audit)
 
     try:
-        shield = module_shield(ast)
         if shield is not None:
             _check_shield_subject(authority, signed)
-            with ShieldRun(source, shield.span[:2], signed, sys.stdout.buffer) as run:
+            with ShieldRun(
+                source, shield.span[:2], signed, sys.stdout.buffer, run_id=run_id
+            ) as run:
                 interpreter.interpret_shield(source, run, mode=args.thirst_level)
             return
         result = interpreter.interpret(ast, mode=args.thirst_level)
@@ -1191,11 +1216,14 @@ def cmd_run_js(args):
     policy = Path(args.policy).read_text(encoding="utf-8")
     expected = _compile_governed_js(ast, text, policy)
     block = module_shield(ast)
+    run_id = getattr(args, "shield_run_id", None)
     if block is not None:
         signed = _read_signed_authority(args)
         try:
             _check_shield_subject(args.authority, signed)
-            with ShieldRun(text, block.span[:2], signed, sys.stdout.buffer) as run:
+            with ShieldRun(
+                text, block.span[:2], signed, sys.stdout.buffer, run_id=run_id
+            ) as run:
                 status = _launch_shield(
                     artifact, expected, text, block.span[:2], policy, run
                 )
@@ -1203,6 +1231,12 @@ def cmd_run_js(args):
             print(f"Governance denied: {error}", file=sys.stderr)
             sys.exit(2)
     else:
+        if run_id is not None:
+            print(
+                "Governance denied: --shield-run-id requires a shield module",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         if getattr(args, "authority_token", None) or getattr(
             args, "authority_key_file", None
         ):
@@ -1213,6 +1247,16 @@ def cmd_run_js(args):
         status = launch_verified(artifact, expected, args.authority)
     if status:
         sys.exit(status)
+
+
+def cmd_shield_stop(args):
+    from utf.thirsty_lang.shield import ShieldDenied, stop_shield_run
+
+    try:
+        stop_shield_run(args.run_id)
+    except ShieldDenied as error:
+        print(f"Governance denied: {error}", file=sys.stderr)
+        sys.exit(2)
 
 
 def _compile_governed_js(ast, source: str, policy: str) -> str:

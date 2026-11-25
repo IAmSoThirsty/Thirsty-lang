@@ -4,6 +4,7 @@ import datetime as dt
 import io
 import os
 import shutil
+import subprocess
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from dataclasses import FrozenInstanceError, replace
 from functools import partial
 from pathlib import Path
 from queue import Queue
+from uuid import uuid4
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -79,6 +81,23 @@ def test_cli_processes_share_one_spend_across_hosts_and_restarts(tmp_path, monke
     verify_hosts(tmp_path, [sys.executable, "-m", "utf.thirsty_lang.cli"], env)
 
 
+@pytest.mark.parametrize("host", ["run", "run-js"])
+def test_cli_run_id_requires_a_shield(host, tmp_path, monkeypatch, capfd):
+    source = tmp_path / "status.thirsty"
+    source.write_text('module status: governed\npour "ready"\n', encoding="utf-8")
+    policy = tmp_path / "stdout.tarl"
+    policy.write_text(ALLOW, encoding="utf-8")
+    path = source if host == "run" else source.with_suffix(".js")
+    argv = ["thirsty", host, str(path), "--policy", str(policy)]
+    monkeypatch.setattr(sys, "argv", [*argv, "--shield-run-id", uuid4().hex])
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 2
+    output = capfd.readouterr()
+    assert output.out == ""
+    assert "--shield-run-id requires a shield module" in output.err
+
+
 @pytest.fixture
 def host_program(tmp_path):
     def program(host, source, policy=ALLOW):
@@ -124,6 +143,17 @@ def host_program(tmp_path):
 @pytest.fixture(params=["reference", "node"])
 def prepare(request, host_program):
     return partial(host_program, request.param)
+
+
+def stop_from_operator_process(run_id):
+    source = Path(__file__).resolve().parents[1] / "src"
+    result = subprocess.run(
+        [sys.executable, "-m", "utf.thirsty_lang.cli", "shield-stop", run_id],
+        env={**os.environ, "PYTHONPATH": str(source)},
+        capture_output=True,
+        timeout=20,
+    )
+    assert (result.returncode, result.stdout, result.stderr) == (0, b"", b"")
 
 
 @pytest.mark.parametrize(
@@ -270,10 +300,11 @@ def test_surrender_leaves_sibling_eligible(prepare):
     assert sink.getvalue() == b"ready\n"
 
 
-@pytest.mark.parametrize("cause", ["operator", "policy"])
+@pytest.mark.parametrize("cause", ["operator", "policy", "operator_process"])
 def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
     execute = prepare(READY)
     authority, _ = signed()
+    run_id = uuid4().hex if cause == "operator_process" else None
     checked = threading.Event()
     release = threading.Event()
     dispatch = ShieldRun.dispatch
@@ -290,7 +321,9 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
     monkeypatch.setattr(ShieldRun, "dispatch", paused_dispatch)
     sink = io.BytesIO()
     with (
-        ShieldRun(READY, SITE, authority, sink, policy_refusal_limit=1) as run,
+        ShieldRun(
+            READY, SITE, authority, sink, policy_refusal_limit=1, run_id=run_id
+        ) as run,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         pending = pool.submit(execute, run)
@@ -298,7 +331,9 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
             assert checked.wait(
                 timeout=30
             ), "worker never reached the authorized handoff"
-            if cause == "operator":
+            if cause == "operator_process":
+                stop_from_operator_process(run_id)
+            elif cause == "operator":
                 pool.submit(run.stop).result(timeout=10)
             else:
                 with pytest.raises(ShieldDenied, match="policy denied"):
@@ -306,7 +341,8 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
                         timeout=10
                     )
             status = run.snapshot()
-            assert status.stopped and status.outcome == "unused"
+            assert status.stopped == (cause != "operator_process")
+            assert status.outcome == "unused"
             assert status.policy_refusals == int(cause == "policy")
         finally:
             release.set()
@@ -322,10 +358,11 @@ def change_issuer(verifier, operation):
         verifier.add_ed25519_key(replacement.key_id, replacement.public_key_bytes())
 
 
-@pytest.mark.parametrize("operation", ["stop", "revoke", "rotate"])
+@pytest.mark.parametrize("operation", ["stop", "revoke", "rotate", "operator_process"])
 def test_revocation_acknowledges_in_flight_write(prepare, operation):
     execute = prepare(READY)
     authority, verifier = signed()
+    run_id = uuid4().hex if operation == "operator_process" else None
     writing = threading.Event()
     release = threading.Event()
 
@@ -338,13 +375,15 @@ def test_revocation_acknowledges_in_flight_write(prepare, operation):
 
     sink = PausingSink()
     with (
-        ShieldRun(READY, SITE, authority, sink) as run,
+        ShieldRun(READY, SITE, authority, sink, run_id=run_id) as run,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         pending = pool.submit(execute, run)
         try:
             assert writing.wait(timeout=30), "trusted sink did not receive the record"
-            if operation == "stop":
+            if operation == "operator_process":
+                stop_from_operator_process(run_id)
+            elif operation == "stop":
                 pool.submit(run.stop).result(timeout=10)
             else:
                 pool.submit(change_issuer, verifier, operation).result(timeout=10)

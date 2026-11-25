@@ -1,4 +1,4 @@
-"""Verify one-use shield output through both launchers of an installed wheel."""
+"""Verify one-use shield output and operator stop through both installed launchers."""
 
 import argparse
 import hashlib
@@ -11,6 +11,7 @@ from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from uuid import uuid4
 
 from utf.tarl import keystore
 from utf.tarl.authority import AuthorityIssuer
@@ -176,6 +177,27 @@ def verify_hosts(work: Path, command: list[str], env: dict[str, str]) -> list[st
                 raise AssertionError(f"Missing shield spend ledger in {state_dir}")
             results.append(
                 "PASS cross-host replay in both directions and simultaneous launches"
+            )
+            stopped, independent = uuid4().hex, uuid4().hex
+            token = issue("operator-stop", expected)
+            check(["shield-stop", stopped], 0, b"", cwd=other_cwd)
+            check(["shield-stop", stopped], 0, b"")
+            invalid = check(["shield-stop", "not-a-run-id"], 2, b"")
+            if b"32 lowercase hexadecimal digits" not in invalid.stderr:
+                raise AssertionError(f"Unexpected invalid ID error: {invalid.stderr!r}")
+            for host in ("run", "run-js", "run", "run-js"):
+                args = [*arguments(host, path, token), "--shield-run-id", stopped]
+                denied = check(args, 2, b"", cwd=other_cwd)
+                if b"shield run stopped by operator" not in denied.stderr:
+                    raise AssertionError(f"Unexpected stop denial: {denied.stderr!r}")
+            check(
+                [*arguments("run-js", path, token), "--shield-run-id", independent],
+                0,
+                b"ready\n",
+            )
+            results.append(
+                "PASS independent operator stop on both hosts and restarts; "
+                "another run with the unused grant still published"
             )
         results.append(f"PASS {name}: both hosts returned {code} and {output!r}")
     return results

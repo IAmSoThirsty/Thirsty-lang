@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
@@ -52,9 +53,23 @@ def stdout_grant(source: str, site: tuple[int, int], text: str) -> str:
     return _grant_prefix(source, site) + hashlib.sha256(_record(text)).hexdigest()
 
 
+def _state_directory(state_dir: str | Path | None) -> Path:
+    if state_dir is None:
+        state_dir = os.environ.get("THIRSTY_SHIELD_STATE_DIR")
+    return (
+        Path(state_dir)
+        if state_dir is not None
+        else Path.home() / ".thirsty-lang" / "shield"
+    )
+
+
+def _validate_run_id(run_id: str) -> None:
+    if type(run_id) is not str or not re.fullmatch("[0-9a-f]{32}", run_id):
+        raise ShieldDenied("shield run ID must be 32 lowercase hexadecimal digits")
+
+
 @contextmanager
-def _reserve_grant(directory: Path, spend_id: bytes) -> Iterator[bool]:
-    """Commit a unique spend on normal exit, roll it back on a refused handoff."""
+def _ledger_transaction(directory: Path) -> Iterator[sqlite3.Connection]:
     if not directory.is_absolute():
         raise ShieldDenied("shield state directory must be an absolute path")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -69,6 +84,46 @@ def _reserve_grant(directory: Path, spend_id: bytes) -> Iterator[bool]:
                 "CREATE TABLE spent_stdout (spend_id BLOB PRIMARY KEY) WITHOUT ROWID"
             )
             db.execute(f"PRAGMA application_id = {_LEDGER_APPLICATION_ID}")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            db.execute(
+                "CREATE TABLE stopped_runs (run_id TEXT PRIMARY KEY) WITHOUT ROWID"
+            )
+            db.execute("PRAGMA user_version = 1")
+        elif version != 1:
+            raise ShieldDenied("unsupported shield ledger schema")
+        yield db
+
+
+def stop_shield_run(run_id: str, *, state_dir: str | Path | None = None) -> None:
+    """Durably close admission for a host-selected run, including future launches."""
+    _validate_run_id(run_id)
+    try:
+        with _ledger_transaction(_state_directory(state_dir)) as db:
+            db.execute(
+                "INSERT INTO stopped_runs (run_id) VALUES (?) "
+                "ON CONFLICT(run_id) DO NOTHING",
+                (run_id,),
+            )
+    except (OSError, sqlite3.Error) as exc:
+        raise ShieldDenied(
+            "shield ledger unavailable; operator stop unconfirmed"
+        ) from exc
+
+
+@contextmanager
+def _reserve_grant(
+    directory: Path, spend_id: bytes, run_id: str | None = None
+) -> Iterator[bool]:
+    """Serialize the stop check and unique spend with the operator stop."""
+    with _ledger_transaction(directory) as db:
+        if (
+            run_id is not None
+            and db.execute(
+                "SELECT 1 FROM stopped_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+        ):
+            raise ShieldDenied("shield run stopped by operator")
         cursor = db.execute(
             "INSERT INTO spent_stdout (spend_id) VALUES (?) "
             "ON CONFLICT(spend_id) DO NOTHING",
@@ -101,6 +156,7 @@ class _SharedRun:
     sink: BinaryIO
     policy_refusal_limit: int | None
     state_dir: Path
+    run_id: str | None
     policy_refusals: int = 0
     lock: Lock = field(default_factory=Lock)
     stopped: bool = False
@@ -123,6 +179,7 @@ class ShieldRun:
         *,
         policy_refusal_limit: int | None = None,
         state_dir: str | Path | None = None,
+        run_id: str | None = None,
     ) -> None:
         if policy_refusal_limit is not None and (
             type(policy_refusal_limit) is not int
@@ -131,18 +188,15 @@ class ShieldRun:
             raise ValueError(
                 "policy_refusal_limit must be a positive signed 64-bit integer"
             )
-        if state_dir is None:
-            state_dir = os.environ.get("THIRSTY_SHIELD_STATE_DIR")
+        if run_id is not None:
+            _validate_run_id(run_id)
         self._shared = _SharedRun(
             _grant_prefix(source, site),
             authority if AuthorityVerifier.is_verified(authority) else None,
             sink,
             policy_refusal_limit,
-            (
-                Path(state_dir)
-                if state_dir is not None
-                else Path.home() / ".thirsty-lang" / "shield"
-            ),
+            _state_directory(state_dir),
+            run_id,
         )
         self._lineage = _Lineage()
 
@@ -267,7 +321,7 @@ class ShieldRun:
         try:
             # Wait for the database writer without holding the run or issuer lock.
             # A refused handoff rolls back the provisional debit.
-            with _reserve_grant(state.state_dir, spend_id) as fresh:
+            with _reserve_grant(state.state_dir, spend_id, state.run_id) as fresh:
                 with state.lock:
                     self._require_live(grant)
                     if not fresh:
