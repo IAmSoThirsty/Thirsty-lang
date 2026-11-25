@@ -7,13 +7,15 @@ import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import FrozenInstanceError, replace
+from functools import partial
 from queue import Queue
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from utf.tarl.authority import AuthorityIssuer, AuthorityVerifier
+from utf.tarl.broker import CapabilityBroker
 from utf.tarl.core import PolicyParser
 from utf.tarl.runtime import TarlRuntime
 from utf.thirsty_lang import cli, js_host, shield_node
@@ -57,10 +59,10 @@ def no_publication_outside_the_bound_sink(capfd):
     assert capfd.readouterr().out == ""
 
 
-@pytest.fixture(params=["reference", "node"])
-def prepare(request, tmp_path):
-    def program(source, policy=ALLOW):
-        if request.param == "node":
+@pytest.fixture
+def host_program(tmp_path):
+    def program(host, source, policy=ALLOW):
+        if host == "node":
             if shutil.which("node") is None:
                 pytest.skip("Node.js is required for the installed shield protocol")
             path = tmp_path / "status.thirsty"
@@ -97,6 +99,11 @@ def prepare(request, tmp_path):
         return status
 
     return program
+
+
+@pytest.fixture(params=["reference", "node"])
+def prepare(request, host_program):
+    return partial(host_program, request.param)
 
 
 @pytest.mark.parametrize(
@@ -167,12 +174,19 @@ def test_authority_and_policy_both_required(prepare, mismatch):
     execute = prepare(READY, DENY if mismatch == "policy" else ALLOW)
     sink = io.BytesIO()
     with ShieldRun(
-        READY, SITE, None if mismatch == "missing" else authority, sink
+        READY,
+        SITE,
+        None if mismatch == "missing" else authority,
+        sink,
+        policy_refusal_limit=1,
     ) as run:
         if mismatch == "revoked":
             verifier.revoke_key("local-issuer")
         assert execute(run) == 2
-        assert run.outcome == "unused"
+        status = run.snapshot()
+        assert status.outcome == "unused"
+        assert status.policy_refusals == int(mismatch == "policy")
+        assert status.stopped is (mismatch == "policy")
     assert sink.getvalue() == b""
 
 
@@ -212,7 +226,8 @@ def test_surrender_leaves_sibling_eligible(prepare):
     assert sink.getvalue() == b"ready\n"
 
 
-def test_stop_after_authorization_before_handoff(prepare, monkeypatch):
+@pytest.mark.parametrize("cause", ["operator", "policy"])
+def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
     execute = prepare(READY)
     authority, _ = signed()
     checked = threading.Event()
@@ -231,7 +246,7 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch):
     monkeypatch.setattr(ShieldRun, "dispatch", paused_dispatch)
     sink = io.BytesIO()
     with (
-        ShieldRun(READY, SITE, authority, sink) as run,
+        ShieldRun(READY, SITE, authority, sink, policy_refusal_limit=1) as run,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         pending = pool.submit(execute, run)
@@ -239,8 +254,16 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch):
             assert checked.wait(
                 timeout=30
             ), "worker never reached the authorized handoff"
-            pool.submit(run.stop).result(timeout=10)
-            assert run.outcome == "unused"
+            if cause == "operator":
+                pool.submit(run.stop).result(timeout=10)
+            else:
+                with pytest.raises(ShieldDenied, match="policy denied"):
+                    pool.submit(run.derive().check, "ready", lambda: False).result(
+                        timeout=10
+                    )
+            status = run.snapshot()
+            assert status.stopped and status.outcome == "unused"
+            assert status.policy_refusals == int(cause == "policy")
         finally:
             release.set()
         assert pending.result(timeout=30) == 2
@@ -319,6 +342,7 @@ def test_partial_publication_cannot_be_retried(prepare):
         assert sink.getvalue() == b"re"
         assert execute(run) == 2
         assert sink.getvalue() == b"re"
+        assert run.snapshot().policy_refusals == 0
 
 
 @pytest.mark.parametrize(
@@ -510,4 +534,138 @@ def test_slot_transfer_is_inside_issuer_guard(prepare, monkeypatch):
         monkeypatch.setattr(AuthorityVerifier, "admission_guard", classmethod(observe))
         assert execute(run) == 0
         assert held_during_transfer == [True]
+        assert sink.getvalue() == b"ready\n"
+
+
+@pytest.mark.parametrize("limit", [None, 2])
+def test_policy_refusal_snapshot_across_hosts(prepare, limit):
+    authority, _ = signed()
+    sink = io.BytesIO()
+    run = ShieldRun(READY, SITE, authority, sink, policy_refusal_limit=limit)
+    prior = run.snapshot()
+    deny = prepare(READY, DENY)
+    assert deny(run.derive()) == 2
+    assert run.snapshot().policy_refusals == 1
+    assert deny(run.derive()) == 2
+    status = run.derive().snapshot()
+    assert status.stopped is (limit is not None)
+    assert status.policy_refusals == 2
+    assert status.policy_refusal_limit == limit
+    assert status.outcome == "unused"
+    assert prior.policy_refusals == 0
+    with pytest.raises(FrozenInstanceError):
+        prior.stopped = True
+    assert sink.getvalue() == b""
+    allow = prepare(READY)
+    assert allow(run) == (0 if limit is None else 2)
+    assert sink.getvalue() == (b"ready\n" if limit is None else b"")
+
+
+@pytest.mark.parametrize("limit", [0, -1, True, 1.5, 2**63])
+def test_invalid_policy_refusal_limit(limit):
+    with pytest.raises(ValueError, match="policy_refusal_limit"):
+        ShieldRun(READY, SITE, None, io.BytesIO(), policy_refusal_limit=limit)
+
+
+@pytest.mark.parametrize("first,second", [("reference", "node"), ("node", "reference")])
+def test_mixed_hosts_share_only_their_run_cutoff(host_program, first, second):
+    authority, _ = signed()
+    sink = io.BytesIO()
+    with ShieldRun(READY, SITE, authority, sink, policy_refusal_limit=2) as run:
+        assert host_program(first, READY, DENY)(run.derive()) == 2
+        assert not run.snapshot().stopped
+        assert host_program(second, READY, DENY)(run.derive()) == 2
+        stopped = run.snapshot()
+        assert stopped.stopped and stopped.policy_refusals == 2
+        allow = host_program(first, READY)
+        assert allow(run) == 2
+        assert run.snapshot() == stopped and sink.getvalue() == b""
+        with ShieldRun(
+            READY, SITE, authority, sink, policy_refusal_limit=2
+        ) as independent:
+            assert allow(independent) == 0
+            assert independent.snapshot().policy_refusals == 0
+            assert sink.getvalue() == b"ready\n"
+
+
+def test_late_node_policy_exception_cannot_stop_a_sibling(host_program, monkeypatch):
+    authority, _ = signed()
+    sink = io.BytesIO()
+    with ShieldRun(READY, SITE, authority, sink, policy_refusal_limit=1) as run:
+        deny = host_program("node", READY, DENY)
+        require = CapabilityBroker.require
+        expired = threading.Event()
+
+        def expire_during_refusal(broker, *args, **kwargs):
+            try:
+                return require(broker, *args, **kwargs)
+            finally:
+                expired.set()
+
+        with monkeypatch.context() as patch:
+            patch.setattr(CapabilityBroker, "require", expire_during_refusal)
+            patch.setattr(
+                shield_node, "monotonic", lambda: 60.0 if expired.is_set() else 0.0
+            )
+            assert deny(run.derive()) == 2
+        assert expired.is_set()
+        assert run.snapshot().policy_refusals == 0
+        assert not run.snapshot().stopped
+        assert host_program("node", READY)(run.derive()) == 0
+        assert sink.getvalue() == b"ready\n"
+
+
+def test_surrendered_callback_cannot_trip_sibling_cutoff():
+    authority, _ = signed()
+    run = ShieldRun(READY, SITE, authority, io.BytesIO(), policy_refusal_limit=1)
+    child = run.derive()
+
+    def surrender_and_fail():
+        child.surrender()
+        raise RuntimeError("policy evaluation interrupted")
+
+    with pytest.raises(ShieldDenied, match="surrendered"):
+        child.check("ready", surrender_and_fail)
+    assert run.snapshot().policy_refusals == 0
+    run.dispatch("ready", lambda: True)
+    assert run.snapshot().outcome == "published"
+
+
+@pytest.mark.parametrize("limit,expected", [(None, 2), (1, 1)])
+def test_concurrent_policy_errors_count_only_until_cutoff(limit, expected):
+    authority, _ = signed()
+    sink = io.BytesIO()
+    with ShieldRun(READY, SITE, authority, sink, policy_refusal_limit=limit) as run:
+        evaluating = threading.Barrier(2)
+
+        def fail_policy():
+            evaluating.wait(timeout=10)
+            raise RuntimeError("policy evaluation interrupted")
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            jobs = [
+                pool.submit(run.derive().check, "ready", fail_policy) for _ in range(2)
+            ]
+            for job in jobs:
+                with pytest.raises(ShieldDenied):
+                    job.result(timeout=15)
+        status = run.snapshot()
+        assert status.policy_refusals == expected
+        assert status.stopped is (limit is not None)
+        assert status.outcome == "unused" and sink.getvalue() == b""
+
+
+def test_passive_counter_saturates_without_closing_admission():
+    authority, _ = signed()
+    sink = io.BytesIO()
+    with ShieldRun(READY, SITE, authority, sink) as run:
+        maximum = 2**63 - 1
+        # Start just below the boundary instead of executing 2**63 callbacks.
+        run._shared.policy_refusals = maximum - 1
+        for _ in range(2):
+            with pytest.raises(ShieldDenied, match="policy denied"):
+                run.check("ready", lambda: False)
+        assert run.snapshot().policy_refusals == maximum
+        assert not run.snapshot().stopped
+        run.dispatch("ready", lambda: True)
         assert sink.getvalue() == b"ready\n"

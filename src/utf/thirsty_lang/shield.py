@@ -13,6 +13,7 @@ from utf.tarl.broker import BrokerDecision
 
 MAX_RECORD_BYTES = 1024
 _MAX_LINEAGE_DEPTH = 64
+_MAX_REFUSALS = 2**63 - 1
 
 
 class ShieldDenied(Exception):
@@ -53,11 +54,23 @@ class _Lineage:
     surrendered: bool = False
 
 
+@dataclass(frozen=True, slots=True)
+class ShieldStatus:
+    """Point-in-time supervisor observations shared by all handles."""
+
+    outcome: str
+    stopped: bool
+    policy_refusals: int
+    policy_refusal_limit: int | None
+
+
 @dataclass(slots=True)
 class _SharedRun:
     prefix: str
     authority: VerifiedAuthority | None
     sink: BinaryIO
+    policy_refusal_limit: int | None
+    policy_refusals: int = 0
     lock: Lock = field(default_factory=Lock)
     stopped: bool = False
     outcome: str = "unused"
@@ -66,7 +79,7 @@ class _SharedRun:
 
 
 class ShieldRun:
-    """Host-owned handle. Derived handles share an adapter and one-use budget."""
+    """Host-owned handle with one shared stdout grant and an optional refusal limit."""
 
     __slots__ = ("_shared", "_lineage")
 
@@ -76,11 +89,21 @@ class ShieldRun:
         site: tuple[int, int],
         authority: VerifiedAuthority | None,
         sink: BinaryIO,
+        *,
+        policy_refusal_limit: int | None = None,
     ) -> None:
+        if policy_refusal_limit is not None and (
+            type(policy_refusal_limit) is not int
+            or not 1 <= policy_refusal_limit <= _MAX_REFUSALS
+        ):
+            raise ValueError(
+                "policy_refusal_limit must be a positive signed 64-bit integer"
+            )
         self._shared = _SharedRun(
             _grant_prefix(source, site),
             authority if AuthorityVerifier.is_verified(authority) else None,
             sink,
+            policy_refusal_limit,
         )
         self._lineage = _Lineage()
 
@@ -93,6 +116,17 @@ class ShieldRun:
         """Shared adapter state: unused, in_flight, published, or unknown."""
         with self._shared.lock:
             return self._shared.outcome
+
+    def snapshot(self) -> ShieldStatus:
+        """Read counters and publication state together without evaluating policy."""
+        state = self._shared
+        with state.lock:
+            return ShieldStatus(
+                state.outcome,
+                state.stopped,
+                state.policy_refusals,
+                state.policy_refusal_limit,
+            )
 
     def matches(self, source: str, site: tuple[int, int]) -> bool:
         return self._shared.prefix == _grant_prefix(source, site)
@@ -159,11 +193,17 @@ class ShieldRun:
         # surrender stay available, and the result cannot reserve a future use.
         try:
             decision = authorize()
+            allowed = (
+                decision is None
+                or decision is True
+                or (isinstance(decision, BrokerDecision) and decision.allowed)
+            )
         except Exception as exc:
+            self._record_policy_refusal(grant)
             raise ShieldDenied("stdout policy denied the shield operation") from exc
-        if decision is not None and decision is not True:
-            if not isinstance(decision, BrokerDecision) or not decision.allowed:
-                raise ShieldDenied("stdout policy denied the shield operation")
+        if not allowed:
+            self._record_policy_refusal(grant)
+            raise ShieldDenied("stdout policy denied the shield operation")
         with state.lock:
             self._require_live(grant)
             if dispatch:
@@ -175,6 +215,15 @@ class ShieldRun:
                     state.admitted = record
                     state.outcome = "in_flight"
         return record
+
+    def _record_policy_refusal(self, grant: str) -> None:
+        state = self._shared
+        with state.lock:
+            # A late callback from a revoked or spent handle cannot stop its peers.
+            self._require_live(grant)
+            state.policy_refusals = min(state.policy_refusals + 1, _MAX_REFUSALS)
+            if state.policy_refusals == state.policy_refusal_limit:
+                state.stopped = True
 
     def check(self, text: str, authorize: Callable[[], object]) -> None:
         self._authorize(text, authorize, dispatch=False)

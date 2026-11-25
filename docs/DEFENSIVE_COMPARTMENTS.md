@@ -37,6 +37,14 @@ An embedding host can call `stop()` from another thread. Its return acknowledges
 
 The issuer can also withdraw its key from the live verifier with `revoke_key(key_id)`. When that call returns, a pending write using the withdrawn key can finish only if the supervisor had already admitted it. Revocation can return while that write is still in the sink. Re-registering a key requires a freshly verified credential for a new shield run.
 
+### Observe or stop a run after policy refusals (local development)
+
+On the development branch, `run.snapshot()` returns an immutable view of `outcome`, `stopped`, `policy_refusals`, and `policy_refusal_limit`. Reading the snapshot neither evaluates policy nor writes to stdout. It contains only run state, with no record contents or credentials.
+
+The default limit, `None`, counts refusals and leaves a valid grant available. An embedding host can set a positive signed 64-bit limit when creating the run, for example `ShieldRun(source, site, authority, sink, policy_refusal_limit=3)`. The third live refusal then stops every handle sharing that run, including handles used by the other host. A separate run keeps its own count.
+
+A refusal counts when policy denies or raises during a check or dispatch and the grant is still usable. The counter saturates at `2**63 - 1`. Invalid records, invalid credentials, and results arriving after surrender, stop, or admission add nothing. The Node host rechecks the worker and its deadline when the policy callback returns or raises. A closed channel cannot charge a sibling. The cutoff prevents a pending approval from publishing. An admitted write can finish, with its outcome reported as `published` or `unknown`.
+
 ## Design for later milestones
 
 The following design extends the implemented stdout profile to other workers, effects and recovery paths.
