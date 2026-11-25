@@ -353,6 +353,11 @@ def main():
         "--update", action="store_true", help="Update existing lockfile"
     )
 
+    perimeter_parser = subparsers.add_parser(
+        "perimeter", help="Serve a local Chimera catalog session over JSON lines"
+    )
+    perimeter_parser.add_argument("--policy", type=Path, help="Host-selected TARL catalog policy")
+
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Project health check")
     doctor_parser.add_argument(
@@ -399,6 +404,8 @@ def main():
             cmd_audit(args)
         elif args.command == "lock":
             cmd_lock(args)
+        elif args.command == "perimeter":
+            cmd_perimeter(args)
         elif args.command == "doctor":
             cmd_doctor(args)
         elif args.command == "lsp":
@@ -410,6 +417,44 @@ def main():
         if os.environ.get("THIRSTY_DEBUG"):
             traceback.print_exc()
         sys.exit(1)
+
+
+def cmd_perimeter(args):
+    """Serve one bounded-frame session on stdin and stdout."""
+    from utf.tarl.broker import CapabilityBroker
+    from utf.tarl.core import PolicyParser
+    from utf.tarl.runtime import TarlRuntime
+    from utf.thirsty_lang.chimera import (
+        MAX_FRAME_BYTES,
+        CatalogRequestError,
+        ChimeraSession,
+        catalog_policy,
+        decode_frame,
+    )
+
+    policy = (
+        PolicyParser.parse(args.policy.read_text(encoding="utf-8"))
+        if args.policy is not None
+        else catalog_policy()
+    )
+    runtime = TarlRuntime(policy)
+    try:
+        session = ChimeraSession(CapabilityBroker(runtime, authority="catalog-reader"))
+        while not session.revealed:
+            line = sys.stdin.buffer.readline(MAX_FRAME_BYTES + 2)
+            if not line:
+                break
+            frame = line.removesuffix(b"\n").removesuffix(b"\r")
+            if len(frame) > MAX_FRAME_BYTES:
+                raise ValueError("catalog frame exceeds byte limit")
+            try:
+                request = decode_frame(frame)
+            except CatalogRequestError as exc:
+                print(json.dumps({"status": "invalid", "message": str(exc)}), flush=True)
+                continue
+            print(json.dumps(session.handle(request)), flush=True)
+    finally:
+        runtime.shutdown()
 
 
 def _lex_parse_check(

@@ -4,7 +4,7 @@
 
 ### *A governance-first programming language family*
 
-Current development: [priority corrections and General Purpose Language plan](docs/DEVELOPMENT_PLAN.md).
+Current development: [priority corrections and General Purpose Language plan](docs/DEVELOPMENT_PLAN.md). The [Chimera perimeter guide](docs/CHIMERA_PERIMETER.md) shows how to run the local catalog and exercise its BubbleGum reveal.
 Robotics and swarm implementation are deferred while the language foundation
 and its verification take priority. The plan identifies implemented work,
 compatibility changes, and remaining milestones.

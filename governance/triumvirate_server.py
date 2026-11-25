@@ -1,6 +1,6 @@
 """
 Triumvirate Server — FastAPI governance server with 3 pillars.
-Port 8001. Endpoints: /intent, /audit, /fourlaws, /chimera/verdict, /chimera/canary
+Repository-local HTTP decisions and the optional /chimera/perimeter catalog WebSocket.
 """
 
 import hashlib
@@ -10,7 +10,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
@@ -248,13 +248,30 @@ galahad = GalahadPillar()
 cerberus = CerberusPillar()
 codexdeus = CodexDeusPillar()
 
-# Audit log for all decisions
+# Process-local history for /intent. Chimera evaluations do not append to it.
 audit_log: list[dict[str, Any]] = []
 
 
-@app.on_event("startup")
-async def startup():
-    pass
+def _evaluate_pillars(
+    intent: dict[str, Any],
+) -> tuple[dict[str, PillarResult], PillarVerdict]:
+    results = {
+        "galahad": galahad.evaluate(intent),
+        "cerberus": cerberus.evaluate(intent),
+        "codexdeus": codexdeus.evaluate(intent),
+    }
+    if any(result.verdict == PillarVerdict.DENY for result in results.values()):
+        return results, PillarVerdict.DENY
+    if all(result.verdict is PillarVerdict.ALLOW for result in results.values()):
+        return results, PillarVerdict.ALLOW
+    return results, PillarVerdict.ESCALATE
+
+
+def _verdict_details(results: dict[str, PillarResult]) -> dict[str, dict[str, str]]:
+    return {
+        name: {"verdict": result.verdict.value, "reason": result.reason}
+        for name, result in results.items()
+    }
 
 
 @app.post("/intent")
@@ -265,38 +282,31 @@ async def evaluate_intent(req: IntentRequest):
         "target": req.target,
         "context": req.context,
         "metadata": req.metadata,
-        **req.context,
     }
+    # Preserve projected context for existing pillars, while binding the
+    # declared fields to the envelope. The request ID is audit metadata only.
+    intent.update(
+        (key, value)
+        for key, value in req.context.items()
+        if key not in intent and key != "intent_id"
+    )
 
-    # Evaluate each pillar
-    galahad_result = galahad.evaluate(intent)
-    cerberus_result = cerberus.evaluate(intent)
-    codexdeus_result = codexdeus.evaluate(intent)
-
-    verdicts = [
-        galahad_result.verdict,
-        cerberus_result.verdict,
-        codexdeus_result.verdict,
-    ]
-
-    unanimous = all(v == PillarVerdict.ALLOW for v in verdicts)
-
-    if unanimous:
-        overall_verdict = "ALLOW"
+    results, overall_verdict = _evaluate_pillars(intent)
+    if overall_verdict == PillarVerdict.ALLOW:
         reason = "All three pillars ALLOW this intent"
-    elif any(v == PillarVerdict.DENY for v in verdicts):
-        overall_verdict = "DENY"
-        reasons = []
-        if galahad_result.verdict == PillarVerdict.DENY:
-            reasons.append(f"Galahad: {galahad_result.reason}")
-        if cerberus_result.verdict == PillarVerdict.DENY:
-            reasons.append(f"Cerberus: {cerberus_result.reason}")
-        if codexdeus_result.verdict == PillarVerdict.DENY:
-            reasons.append(f"CodexDeus: {codexdeus_result.reason}")
-        reason = "; ".join(reasons)
+    elif overall_verdict == PillarVerdict.DENY:
+        labels = {
+            "galahad": "Galahad",
+            "cerberus": "Cerberus",
+            "codexdeus": "CodexDeus",
+        }
+        reason = "; ".join(
+            f"{labels[name]}: {result.reason}"
+            for name, result in results.items()
+            if result.verdict == PillarVerdict.DENY
+        )
     else:
-        overall_verdict = "ESCALATE"
-        reason = "Mixed verdicts require human escalation"
+        reason = "At least one pillar requires human escalation"
 
     timestamp = time.time()
 
@@ -306,30 +316,17 @@ async def evaluate_intent(req: IntentRequest):
         "intent_id": req.intent_id
         or hashlib.md5(json.dumps(intent).encode()).hexdigest(),
         "action": req.action,
-        "overall_verdict": overall_verdict,
-        "pillar_results": {
-            "galahad": {
-                "verdict": galahad_result.verdict.value,
-                "reason": galahad_result.reason,
-            },
-            "cerberus": {
-                "verdict": cerberus_result.verdict.value,
-                "reason": cerberus_result.reason,
-            },
-            "codexdeus": {
-                "verdict": codexdeus_result.verdict.value,
-                "reason": codexdeus_result.reason,
-            },
-        },
+        "overall_verdict": overall_verdict.value,
+        "pillar_results": _verdict_details(results),
     }
     audit_log.append(audit_entry)
 
     return {
         "intent_id": audit_entry["intent_id"],
-        "verdict": overall_verdict,
+        "verdict": overall_verdict.value,
         "reason": reason,
         "pillar_results": audit_entry["pillar_results"],
-        "unanimous": unanimous,
+        "unanimous": overall_verdict == PillarVerdict.ALLOW,
         "timestamp": timestamp,
     }
 
@@ -353,33 +350,8 @@ async def chimera_verdict(req: ChimeraRequest):
     """Chimera verdict endpoint — evaluate a prompt through combined pillars."""
     intent = {"action": req.prompt, "context": req.context}
 
-    galahad_result = galahad.evaluate(intent)
-    cerberus_result = cerberus.evaluate(intent)
-    codexdeus_result = codexdeus.evaluate(intent)
-
-    combined_verdict = "ALLOW"
-    if (
-        galahad_result.verdict == PillarVerdict.DENY
-        or cerberus_result.verdict == PillarVerdict.DENY
-        or codexdeus_result.verdict == PillarVerdict.DENY
-    ):
-        combined_verdict = "DENY"
-
-    return {
-        "verdict": combined_verdict,
-        "galahad": {
-            "verdict": galahad_result.verdict.value,
-            "reason": galahad_result.reason,
-        },
-        "cerberus": {
-            "verdict": cerberus_result.verdict.value,
-            "reason": cerberus_result.reason,
-        },
-        "codexdeus": {
-            "verdict": codexdeus_result.verdict.value,
-            "reason": codexdeus_result.reason,
-        },
-    }
+    results, verdict = _evaluate_pillars(intent)
+    return {"verdict": verdict.value, **_verdict_details(results)}
 
 
 @app.post("/chimera/canary")
@@ -387,27 +359,81 @@ async def chimera_canary(req: ChimeraRequest):
     """Chimera canary endpoint — returns a canary analysis without blocking."""
     intent = {"action": req.prompt, "context": req.context}
 
-    galahad_result = galahad.evaluate(intent)
-    cerberus_result = cerberus.evaluate(intent)
-    codexdeus_result = codexdeus.evaluate(intent)
+    results, verdict = _evaluate_pillars(intent)
     four_laws_check = codexdeus.check_four_laws(intent)
 
     return {
         "canary": True,
-        "galahad": {
-            "verdict": galahad_result.verdict.value,
-            "patterns_triggered": galahad_result.patterns_triggered,
-        },
-        "cerberus": {
-            "verdict": cerberus_result.verdict.value,
-            "patterns_triggered": cerberus_result.patterns_triggered,
-        },
-        "codexdeus": {
-            "verdict": codexdeus_result.verdict.value,
-            "patterns_triggered": codexdeus_result.patterns_triggered,
+        "would_be_verdict": verdict.value,
+        **{
+            name: {
+                "verdict": result.verdict.value,
+                "patterns_triggered": result.patterns_triggered,
+            }
+            for name, result in results.items()
         },
         "four_laws": four_laws_check,
     }
+
+
+@app.websocket("/chimera/perimeter")
+async def chimera_perimeter(socket: WebSocket):
+    """One connection owns one read-only catalog session and TARL runtime."""
+    await socket.accept()
+    runtime = None
+    try:
+        # Keep the standalone HTTP verdict service usable without installing
+        # the checkout's language package. Only this transport uses its catalog.
+        from utf.tarl.broker import CapabilityBroker
+        from utf.tarl.runtime import TarlRuntime
+        from utf.tarl.spec import TarlVerdict
+        from utf.thirsty_lang.chimera import (
+            MAX_FRAME_BYTES,
+            CatalogRequestError,
+            ChimeraSession,
+            catalog_policy,
+            decode_frame,
+        )
+
+        def classify(action: str, target: str) -> TarlVerdict:
+            _, verdict = _evaluate_pillars({"action": action, "target": target})
+            return TarlVerdict(verdict.value)
+
+        runtime = TarlRuntime(catalog_policy())
+        broker = CapabilityBroker(runtime, authority="catalog-reader")
+        session = ChimeraSession(broker, classify=classify)
+        while not session.revealed:
+            event = await socket.receive()
+            if event["type"] == "websocket.disconnect":
+                return
+            text = event.get("text")
+            if text is None:
+                await socket.close(code=1003)
+                return
+            if len(text) > MAX_FRAME_BYTES:
+                await socket.close(code=1009)
+                return
+            try:
+                # Check both character and byte length before parsing. The
+                # shared decoder also enforces unique keys and the exact shape.
+                if len(text.encode("utf-8")) > MAX_FRAME_BYTES:
+                    await socket.close(code=1009)
+                    return
+                request = decode_frame(text)
+                response = session.handle(request)
+            except (CatalogRequestError, UnicodeError):
+                await socket.close(code=1008)
+                return
+            await socket.send_json(response)
+        await socket.close(code=1000)
+    except WebSocketDisconnect:
+        return
+    except Exception:
+        # No fallback to a catalog response after a setup or dispatch failure.
+        await socket.close(code=1011)
+    finally:
+        if runtime is not None:
+            runtime.shutdown()
 
 
 def main():
