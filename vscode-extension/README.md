@@ -13,7 +13,7 @@ Language modes, shared TextMate syntax highlighting, and basic editing settings 
 | TSCG | `tscg` | `.tscg` |
 | TSCG-B | `tscg-b` | `.tscgb` |
 
-The `.tscgb` association identifies the format. Use the `tscg-b` CLI to inspect or decode binary frames.
+Local `.tscgb` files open in the read-only **TSCG-B Frame** viewer. It previews one version 1 UTF-8 frame with zero flags after verifying its CRC32 and SHA-256. Reopen the file to refresh the preview after an external change. Use the `tscg-b` CLI for stream decoding.
 
 ## Use from the development checkout
 

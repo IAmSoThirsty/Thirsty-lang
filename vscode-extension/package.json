@@ -156,6 +156,22 @@
         "language": "thirst-of-gods",
         "path": "./snippets/thirsty.json"
       }
+    ],
+    "customEditors": [
+      {
+        "viewType": "thirsty-lang-utf.tscgbFrame",
+        "displayName": "TSCG-B Frame",
+        "selector": [
+          {
+            "filenamePattern": "*.tscgb"
+          }
+        ],
+        "priority": "default"
+      }
     ]
-  }
+  },
+  "main": "./extension.js",
+  "activationEvents": [
+    "onCustomEditor:thirsty-lang-utf.tscgbFrame"
+  ]
 }
