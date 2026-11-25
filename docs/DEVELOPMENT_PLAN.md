@@ -438,6 +438,12 @@ There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
 
+The local governed Node target supports string-keyed nested dictionaries and
+recursive collection contracts. The portable collection corpus exercises valid
+mutation, static rejection and runtime rejection through an `Any` alias. The
+data-report workload still needs governed Node imports, JSON parsing and
+policy-controlled file reads before it can run on both hosts.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

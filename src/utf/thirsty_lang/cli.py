@@ -18,6 +18,7 @@ from utf.thirsty_lang.ast import (
     BlockStmt,
     BoolLiteral,
     CallExpr,
+    DictLiteral,
     ExprStmt,
     FloatLiteral,
     FunctionDecl,
@@ -1330,7 +1331,11 @@ def _validate_build_mode(ast) -> None:
 
 def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
-    from utf.thirsty_lang.js_host import bind_expression, host_prelude, list_contract
+    from utf.thirsty_lang.js_host import (
+        bind_expression,
+        collection_contract,
+        host_prelude,
+    )
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -1369,7 +1374,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     }
     guarded = policy is not None
     if policy is not None:
-        modeled_nodes.update({PourStmt, Subscript})
+        modeled_nodes.update({DictLiteral, PourStmt, Subscript})
         lines.extend([host_prelude(policy), "function __executeGuest() {"])
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
 
@@ -1423,7 +1428,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
 
     def bindings(statements):
         return {
-            s.name: list_contract(s.var_type)
+            s.name: collection_contract(s.var_type)
             for s in statements
             if isinstance(s, VariableDecl)
         }
@@ -1446,21 +1451,22 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             result_contract = None
             if globals_ is not None:
                 local = dict(globals_)
+                arguments = []
                 for name, annotation in stmt.params:
-                    element = list_contract(annotation)
-                    local[name] = element
-                    if element is not None:
-                        param = _js_name(name)
-                        lines.append(
-                            f"  {param} = {bind_expression(param, element, stmt.span)};"
-                        )
+                    contract = collection_contract(annotation)
+                    local[name] = contract
+                    if contract is not None:
+                        arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
+                if arguments:
+                    loc = f"{stmt.span[0]}:{stmt.span[1]}"
+                    lines.append(f"  __bindValues([{', '.join(arguments)}], '{loc}');")
                 body = (
                     stmt.body.statements
                     if isinstance(stmt.body, BlockStmt)
                     else [stmt.body]
                 )
                 local.update(bindings(body))
-                result_contract = list_contract(stmt.return_type)
+                result_contract = collection_contract(stmt.return_type)
             _js_stmt_body(
                 stmt.body,
                 lines,
@@ -1504,17 +1510,34 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
 
 
 _JS_PRIMITIVES = """'use strict';
-function __display(v) {
+function __display(v, active = new Set()) {
   if (v === null) return 'None';
   if (v === true) return 'True';
   if (v === false) return 'False';
   if (Object.is(v, -0)) return '-0.0';
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
-  if (Array.isArray(v)) return '[' + v.map(x => typeof x === 'string' ? JSON.stringify(x) : __display(x)).join(', ') + ']';
+  const list = Array.isArray(v);
+  if (list || v instanceof Map) {
+    if (active.has(v)) return list ? '[...]' : '{...}';
+    active.add(v);
+    const render = x => typeof x === 'string' ? JSON.stringify(x) : __display(x, active);
+    const result = list ? '[' + v.map(render).join(', ') + ']'
+      : '{' + Array.from(v, ([key, value]) => render(key) + ': ' + render(value)).join(', ') + '}';
+    active.delete(v);
+    return result;
+  }
   return String(v);
 }
 function __equal(a, b) {
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => __equal(v, b[i]));
+  if (a instanceof Map) {
+    if (!(b instanceof Map) || a.size !== b.size) return false;
+    if (a === b) return true;
+    for (const [key, value] of a) {
+      if (!b.has(key) || !__equal(value, b.get(key))) return false;
+    }
+    return true;
+  }
   const numeric = x => ['number', 'bigint', 'boolean'].includes(typeof x);
   return numeric(a) && numeric(b) ? a == b : a === b;
 }
@@ -1539,6 +1562,7 @@ function __intDivide(a, b) {
 }
 function __truth(v) {
   if (typeof v === 'number') return v !== 0;
+  if (v instanceof Map) return v.size !== 0;
   return Array.isArray(v) || typeof v === 'string' ? v.length !== 0 : Boolean(v);
 }
 function __neg(v) {
@@ -1658,6 +1682,13 @@ def _js_expression(expr) -> str:
         return _js_name(expr.name)
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(_js_expression(e) for e in expr.elements) + "]"
+    elif isinstance(expr, DictLiteral):
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        entries = ", ".join(
+            f"[() => {_js_expression(key)}, () => {_js_expression(value)}]"
+            for key, value in expr.items
+        )
+        return f"__dict([{entries}], '{loc}')"
     elif isinstance(expr, Subscript):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return (

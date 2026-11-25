@@ -10,8 +10,8 @@ from utf.thirsty_lang.parser import Parser
 
 
 class PortableCollectionTests(unittest.TestCase):
-    def load_case(self, name):
-        source = Path(__file__).with_name(f"list-alias-{name}.thirsty")
+    def load_case(self, name, collection="list"):
+        source = Path(__file__).with_name(f"{collection}-alias-{name}.thirsty")
         lexer = Lexer(source.read_text(encoding="utf-8"))
         parser = Parser(lexer.lex())
         program = parser.parse()
@@ -43,6 +43,34 @@ class PortableCollectionTests(unittest.TestCase):
                 machine.interpret(program)
             self.assertEqual(machine.env.get("rows"), [1])
             self.assertIs(machine.env.get("rows"), machine.env.get("alias"))
+
+    def test_dictionary_child_identity_through_calls(self):
+        program, diagnostics = self.load_case("valid", "dict")
+        self.assertEqual(diagnostics, [])
+        with Interpreter() as machine:
+            machine.interpret(program)
+            row = machine.env.get("rows")["alpha"]
+            self.assertEqual(machine.env.get("main"), 2)
+            self.assertEqual(row, {"count": 2})
+            self.assertIs(machine.env.get("alias"), row)
+            self.assertIs(machine.env.get("updated"), row)
+
+    def test_dictionary_static_rejection(self):
+        _, diagnostics = self.load_case("invalid", "dict")
+        self.assertEqual(
+            [(error.code, error.span[:2]) for error in diagnostics],
+            [("E021", (4, 1))],
+        )
+
+    def test_dictionary_dynamic_rejection(self):
+        program, diagnostics = self.load_case("dynamic", "dict")
+        self.assertEqual(diagnostics, [])
+        with Interpreter() as machine:
+            with self.assertRaisesRegex(TypeError, "requires Int"):
+                machine.interpret(program)
+            row = machine.env.get("rows")["alpha"]
+            self.assertEqual(row, {"count": 1})
+            self.assertIs(machine.env.get("alias"), row)
 
 
 if __name__ == "__main__":

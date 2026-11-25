@@ -99,29 +99,33 @@ def verify(work: Path) -> None:
             errors=errors,
         )
 
-    for kind in ("valid", "invalid", "dynamic"):
-        fixture = FIXTURES / f"list-alias-{kind}.thirsty"
-        shutil.copyfile(fixture, work / fixture.name)
+    for collection in ("list", "dict"):
+        for kind in ("valid", "invalid", "dynamic"):
+            fixture = FIXTURES / f"{collection}-alias-{kind}.thirsty"
+            shutil.copyfile(fixture, work / fixture.name)
 
-    valid = build(work / "list-alias-valid.thirsty")
-    launch(valid, stdout="2\n")
-    invalid = work / "list-alias-invalid.thirsty"
-    check(
-        "build",
-        invalid.name,
-        "--target",
-        "js",
-        "--policy",
-        policy.name,
-        code=1,
-        errors=("E021", "4:1"),
-    )
-    if any(
-        invalid.with_suffix(suffix).exists() for suffix in (".js", ".manifest.json")
-    ):
-        raise AssertionError("The statically invalid fixture emitted a build artifact")
-    dynamic = build(work / "list-alias-dynamic.thirsty")
-    launch(dynamic, code=1, errors=("4:1", "requires Int"))
+        valid = build(work / f"{collection}-alias-valid.thirsty")
+        launch(valid, stdout="2\n")
+        launch(valid, "visitor", code=2, errors=("denied",))
+        invalid = work / f"{collection}-alias-invalid.thirsty"
+        check(
+            "build",
+            invalid.name,
+            "--target",
+            "js",
+            "--policy",
+            policy.name,
+            code=1,
+            errors=("E021", "4:1"),
+        )
+        if any(
+            invalid.with_suffix(suffix).exists() for suffix in (".js", ".manifest.json")
+        ):
+            raise AssertionError(
+                f"The statically invalid {collection} emitted a build artifact"
+            )
+        dynamic = build(work / f"{collection}-alias-dynamic.thirsty")
+        launch(dynamic, code=1, errors=("4:1", "requires Int"))
 
     effect = work / "effect.thirsty"
     effect.write_text(
@@ -151,7 +155,7 @@ def verify(work: Path) -> None:
     launch(artifact, code=1, errors=("does not match",))
 
     print(
-        f"PASS {cli}: three portable fixtures, permitted and denied stdout, "
+        f"PASS {cli}: six portable list and dictionary fixtures, permitted and denied stdout, "
         "missing bindings, mismatched policy and changed artifact"
     )
 

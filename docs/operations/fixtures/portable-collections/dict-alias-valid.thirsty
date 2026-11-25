@@ -1,0 +1,9 @@
+module sample: pure
+glass set_count(row: Dict[String, Int]) -> Dict[String, Int] {
+    row["count"] = 2
+    return row
+}
+drink rows: Dict[String, Dict[String, Int]] = {"alpha": {"count": 1}}
+drink alias = rows["alpha"]
+drink updated = set_count(alias)
+drink main = rows["alpha"]["count"]
