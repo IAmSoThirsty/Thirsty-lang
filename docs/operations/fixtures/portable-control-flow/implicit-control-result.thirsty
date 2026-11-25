@@ -1,0 +1,24 @@
+module implicit_control_result: governed
+
+glass choose(flag: Bool) {
+    thirsty (flag) {
+        7
+    }
+}
+
+glass last_total(values: Reservoir[Int]) {
+    drink mut total = 0
+    for value in values {
+        total = total + value
+    }
+}
+
+glass update_first(values: Reservoir[Int]) {
+    values[0] = 5
+}
+
+thirsty (choose(false) != none or last_total([]) != none) {
+    throw "unexpected value without a branch or iteration"
+}
+drink values = [1]
+pour choose(true) + last_total([2, 3]) + update_first(values)

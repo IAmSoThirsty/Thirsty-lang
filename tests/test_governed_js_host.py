@@ -102,6 +102,40 @@ assert.throws(() => __set(null, rows, 'counts', '13:1'), /requires Reservoir/);
     )
 
 
+def test_iteration_preserves_live_values_and_rejects_dictionary_growth(tmp_path):
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+assert.deepEqual(Array.from(__iterate('a🌊b', '2:1')), ['a', '🌊', 'b']);
+assert.throws(() => Array.from(__iterate(7n, '2:1')), /2:1: value is not iterable/);
+const values = [1n, 2n];
+const list = __iterate(values, '3:1');
+assert.equal(list.next().value, 1n);
+__set(3n, values, 1n, '4:1');
+assert.equal(list.next().value, 3n);
+const rows = new Map([['alpha', 1n], ['beta', 2n]]);
+const keys = __iterate(rows, '5:1');
+assert.equal(keys.next().value, 'alpha');
+__set(3n, rows, 'beta', '6:1');
+assert.equal(keys.next().value, 'beta');
+__set(4n, rows, 'gamma', '7:1');
+assert.throws(() => keys.next(), /5:1: dictionary changed size during iteration/);
+""",
+    )
+
+
+def test_control_flow_cannot_introduce_top_level_return(tmp_path):
+    path = tmp_path / "program.thirsty"
+    path.write_text(
+        "module report: governed\nthirsty (true) { return 1 }\n",
+        encoding="utf-8",
+    )
+    tree, source = cli._checked_build_source(path)
+    with pytest.raises(ValueError, match="rejects top-level return"):
+        cli._compile_governed_js(tree, source, "when true => ALLOW")
+
+
 def test_bound_bytes_use_snapshot_of_source_and_policy(tmp_path):
     path = tmp_path / "app.thirsty"
     text = "drink main = 7\n"
@@ -133,7 +167,11 @@ def test_unmodeled_collection_annotations_do_not_disappear(typ):
 
 def test_pure_output_and_unmediated_import_are_refused(tmp_path):
     path = tmp_path / "program.thirsty"
-    for source in ('module guard: pure\npour "no"', 'import "thirst::fs" as fs'):
+    for source in (
+        'module guard: pure\npour "no"',
+        'module guard: pure\nthirsty (false) { pour "no" }',
+        'import "thirst::fs" as fs',
+    ):
         path.write_text(source, encoding="utf-8")
         with pytest.raises((ValueError, SystemExit)):
             tree, text = cli._checked_build_source(path)

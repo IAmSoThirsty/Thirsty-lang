@@ -21,16 +21,20 @@ from utf.thirsty_lang.ast import (
     DictLiteral,
     ExprStmt,
     FloatLiteral,
+    ForStmt,
     FunctionDecl,
     Identifier,
+    IfStmt,
     IntLiteral,
     NoneLiteral,
     PourStmt,
     ReturnStmt,
     StringLiteral,
     Subscript,
+    ThrowStmt,
     UnaryOp,
     VariableDecl,
+    WhileStmt,
 )
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
@@ -1374,7 +1378,9 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     }
     guarded = policy is not None
     if policy is not None:
-        modeled_nodes.update({DictLiteral, PourStmt, Subscript})
+        modeled_nodes.update(
+            {DictLiteral, ForStmt, IfStmt, PourStmt, Subscript, ThrowStmt, WhileStmt}
+        )
         lines.extend([host_prelude(policy), "function __executeGuest() {"])
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
 
@@ -1414,7 +1420,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                     if isinstance(stmt.body, BlockStmt)
                     else [stmt.body]
                 )
-                validate_scope(body, (p[0] for p in stmt.params))
+                validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
 
@@ -1460,29 +1466,26 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 if arguments:
                     loc = f"{stmt.span[0]}:{stmt.span[1]}"
                     lines.append(f"  __bindValues([{', '.join(arguments)}], '{loc}');")
-                body = (
-                    stmt.body.statements
-                    if isinstance(stmt.body, BlockStmt)
-                    else [stmt.body]
-                )
-                local.update(bindings(body))
                 result_contract = collection_contract(stmt.return_type)
+                lines.append("  let __result = null;")
             _js_stmt_body(
                 stmt.body,
                 lines,
                 indent=1,
                 contracts=local,
+                names={} if guarded else None,
                 result=result_contract,
                 pure=pure,
+                in_function=True,
+                completion="__result" if guarded else None,
             )
+            fallback = "__result" if guarded else "null"
             lines.append(
-                f"  return {bind_expression('null', result_contract, stmt.span)};"
+                f"  return {bind_expression(fallback, result_contract, stmt.span)};"
             )
             lines.append("};")
             lines.append("")
         else:
-            if isinstance(stmt, ReturnStmt):
-                raise ValueError("JS target rejects top-level return")
             _js_stmt(stmt, lines, indent=0, contracts=globals_, pure=pure)
             lines.append("")
 
@@ -1663,8 +1666,11 @@ def _js_name(name: str) -> str:
     return "thirst_" + name.encode("utf-8").hex()
 
 
-def _js_expression(expr) -> str:
+def _js_expression(expr, names: dict[str, str] | None = None) -> str:
     """Convert a Thirsty-Lang expression to JS."""
+
+    def emit(child):
+        return _js_expression(child, names)
 
     if isinstance(expr, IntLiteral):
         return f"{expr.value}n"
@@ -1679,21 +1685,18 @@ def _js_expression(expr) -> str:
     elif isinstance(expr, Identifier):
         if expr.name == "__error__":
             raise ValueError("JS target rejects the reserved error identifier")
-        return _js_name(expr.name)
+        return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
-        return "[" + ", ".join(_js_expression(e) for e in expr.elements) + "]"
+        return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
     elif isinstance(expr, DictLiteral):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         entries = ", ".join(
-            f"[() => {_js_expression(key)}, () => {_js_expression(value)}]"
-            for key, value in expr.items
+            f"[() => {emit(key)}, () => {emit(value)}]" for key, value in expr.items
         )
         return f"__dict([{entries}], '{loc}')"
     elif isinstance(expr, Subscript):
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return (
-            f"__get({_js_expression(expr.obj)}, {_js_expression(expr.index)}, '{loc}')"
-        )
+        return f"__get({emit(expr.obj)}, {emit(expr.index)}, '{loc}')"
     elif isinstance(expr, BinaryOp):
         op_map = {
             TokenType.PLUS: "+",
@@ -1712,7 +1715,7 @@ def _js_expression(expr) -> str:
         }
         if expr.op not in op_map:
             raise ValueError(f"JS target does not support operator {expr.op.name}")
-        left, right = _js_expression(expr.left), _js_expression(expr.right)
+        left, right = emit(expr.left), emit(expr.right)
         if expr.op in {TokenType.AND, TokenType.OR}:
             choice = (
                 f"__truth(v) ? {right} : v"
@@ -1723,39 +1726,86 @@ def _js_expression(expr) -> str:
         return f"__binary({json.dumps(op_map[expr.op])}, {left}, {right})"
     elif isinstance(expr, UnaryOp):
         if expr.op == TokenType.MINUS:
-            return f"__neg({_js_expression(expr.operand)})"
+            return f"__neg({emit(expr.operand)})"
         if expr.op == TokenType.NOT:
-            return f"(!__truth({_js_expression(expr.operand)}))"
+            return f"(!__truth({emit(expr.operand)}))"
         raise ValueError(f"JS target does not support unary operator {expr.op.name}")
     elif isinstance(expr, CallExpr):
-        callee = _js_expression(expr.callee)
-        args = ", ".join(_js_expression(a) for a in expr.args)
+        callee = emit(expr.callee)
+        args = ", ".join(emit(a) for a in expr.args)
         return f"{callee}({args})"
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
 
-def _js_stmt(stmt, lines, indent=0, *, contracts=None, result=None, pure=False):
+def _js_stmt(
+    stmt,
+    lines,
+    indent=0,
+    *,
+    contracts=None,
+    names=None,
+    result=None,
+    pure=False,
+    in_function=False,
+    completion=None,
+):
     """Convert a Thirsty-Lang statement to JS."""
-    from utf.thirsty_lang.js_host import bind_expression
+    from utf.thirsty_lang.js_host import bind_expression, collection_contract
 
     prefix = "  " * indent
+    loc = f"{stmt.span[0]}:{stmt.span[1]}"
+    remember = f"{completion} = " if completion is not None else ""
 
+    def emit(expr):
+        return _js_expression(expr, names)
+
+    def scoped(body, loop_var=None, loop_binding=None):
+        child_names = dict(names or {})
+        child_contracts = dict(contracts)
+        if loop_var is not None:
+            child_names[loop_var] = loop_binding
+            child_contracts[loop_var] = None
+        _js_stmt_body(
+            body,
+            lines,
+            indent + 1,
+            contracts=child_contracts,
+            names=child_names,
+            result=result,
+            pure=pure,
+            in_function=in_function,
+            completion=completion,
+        )
+
+    if completion is not None and isinstance(
+        stmt, (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt)
+    ):
+        # These statements can finish without producing a value.
+        lines.append(f"{prefix}{remember}null;")
     if isinstance(stmt, ExprStmt):
-        lines.append(f"{prefix}{_js_expression(stmt.expr)};")
+        lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
     elif isinstance(stmt, ReturnStmt):
-        val = _js_expression(stmt.value) if stmt.value else "null"
+        if not in_function:
+            raise ValueError("JS target rejects top-level return")
+        val = emit(stmt.value) if stmt.value else "null"
         lines.append(f"{prefix}return {bind_expression(val, result, stmt.span)};")
     elif isinstance(stmt, VariableDecl):
-        value = _js_expression(stmt.init_expr) if stmt.init_expr is not None else "null"
+        # The initializer still sees the previous lexical binding.
+        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
+        binding = _js_name(stmt.name)
+        if names is not None:
+            binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            names[stmt.name] = binding
+            contracts[stmt.name] = collection_contract(stmt.var_type)
         if contracts is not None and stmt.init_expr is not None:
             value = bind_expression(value, contracts.get(stmt.name), stmt.span)
         kind = "let" if stmt.is_mut else "const"
-        lines.append(f"{prefix}{kind} {_js_name(stmt.name)} = {value};")
+        lines.append(f"{prefix}{kind} {binding} = {value};")
     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, Identifier):
-        value = _js_expression(stmt.value)
+        value = emit(stmt.value)
         if contracts is not None:
             value = bind_expression(value, contracts.get(stmt.target.name), stmt.span)
-        lines.append(f"{prefix}{_js_name(stmt.target.name)} = {value};")
+        lines.append(f"{prefix}{remember}{emit(stmt.target)} = {value};")
     elif (
         contracts is not None
         and isinstance(stmt, AssignStmt)
@@ -1763,26 +1813,53 @@ def _js_stmt(stmt, lines, indent=0, *, contracts=None, result=None, pure=False):
     ):
         target = stmt.target
         lines.append(
-            f"{prefix}__set({_js_expression(stmt.value)}, {_js_expression(target.obj)}, {_js_expression(target.index)}, '{stmt.span[0]}:{stmt.span[1]}');"
+            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(target.obj)}, {emit(target.index)}, '{loc}');"
         )
+    elif contracts is not None and isinstance(stmt, IfStmt):
+        lines.append(f"{prefix}if (__truth({emit(stmt.condition)})) {{")
+        scoped(stmt.then_block)
+        if stmt.else_block is not None:
+            lines.append(f"{prefix}}} else {{")
+            scoped(stmt.else_block)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, WhileStmt):
+        lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
+        lines.append(f"{prefix}  __loopStep('{loc}');")
+        scoped(stmt.body)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, ForStmt):
+        binding = f"__loop_{stmt.span[0]}_{stmt.span[1]}"
+        lines.append(
+            f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
+        )
+        lines.append(f"{prefix}  __loopStep('{loc}');")
+        scoped(stmt.body, stmt.variable.name, binding)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, BlockStmt):
+        lines.append(f"{prefix}{{")
+        scoped(stmt)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, ThrowStmt):
+        lines.append(f"{prefix}throw new Error(__display({emit(stmt.value)}));")
     elif contracts is not None and isinstance(stmt, PourStmt):
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")
         lines.append(f"{prefix}__broker('check-write');")
-        lines.append(
-            f"{prefix}__broker('write', __display({_js_expression(stmt.value)}));"
-        )
+        lines.append(f"{prefix}__broker('write', __display({emit(stmt.value)}));")
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")
 
 
-def _js_stmt_body(stmt, lines, indent=0, **context):
+def _js_stmt_body(stmt, lines, indent=0, *, completion=None, **context):
     """Convert a block statement body to JS."""
     if isinstance(stmt, BlockStmt):
-        for s in stmt.statements:
+        if not stmt.statements:
+            return
+        for s in stmt.statements[:-1]:
             _js_stmt(s, lines, indent=indent, **context)
+        _js_stmt(stmt.statements[-1], lines, indent, completion=completion, **context)
     else:
-        _js_stmt(stmt, lines, indent=indent, **context)
+        _js_stmt(stmt, lines, indent, completion=completion, **context)
 
 
 class _LLVMExpr:

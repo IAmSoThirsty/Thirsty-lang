@@ -441,8 +441,11 @@ this register before their milestone can close.
 The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid
 mutation, static rejection and runtime rejection through an `Any` alias. The
-data-report workload still needs governed Node imports, JSON parsing and
-policy-controlled file reads before it can run on both hosts.
+portable control-flow fixtures exercise conditional validation, scoped mutation,
+bounded iteration and uncaught errors. They also verify stdout denial inside a
+branch. The data-report workload still needs governed Node imports, standard
+library calls, JSON parsing and policy-controlled file reads before it can run on
+both hosts.
 
 ## Distinctive security features worth pursuing
 

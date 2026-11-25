@@ -268,5 +268,26 @@ function __set(value, target, index, loc) {
   const contract = __contracts.get(target);
   if (contract) __bindValues([[value, contract[1]]], loc, assign);
   else assign();
+  return value;
+}
+
+let __loopSteps = 0;
+function __loopStep(loc) {
+  if (++__loopSteps > 1000000) throw new RangeError(loc + ': JS loop iteration limit exceeded');
+}
+function* __iterate(value, loc) {
+  if (Array.isArray(value) || typeof value === 'string') {
+    yield* value;
+    return;
+  }
+  if (!(value instanceof Map)) throw new TypeError(loc + ': value is not iterable');
+  const keys = value.keys();
+  const size = value.size;
+  while (true) {
+    if (value.size !== size) throw new Error(loc + ': dictionary changed size during iteration');
+    const next = keys.next();
+    if (next.done) return;
+    yield next.value;
+  }
 }
 """

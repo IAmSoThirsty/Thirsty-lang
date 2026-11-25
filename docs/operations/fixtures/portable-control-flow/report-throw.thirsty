@@ -1,0 +1,10 @@
+module report_throw: governed
+
+glass require_score(score: Int) -> Int {
+    thirsty (score < 0) {
+        throw "negative quantity"
+    }
+    return score
+}
+
+pour require_score(-1)

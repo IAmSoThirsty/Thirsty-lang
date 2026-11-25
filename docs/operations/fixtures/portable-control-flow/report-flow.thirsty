@@ -1,0 +1,45 @@
+module report_flow: governed
+
+glass count_rows(input: Dict[String, Reservoir[Int]]) -> Int {
+    drink mut total = 0
+    for group in input {
+        drink group = input[group]
+        for qty in group {
+            thirsty (qty < 0) {
+                throw "negative quantity"
+            } hydrated thirsty (qty == 0) {
+                total = total + 10
+            } hydrated {
+                total = total + qty
+            }
+        }
+    }
+    return total
+}
+
+glass first_nonempty(input: Reservoir[String]) -> String {
+    for value in input {
+        thirsty (value != "") {
+            return value
+        }
+    }
+    return ""
+}
+
+drink groups: Dict[String, Reservoir[Int]] = {"first": [1, 0], "second": [2]}
+drink mut computed = count_rows(groups)
+drink adjustment = 1
+thirsty (computed == 13) {
+    drink adjustment = adjustment + 2
+    refill (drink i = 0; i < adjustment; i = i + 1) {
+        computed = computed + 1
+    }
+} hydrated {
+    throw "unexpected aggregation"
+}
+for character in first_nonempty(["", "a🌊b"]) {
+    computed = computed + 1
+}
+thirsty (adjustment == 1) {
+    pour computed
+}
