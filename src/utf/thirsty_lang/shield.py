@@ -1,10 +1,14 @@
-"""Trusted, per-run supervisor for a single signed stdout record."""
+"""Trusted supervisor and durable one-use admission for signed stdout records."""
 
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable
+import os
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
+from pathlib import Path
 from threading import Lock
 from typing import BinaryIO
 
@@ -14,6 +18,7 @@ from utf.tarl.broker import BrokerDecision
 MAX_RECORD_BYTES = 1024
 _MAX_LINEAGE_DEPTH = 64
 _MAX_REFUSALS = 2**63 - 1
+_LEDGER_APPLICATION_ID = 0x54534C31  # SQLite file header: Thirsty shield ledger v1.
 
 
 class ShieldDenied(Exception):
@@ -47,6 +52,31 @@ def stdout_grant(source: str, site: tuple[int, int], text: str) -> str:
     return _grant_prefix(source, site) + hashlib.sha256(_record(text)).hexdigest()
 
 
+@contextmanager
+def _reserve_grant(directory: Path, spend_id: bytes) -> Iterator[bool]:
+    """Commit a unique spend on normal exit, roll it back on a refused handoff."""
+    if not directory.is_absolute():
+        raise ShieldDenied("shield state directory must be an absolute path")
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with closing(sqlite3.connect(directory / "stdout.sqlite3")) as db, db:
+        db.execute("PRAGMA synchronous = EXTRA")
+        db.execute("BEGIN IMMEDIATE")
+        file_id = db.execute("PRAGMA application_id").fetchone()[0]
+        if file_id != _LEDGER_APPLICATION_ID:
+            if file_id or db.execute("SELECT 1 FROM sqlite_master LIMIT 1").fetchone():
+                raise ShieldDenied("unrecognized shield spend ledger")
+            db.execute(
+                "CREATE TABLE spent_stdout (spend_id BLOB PRIMARY KEY) WITHOUT ROWID"
+            )
+            db.execute(f"PRAGMA application_id = {_LEDGER_APPLICATION_ID}")
+        cursor = db.execute(
+            "INSERT INTO spent_stdout (spend_id) VALUES (?) "
+            "ON CONFLICT(spend_id) DO NOTHING",
+            (spend_id,),
+        )
+        yield cursor.rowcount == 1
+
+
 @dataclass(slots=True)
 class _Lineage:
     parent: _Lineage | None = None
@@ -70,6 +100,7 @@ class _SharedRun:
     authority: VerifiedAuthority | None
     sink: BinaryIO
     policy_refusal_limit: int | None
+    state_dir: Path
     policy_refusals: int = 0
     lock: Lock = field(default_factory=Lock)
     stopped: bool = False
@@ -91,6 +122,7 @@ class ShieldRun:
         sink: BinaryIO,
         *,
         policy_refusal_limit: int | None = None,
+        state_dir: str | Path | None = None,
     ) -> None:
         if policy_refusal_limit is not None and (
             type(policy_refusal_limit) is not int
@@ -99,11 +131,18 @@ class ShieldRun:
             raise ValueError(
                 "policy_refusal_limit must be a positive signed 64-bit integer"
             )
+        if state_dir is None:
+            state_dir = os.environ.get("THIRSTY_SHIELD_STATE_DIR")
         self._shared = _SharedRun(
             _grant_prefix(source, site),
             authority if AuthorityVerifier.is_verified(authority) else None,
             sink,
             policy_refusal_limit,
+            (
+                Path(state_dir)
+                if state_dir is not None
+                else Path.home() / ".thirsty-lang" / "shield"
+            ),
         )
         self._lineage = _Lineage()
 
@@ -204,17 +243,49 @@ class ShieldRun:
         if not allowed:
             self._record_policy_refusal(grant)
             raise ShieldDenied("stdout policy denied the shield operation")
-        with state.lock:
-            self._require_live(grant)
-            if dispatch:
-                # Linearization point: transfer the exact immutable bytes to
-                # the host adapter. Only this caller will drain its single slot.
-                with AuthorityVerifier.admission_guard(state.authority) as error:
-                    if error is not None:
-                        raise ShieldDenied(f"shield credential denied: {error}")
-                    state.admitted = record
-                    state.outcome = "in_flight"
+        if dispatch:
+            self._admit(grant, record)
+        else:
+            with state.lock:
+                self._require_live(grant)
         return record
+
+    def _admit(self, grant: str, record: bytes) -> None:
+        state = self._shared
+        authority = state.authority
+        credential_digest = (
+            authority.credential_digest if authority is not None else None
+        )
+        if credential_digest is None:
+            raise ShieldDenied(
+                "shield requires a verified credential for durable admission"
+            )
+        spend_id = hashlib.sha256(
+            b"thirsty.shield.stdout.v1\0" + credential_digest + grant.encode("ascii")
+        ).digest()
+        handed_off = False
+        try:
+            # Wait for the database writer without holding the run or issuer lock.
+            # A refused handoff rolls back the provisional debit.
+            with _reserve_grant(state.state_dir, spend_id) as fresh:
+                with state.lock:
+                    self._require_live(grant)
+                    if not fresh:
+                        raise ShieldDenied("shield stdout grant already spent")
+                    with AuthorityVerifier.admission_guard(authority) as error:
+                        if error is not None:
+                            raise ShieldDenied(f"shield credential denied: {error}")
+                        state.admitted = record
+                        state.outcome = "in_flight"
+                        handed_off = True
+            # Only a confirmed commit allows dispatch() to touch the sink.
+        except (OSError, sqlite3.Error) as exc:
+            if handed_off:
+                with state.lock:
+                    state.outcome = "unknown"
+            raise ShieldDenied(
+                "shield spend ledger unavailable; stdout denied"
+            ) from exc
 
     def _record_policy_refusal(self, grant: str) -> None:
         state = self._shared

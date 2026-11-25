@@ -2,6 +2,7 @@
 
 import datetime as dt
 import io
+import os
 import shutil
 import sys
 import threading
@@ -9,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import FrozenInstanceError, replace
 from functools import partial
+from pathlib import Path
 from queue import Queue
 
 import pytest
@@ -54,9 +56,27 @@ def signed(source=READY, site=SITE, text="ready", *, now=None, ttl=300):
 
 
 @pytest.fixture(autouse=True)
+def isolated_shield_state(tmp_path, monkeypatch):
+    monkeypatch.setenv(
+        "THIRSTY_SHIELD_STATE_DIR", str((tmp_path / "shield-state").resolve())
+    )
+
+
+@pytest.fixture(autouse=True)
 def no_publication_outside_the_bound_sink(capfd):
     yield
     assert capfd.readouterr().out == ""
+
+
+def test_cli_processes_share_one_spend_across_hosts_and_restarts(tmp_path, monkeypatch):
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is required for cross-host CLI verification")
+    root = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(root / "scripts"))
+    from verify_installed_shield import verify_hosts
+
+    env = {**os.environ, "PYTHONPATH": str(root / "src")}
+    verify_hosts(tmp_path, [sys.executable, "-m", "utf.thirsty_lang.cli"], env)
 
 
 @pytest.fixture
@@ -104,6 +124,30 @@ def host_program(tmp_path):
 @pytest.fixture(params=["reference", "node"])
 def prepare(request, host_program):
     return partial(host_program, request.param)
+
+
+@pytest.mark.parametrize(
+    ("first", "second"), [("reference", "node"), ("node", "reference")]
+)
+def test_fresh_host_roots_refuse_the_same_spent_credential(first, second, host_program):
+    spend = host_program(first, READY)
+    replay = host_program(second, READY)
+    authority, _ = signed()
+    first_sink = io.BytesIO()
+    with ShieldRun(READY, SITE, authority, first_sink) as first_run:
+        assert spend(first_run) == 0
+    assert first_sink.getvalue() == b"ready\n"
+
+    second_sink = io.BytesIO()
+    with ShieldRun(READY, SITE, authority, second_sink) as second_run:
+        assert replay(second_run) == 2
+        assert second_run.outcome == "unused"
+    assert second_sink.getvalue() == b""
+
+    independent, _ = signed()
+    with ShieldRun(READY, SITE, independent, second_sink) as independent_run:
+        assert replay(independent_run) == 0
+    assert second_sink.getvalue() == b"ready\n"
 
 
 @pytest.mark.parametrize(
