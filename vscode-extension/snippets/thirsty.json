@@ -1,0 +1,129 @@
+{
+  "Variable Declaration": {
+    "prefix": "drink",
+    "body": [
+      "drink ${1:varname} = ${2:value}"
+    ],
+    "description": "Declare a variable"
+  },
+  "Output": {
+    "prefix": "pour",
+    "body": [
+      "pour ${1:expression}"
+    ],
+    "description": "Output a value"
+  },
+  "Input": {
+    "prefix": "sip",
+    "body": [
+      "sip ${1:varname}"
+    ],
+    "description": "Read user input"
+  },
+  "Comment": {
+    "prefix": "//",
+    "body": [
+      "// ${1:comment}"
+    ],
+    "description": "Add a comment"
+  },
+  "If Statement": {
+    "prefix": "thirsty",
+    "body": [
+      "thirsty (${1:true}) {",
+      "  ${2:// code}",
+      "}",
+      "hydrated {",
+      "  ${3:// else code}",
+      "}"
+    ],
+    "description": "Conditional statement"
+  },
+  "If Only": {
+    "prefix": "thirstyif",
+    "body": [
+      "thirsty (${1:true}) {",
+      "  ${2:// code}",
+      "}"
+    ],
+    "description": "If statement without else"
+  },
+  "Function": {
+    "prefix": "glass",
+    "body": [
+      "glass ${1:functionName}(${2:params}) {",
+      "  ${3:// function body}",
+      "  return ${4:value}",
+      "}"
+    ],
+    "description": "Define a function"
+  },
+  "Loop": {
+    "prefix": "refill",
+    "body": [
+      "refill (${1:false}) {",
+      "  ${2:// loop body}",
+      "}"
+    ],
+    "description": "Create a loop"
+  },
+  "Array": {
+    "prefix": "reservoir",
+    "body": [
+      "drink ${1:arrayName} = [${2:1, 2, 3}]"
+    ],
+    "description": "Declare an array"
+  },
+  "Shield Block": {
+    "prefix": "shield",
+    "body": [
+      "shield {",
+      "  pour ${1:\"ready\"}",
+      "}"
+    ],
+    "description": "Request a fixed stdout record inside a governed module"
+  },
+  "Sanitize": {
+    "prefix": "sanitize",
+    "body": [
+      "sanitize ${1:variable}"
+    ],
+    "description": "HTML-escape an expression"
+  },
+  "Armor": {
+    "prefix": "armor",
+    "body": [
+      "armor ${1:variable}"
+    ],
+    "description": "Wrap a value with armor"
+  },
+  "Class": {
+    "prefix": "fountain",
+    "body": [
+      "fountain ${1:ClassName} {",
+      "  drink ${2:property} = ${3:value}",
+      "",
+      "  glass ${4:method}(${5:params}) {",
+      "    ${6:// method body}",
+      "  }",
+      "}"
+    ],
+    "description": "Define a class"
+  },
+  "Class Method": {
+    "prefix": "glassmethod",
+    "body": [
+      "glass ${1:methodName}(${2:params}) {",
+      "  ${3:// method body}",
+      "}"
+    ],
+    "description": "Add a method inside a fountain class"
+  },
+  "This Property": {
+    "prefix": "this",
+    "body": [
+      "this.${1:property} = ${2:value}"
+    ],
+    "description": "Set a class property via this"
+  }
+}

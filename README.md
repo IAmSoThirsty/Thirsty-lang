@@ -106,6 +106,8 @@ python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share
 
 ---
 
+Editor support for the language family is available from the development checkout. See [UTF for VS Code](vscode-extension/README.md) for local setup.
+
 ## Quick Start
 
 ```thirsty
