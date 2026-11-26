@@ -1041,7 +1041,7 @@ class Interpreter:
         if self.mode == "pure":
             raise RuntimeError("I/O ('sip') is not allowed in a 'pure' module")
         self._gate_capability("read", "stdin")
-        value = self._invoke(read_stdin_line, self._execution_domain.checkpoint)
+        value = self._invoke(read_stdin_line, self._execution_domain)
         if isinstance(stmt.target, Identifier):
             self.env.set(stmt.target.name, value)
         return value

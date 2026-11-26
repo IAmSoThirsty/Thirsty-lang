@@ -651,13 +651,13 @@ toward the limit. An oversized line disables further reads in the same run.
 Malformed UTF-8 and exhausted input are ordinary errors. A failed read leaves
 the destination binding intact.
 
-Give the reference launcher exclusive read access to a redirected pipe for
-the duration of a run. It checks the deadline while waiting for an idle
-producer. If another reader takes a byte between the readiness check and the
-reference read, that read can remain blocked until the producer writes or
-closes the pipe. The Node launcher enforces its deadline at the process level,
-including during a blocked pipe read. The reference REPL, terminal and
-embedding APIs use their normal host input behavior.
+Both launchers can stop a blocked redirected pipe read at the run deadline.
+The reference launcher starts a short-lived reader for each admitted line,
+caps its read attempts by the remaining step allowance, and terminates and
+reaps it on deadline or cancellation. The Node launcher enforces its deadline
+at the process level. Concurrent readers can still split a line between them.
+Bytes consumed before a stop are lost to the pipe. The reference REPL,
+terminal and embedding APIs use their normal host input behavior.
 
 For a Node artifact that contains `sip`, the launcher publishes an
 exact copy of the verified program inside a private directory after setting

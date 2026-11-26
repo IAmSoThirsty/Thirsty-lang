@@ -6,9 +6,17 @@ import os
 import shutil
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 
 import pytest
 
+from utf.thirsty_lang import stdin_input
+from utf.thirsty_lang.execution import (
+    ExecutionDomain,
+    ExecutionLimits,
+    ExecutionStopped,
+)
 from utf.thirsty_lang.js_stdin import _BOOTSTRAP
 from utf.thirsty_lang.stdin_input import STDIN_LINE_LIMIT
 
@@ -166,6 +174,99 @@ cleanup { sip value } finally { pour "unexpected finalizer" }
     finally:
         os.close(reader)
         os.close(writer)
+
+
+def test_reference_deadline_reaps_reader_after_competing_consumer(monkeypatch):
+    reader, writer = os.pipe()
+    processes = []
+    start_process = subprocess.Popen
+
+    def steal_then_start(*args, **kwargs):
+        # Another consumer takes the sole available byte before the worker reads.
+        assert os.read(reader, 1) == b"x"
+        process = start_process(*args, **kwargs)
+        processes.append(process)
+        return process
+
+    domain = ExecutionDomain(ExecutionLimits(timeout_seconds=2))
+    try:
+        with os.fdopen(reader, "r", encoding="utf-8") as stream:
+            monkeypatch.setattr(sys, "stdin", stream)
+            monkeypatch.setattr(stdin_input.subprocess, "Popen", steal_then_start)
+            os.write(writer, b"x")
+            with (
+                pytest.raises(ExecutionStopped, match="deadline exceeded"),
+                domain.enter(),
+                stdin_input.governed_stdin(),
+            ):
+                stdin_input.read_stdin_line(domain)
+            assert len(processes) == 1
+            assert processes[0].poll() is not None
+            os.write(writer, b"next")
+            assert os.read(reader, 4) == b"next"
+    finally:
+        os.close(writer)
+        domain.close()
+
+
+def test_reference_pipe_read_only_consumes_its_step_allowance(monkeypatch):
+    reader, writer = os.pipe()
+    domain = ExecutionDomain(ExecutionLimits(max_steps=2))
+    try:
+        with os.fdopen(reader, "r", encoding="utf-8") as stream:
+            monkeypatch.setattr(sys, "stdin", stream)
+            os.write(writer, b"abc\n")
+            with (
+                pytest.raises(ExecutionStopped, match="step limit exceeded") as stopped,
+                domain.enter(),
+                stdin_input.governed_stdin(),
+            ):
+                stdin_input.read_stdin_line(domain)
+            assert stopped.value.steps == 2
+            assert os.read(reader, 2) == b"c\n"
+    finally:
+        os.close(writer)
+        domain.close()
+
+
+def test_reference_cancellation_reaps_blocked_reader(monkeypatch):
+    reader, writer = os.pipe()
+    processes = []
+    started = Event()
+    start_process = subprocess.Popen
+
+    def observe_start(*args, **kwargs):
+        process = start_process(*args, **kwargs)
+        processes.append(process)
+        started.set()
+        return process
+
+    domain = ExecutionDomain(ExecutionLimits(timeout_seconds=5))
+
+    def cancel():
+        assert started.wait(timeout=5)
+        assert domain.cancel()
+
+    try:
+        with (
+            os.fdopen(reader, "r", encoding="utf-8") as stream,
+            ThreadPoolExecutor(max_workers=1) as pool,
+        ):
+            monkeypatch.setattr(sys, "stdin", stream)
+            monkeypatch.setattr(stdin_input.subprocess, "Popen", observe_start)
+            cancel_result = pool.submit(cancel)
+            with (
+                pytest.raises(ExecutionStopped, match="cancelled"),
+                domain.enter(),
+                stdin_input.governed_stdin(),
+            ):
+                stdin_input.read_stdin_line(domain)
+            cancel_result.result(timeout=5)
+            assert len(processes) == 1
+            assert processes[0].poll() is not None
+    finally:
+        os.close(writer)
+        domain.close()
 
 
 def test_node_sip_in_transitive_module_selects_input_transport(tmp_path):

@@ -2,14 +2,22 @@
 
 import os
 import stat
+import subprocess
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
+from pathlib import Path
 
-STDIN_LINE_LIMIT = 65_536
+from utf.thirsty_lang.execution import ExecutionDomain, ExecutionError
+from utf.thirsty_lang.stdin_worker import (
+    FRAME_COUNT_BYTES,
+    STDIN_LINE_LIMIT,
+    LineStatus,
+    read_line,
+)
 
-Checkpoint = Callable[..., None]
+_PIPE_WORKER = Path(__file__).with_name("stdin_worker.py")
 
 
 class _StdinSession:
@@ -42,73 +50,80 @@ class _StdinSession:
         self.fd = fd
         return fd
 
-    def read(self, checkpoint: Checkpoint) -> str:
+    def read(self, domain: ExecutionDomain) -> str:
         if self.oversized:
             raise ValueError("stdin is unavailable after an oversized line")
         fd = self.fd if self.fd is not None else self._open_redirected()
         if fd is None:
             return input()
-        line = bytearray()
-        while True:
-            if self.pipe and not _pipe_ready(fd, checkpoint):
-                byte = b""
-            else:
-                checkpoint(step=True)
-                byte = os.read(fd, 1)
-            if not byte:
-                if not line:
-                    raise EOFError("end of stdin")
-                break
-            if byte == b"\n":
-                if line.endswith(b"\r"):
-                    line.pop()
-                break
-            if len(line) >= STDIN_LINE_LIMIT:
-                self.oversized = True
-                raise ValueError("stdin line exceeds the byte limit")
-            line.extend(byte)
+        if self.pipe:
+            status, line = _read_pipe_line(fd, domain)
+        else:
+            status, _, line = read_line(
+                fd,
+                STDIN_LINE_LIMIT + 1,
+                before_read=lambda: domain.checkpoint(step=True),
+            )
+        if status is LineStatus.EOF:
+            raise EOFError("end of stdin")
+        if status is LineStatus.OVERSIZED:
+            self.oversized = True
+            raise ValueError("stdin line exceeds the byte limit")
         return line.decode("utf-8", errors="strict")
 
 
-if sys.platform == "win32":
-    import ctypes as c
-    import msvcrt
-    from ctypes import wintypes as win
-    from time import sleep
+def _read_pipe_line(fd: int, domain: ExecutionDomain) -> tuple[LineStatus, bytes]:
+    remaining = domain.remaining_steps()
+    if remaining == 0:
+        domain.checkpoint(step=True)
+    budget = STDIN_LINE_LIMIT + 1
+    if remaining is not None:
+        budget = min(remaining, budget)
 
-    _peek = c.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
-    _peek.argtypes = [
-        win.HANDLE,
-        win.LPVOID,
-        win.DWORD,
-        c.POINTER(win.DWORD),
-        c.POINTER(win.DWORD),
-        c.POINTER(win.DWORD),
-    ]
-    _peek.restype = win.BOOL
+    try:
+        process = subprocess.Popen(
+            [sys.executable, "-I", "-S", "-B", str(_PIPE_WORKER), str(budget)],
+            stdin=fd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError as error:
+        raise ExecutionError("stdin reader could not start") from error
+    with process:
+        try:
+            while True:
+                domain.checkpoint()
+                try:
+                    frame, _ = process.communicate(timeout=0.02)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+        except BaseException:
+            process.kill()
+            process.communicate()
+            raise
 
-    def _pipe_ready(fd: int, checkpoint: Checkpoint) -> bool:
-        handle = msvcrt.get_osfhandle(fd)
-        available = win.DWORD()
-        while True:
-            checkpoint()
-            if not _peek(handle, None, 0, None, c.byref(available), None):
-                error = c.get_last_error()
-                if error in (109, 233):  # Broken or disconnected pipe.
-                    return False
-                raise c.WinError(error)
-            if available.value:
-                return True
-            sleep(0.01)
-else:
-    import select
-
-    def _pipe_ready(fd: int, checkpoint: Checkpoint) -> bool:
-        while True:
-            checkpoint()
-            readable, _, _ = select.select([fd], [], [], 0.01)
-            if readable:
-                return True
+    domain.checkpoint()
+    try:
+        status = LineStatus(process.returncode)
+    except ValueError as error:
+        raise ExecutionError("stdin reader failed") from error
+    attempts = int.from_bytes(frame[:FRAME_COUNT_BYTES], "little")
+    line = frame[FRAME_COUNT_BYTES:]
+    if (
+        len(frame) < FRAME_COUNT_BYTES
+        or not 1 <= attempts <= budget
+        or len(line) > min(attempts, STDIN_LINE_LIMIT)
+        or (status is not LineStatus.LINE and line)
+        or (status is LineStatus.STEP_LIMIT and attempts != budget)
+    ):
+        raise ExecutionError("stdin reader returned an invalid result")
+    for _ in range(attempts):
+        domain.checkpoint(step=True)
+    if status is LineStatus.STEP_LIMIT:
+        domain.checkpoint(step=True)
+        raise ExecutionError("stdin reader exhausted its allowance")
+    return status, line
 
 
 _STDIN_SESSION: ContextVar[_StdinSession | None] = ContextVar(
@@ -127,6 +142,6 @@ def governed_stdin() -> Iterator[None]:
         session.close()
 
 
-def read_stdin_line(checkpoint: Checkpoint) -> str:
+def read_stdin_line(domain: ExecutionDomain) -> str:
     session = _STDIN_SESSION.get()
-    return session.read(checkpoint) if session is not None else input()
+    return session.read(domain) if session is not None else input()

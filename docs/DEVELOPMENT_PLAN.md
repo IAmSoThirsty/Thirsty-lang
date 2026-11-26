@@ -555,9 +555,10 @@ text without adding a broker operation.
 lets the reference and Node launchers read bounded UTF-8 lines from redirected
 stdin. Each line requires an independent TARL admission. Both launchers leave
 unadmitted pipe bytes unread, including after an earlier allowed line.
-Reference pipe deadlines assume a single active reader. Interrupting a
-reference read after a competing reader takes the ready byte requires
-separate follow-up work. The Node process deadline covers a blocked read.
+Both launchers can interrupt a blocked pipe read at the run deadline, even
+when another reader took the available input. The reference launcher bounds
+each admitted reader by the remaining step allowance and reaps it when the
+run stops.
 
 ## Distinctive security features worth pursuing
 
