@@ -9,20 +9,12 @@ Step = Callable[[object], object]
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
 class UnfoldValue:
-    _initial: object
-    _advance: Step
+    _open: Callable[[], Iterator[object]]
 
     def __iter__(self) -> Iterator[object]:
         from utf.thirsty_lang.mutable_contracts import checked_unfold_item
 
-        state = self._initial
-        while True:
-            result = self._advance(state)
-            if result is None:
-                return
-            if type(result) is not list or len(result) != 2:
-                raise TypeError("unfold step must return [item, next_state] or none")
-            item, state = result
+        for item in self._open():
             checked_unfold_item(self, item)
             yield item
 
@@ -38,4 +30,17 @@ def unfold(
 ) -> UnfoldValue:
     if not callable(advance):
         raise TypeError("unfold requires a callable step")
-    return UnfoldValue(initial, bind(advance) if bind is not None else advance)
+    step = bind(advance) if bind is not None else advance
+
+    def items() -> Iterator[object]:
+        state = initial
+        while True:
+            result = step(state)
+            if result is None:
+                return
+            if type(result) is not list or len(result) != 2:
+                raise TypeError("unfold step must return [item, next_state] or none")
+            item, state = result
+            yield item
+
+    return UnfoldValue(items)

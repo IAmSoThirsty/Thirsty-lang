@@ -28,6 +28,7 @@ from utf.thirsty_lang.ast import (
     FloatLiteral,
     ForStmt,
     FunctionDecl,
+    GeneratorDecl,
     Identifier,
     IfStmt,
     ImportStmt,
@@ -53,6 +54,7 @@ from utf.thirsty_lang.ast import (
     UnaryOp,
     VariableDecl,
     WhileStmt,
+    YieldStmt,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
@@ -1512,8 +1514,9 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             pure=mode == "pure",
             strict=mode == "strict",
             ranges=RANGE_MODULE in imported_paths,
-            unfolds=UNFOLD_MODULE in imported_paths,
+            unfolds=UNFOLD_MODULE in imported_paths or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
+            generators=GeneratorDecl in runtime_features,
         )
         if main_expr:
             lines.append(f"return {_js_name('main')};")
@@ -1553,6 +1556,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
 def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
+    from utf.thirsty_lang.generator_support import generator_paths
     from utf.thirsty_lang.js_host import collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
 
@@ -1595,6 +1599,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 DictLiteral,
                 EnumDecl,
                 ForStmt,
+                GeneratorDecl,
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
@@ -1613,6 +1618,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 ThrowStmt,
                 TimesStmt,
                 WhileStmt,
+                YieldStmt,
             }
         )
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
@@ -1631,6 +1637,11 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         visited += 1
         if isinstance(node, (SipStmt, TimesStmt)):
             runtime_features.add(type(node))
+        if isinstance(node, GeneratorDecl):
+            if not guarded:
+                raise ValueError("A generator requires a policy-bound JavaScript host")
+            generator_paths(node.body)
+            runtime_features.add(GeneratorDecl)
         if isinstance(node, SipStmt) and not isinstance(node.target, Identifier):
             raise ValueError("Governed Node sip requires a named mutable target")
         if visited > 5000 or depth > 64:
@@ -2226,8 +2237,12 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         if stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
+    generator = isinstance(stmt, GeneratorDecl)
     body_indent = indent + 1
-    if result_contract is not None:
+    if generator:
+        lines.append(f"{prefix}  const __returned = __makeGenerator(function*() {{")
+        body_indent += 1
+    elif result_contract is not None:
         # Complete the body and its finalizers before validating a return.
         lines.append(f"{prefix}  const __returned = (() => {{")
         body_indent += 1
@@ -2247,7 +2262,11 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     )
     fallback = "__result" if guarded else "null"
     lines.append(f"{body_prefix}return {fallback};")
-    if result_contract is not None:
+    if generator:
+        lines.append(f"{prefix}  }});")
+        checked = bind_expression("__returned", result_contract, stmt.span)
+        lines.append(f"{prefix}  return {checked};")
+    elif result_contract is not None:
         lines.append(f"{prefix}  }})();")
         checked = bind_expression("__returned", result_contract, stmt.span)
         lines.append(f"{prefix}  return {checked};")
@@ -2329,7 +2348,9 @@ def _js_stmt(
         lines.append(f"{prefix}{remember}null;")
     if isinstance(stmt, ExprStmt):
         lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
-    elif type(stmt) is FunctionDecl and (contracts is not None or not in_function):
+    elif type(stmt) in (FunctionDecl, GeneratorDecl) and (
+        contracts is not None or not in_function
+    ):
         # Initialize in source order and expose the declaration to its own body.
         binding = _js_name(stmt.name)
         if names is not None:
@@ -2357,6 +2378,8 @@ def _js_stmt(
             raise ValueError("JS target rejects top-level return")
         val = emit(stmt.value) if stmt.value else "null"
         lines.append(f"{prefix}return {val};")
+    elif isinstance(stmt, YieldStmt) and contracts is not None:
+        lines.append(f"{prefix}yield {emit(stmt.value)};")
     elif contracts is not None and isinstance(stmt, ImportStmt):
         binding = _js_name(stmt.alias or stmt.module_path)
         lines.append(
@@ -2737,6 +2760,8 @@ def _transpile_to_llvm_ir(ast) -> str:
             if isinstance(node, IntLiteral) and node.value.bit_length() > 32:
                 raise ValueError("LLVM target requires signed-i32 values")
             if isinstance(node, FunctionDecl):
+                if isinstance(node, GeneratorDecl):
+                    raise ValueError("LLVM target does not support generators")
                 if node.defaults:
                     raise ValueError("LLVM target does not support parameter defaults")
                 if node.effects is not None:

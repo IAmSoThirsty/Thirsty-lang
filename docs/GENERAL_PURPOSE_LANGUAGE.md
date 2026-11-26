@@ -614,6 +614,44 @@ contracts in force. Incompatible concrete contracts on the same producer
 are refused without changing its prior contract. A yielded mutable item,
 such as a `Reservoir[Int]`, retains its usual write checks through aliases.
 
+## Suspended generator functions
+
+Declare a generator with `glass*`. Calling it binds arguments and creates
+an `Unfold` producer. Its body runs when a loop or comprehension requests
+an item. `yield` delivers that item and pauses the body at the same location.
+The next request resumes the body with its local variables intact. Reaching
+the end or using `return;` finishes the traversal.
+
+```thirsty
+glass* squares(count: Int = 4) -> Unfold[Int] effects [] {
+    drink mut n = 0
+    refill (n < count) {
+        yield n * n
+        n = n + 1
+    }
+}
+
+drink values = squares()
+pour [value for value in values thirsty value > 0]
+```
+
+With `write stdout` allowed, this prints `[1, 4, 9]` on the reference and
+governed Node hosts. A new traversal starts with fresh body locals and the
+same bound arguments and lexical references. Breaking a loop discards that
+traversal. The body runs only as far as needed for the items requested.
+An `Unfold[T]` annotation checks every delivered item, including dynamic
+values, and the checker carries `T` into the consumer.
+
+Each resumption uses the current run's limits and the combined restrictions
+of the defining scope, the call that created the producer and the consumer.
+Ordinary `spillage` handlers can continue after a recoverable failure.
+A denial or execution stop ends the traversal. A `cleanup` block may finish
+between yields. A yield within the body or finalizer of a `cleanup` block
+is rejected, so every admitted cleanup finishes within one resumption.
+Generator declarations support named functions, regular parameters and
+defaults, and effect bounds. An anonymous generator, a fountain generator
+method, and suspended cleanup remain future work.
+
 ## Leaving or skipping a loop
 
 Use `break` to leave the innermost loop, or `continue` to advance to

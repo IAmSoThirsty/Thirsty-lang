@@ -42,6 +42,7 @@ from utf.thirsty_lang.ast import (
     FloodExpr,
     ForStmt,
     FunctionDecl,
+    GeneratorDecl,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -121,7 +122,7 @@ from utf.thirsty_lang.typesys import (
     UnknownTypeName,
     type_from_name,
 )
-from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, UnfoldValue
 
 _OMITTED_ARGUMENT = object()
 
@@ -1563,6 +1564,7 @@ class Interpreter:
         *,
         effects=None,
         defaults=(),
+        suspensions: set[int] | None = None,
     ):
         # Capture the defining environment so the function closes over its
         # lexical scope (enclosing locals), rather than over whatever scope
@@ -1573,6 +1575,28 @@ class Interpreter:
             self._require_parameter_bindings(name, params)
             args = self._complete_arguments(name, params, defaults, args, def_env)
             self._accept_arguments(params, args, def_env, check_scalars=True)
+            if suspensions is not None:
+                from utf.thirsty_lang.generator_execution import generator_body
+
+                end = object()
+
+                def start():
+                    scope = def_env.enter_scope()
+                    for (pname, _), value in zip(params, args, strict=True):
+                        scope.define(pname, value, is_mut=False)
+                    cursor = generator_body(self, body, scope, suspensions)
+                    return self._bind_callable(partial(next, cursor, end))
+
+                open_cursor = self._bind_callable(start)
+
+                def items():
+                    pull = open_cursor()
+                    while (item := pull()) is not end:
+                        yield item
+
+                return self._accept_container(
+                    UnfoldValue(items), return_type, def_env, check_scalars=True
+                )
             old_env = self.env
             self.env = def_env.enter_scope()
             for (pname, _), val in zip(params, args, strict=True):
@@ -1596,6 +1620,11 @@ class Interpreter:
         )
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
+        suspensions = None
+        if isinstance(stmt, GeneratorDecl):
+            from utf.thirsty_lang.generator_support import generator_paths
+
+            suspensions = generator_paths(stmt.body)
         fn = self._make_closure(
             stmt.params,
             stmt.body,
@@ -1603,6 +1632,7 @@ class Interpreter:
             stmt.return_type,
             effects=stmt.effects,
             defaults=stmt.defaults,
+            suspensions=suspensions,
         )
         self.env.define(stmt.name, fn, is_mut=False)
         return fn

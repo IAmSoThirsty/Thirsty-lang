@@ -7,6 +7,11 @@ import sys
 from pathlib import Path
 
 from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_generators import (
+    GENERATOR_ITEM_CHECK,
+    GENERATOR_ITERATION,
+    GENERATOR_RUNTIME,
+)
 from utf.thirsty_lang.js_input import INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
@@ -136,6 +141,7 @@ def host_prelude(
     ranges: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
+    generators: bool = False,
 ) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
@@ -151,6 +157,13 @@ def host_prelude(
         )
         .replace("/*__UNFOLD_ITERATION__*/", UNFOLD_ITERATION if unfolds else "")
         .replace("/*__UNFOLD_DISPLAY__*/", UNFOLD_DISPLAY if unfolds else "")
+        .replace(
+            "/*__GENERATOR_ITERATION__*/", GENERATOR_ITERATION if generators else ""
+        )
+        .replace(
+            "/*__GENERATOR_ITEM_CHECK__*/",
+            GENERATOR_ITEM_CHECK if typed_unfolds else "",
+        )
         .replace("/*__UNFOLD_CONTRACT__*/", UNFOLD_CONTRACT if typed_unfolds else "")
         .replace(
             "/*__UNFOLD_ITEM_CHECK__*/", UNFOLD_ITEM_CHECK if typed_unfolds else ""
@@ -162,6 +175,7 @@ def host_prelude(
         + NODE_STDLIB
         + (RANGE_RUNTIME if ranges else "")
         + (UNFOLD_RUNTIME if unfolds else "")
+        + (GENERATOR_RUNTIME if generators else "")
     )
 
 
@@ -761,7 +775,7 @@ function __step(loc) {
   if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
-/*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
+/*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;

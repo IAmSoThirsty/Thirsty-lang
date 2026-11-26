@@ -538,7 +538,7 @@ support and deterministic replay of live inputs remain separate work.
 a replayable iterator source for loops and both comprehension forms on the
 reference and governed Node hosts. The bounds are typed and immutable, the
 import is governed, and all advances share the execution budget. Guest-
-defined iterator protocols and generator syntax remain open.
+defined iterator protocols remain open.
 
 [Lazy producers](GENERAL_PURPOSE_LANGUAGE.md#lazy-producers-with-thirstiter)
 let a guest supply a step function and state to loops and comprehensions on
@@ -547,8 +547,11 @@ creator, definer, and consumer restrictions, including `sip` admission and
 the execution budget. `Unfold[T]` checks yielded items before delivery
 and provides the item type to loops and comprehensions. The contract follows
 aliases without prefetching or weakening pre-existing mutable constraints.
-A general iterator protocol and suspended generator function bodies remain
-open.
+Named [generator functions](GENERAL_PURPOSE_LANGUAGE.md#suspended-generator-functions)
+now supply suspended bodies with `glass*` and `yield` on both hosts. They
+reuse `Unfold[T]` delivery checks and run each resumption under the active
+limits and effect restrictions. A general iterator protocol and disposal of
+suspended cleanup frames remain open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause

@@ -35,6 +35,7 @@ from utf.thirsty_lang.ast import (
     FloodExpr,
     ForStmt,
     FunctionDecl,
+    GeneratorDecl,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -74,6 +75,7 @@ from utf.thirsty_lang.ast import (
     UnaryOp,
     VariableDecl,
     WhileStmt,
+    YieldStmt,
 )
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
@@ -89,6 +91,7 @@ from utf.thirsty_lang.flow_facts import (
     guard_facts,
     merge_facts,
 )
+from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -244,6 +247,7 @@ class Checker:
         self._annotation_leaves = annotation_leaves
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
+        self._generator_item_type: Type | None = None
         self._effect_bound: EffectBound | None = None
         self._requested_mode = mode
         self._allow_ungoverned = allow_ungoverned
@@ -387,10 +391,11 @@ class Checker:
                 # No explicit return type → gradual default of Any (not Void),
                 # so a value-returning un-annotated function flows into typed
                 # operators and self-recursion type-checks. (review F2)
+                default = UnfoldType() if isinstance(stmt, GeneratorDecl) else AnyType()
                 ret_type = (
                     self._resolve_type(stmt.return_type, stmt, provisional=True)
                     if stmt.return_type
-                    else AnyType()
+                    else default
                 )
                 if not self.scope.declare(
                     stmt.name,
@@ -525,6 +530,18 @@ class Checker:
         elif isinstance(stmt, ReturnStmt):
             self._check_return_stmt(stmt)
             return None
+        elif isinstance(stmt, YieldStmt):
+            expected = self._generator_item_type
+            actual = self._check_expr(stmt.value)
+            if expected is None:
+                self._unsupported(stmt, "yield requires a generator")
+            elif not self._is_expr_assignable(stmt.value, actual, expected):
+                self.errors.append(
+                    make_error(
+                        "E023", span=stmt.span, found=type_to_string(actual),
+                        expected=type_to_string(expected),
+                    )
+                )
         elif isinstance(stmt, PourStmt):
             self._check_effect(stmt, "write", "stdout")
             self._check_expr(stmt.value)
@@ -769,6 +786,8 @@ class Checker:
         if binding is not None:
             binding["type"] = signature
         previous_return = self.current_function_return_type
+        previous_item = self._generator_item_type
+        self._generator_item_type = None
         self.enter_scope(deferred=True)
         try:
             for index, ((name, _), parameter_type) in enumerate(
@@ -786,6 +805,7 @@ class Checker:
             self._check_block(expr.body)
         finally:
             self.current_function_return_type = previous_return
+            self._generator_item_type = previous_item
             self.exit_scope()
         return signature
 
@@ -821,11 +841,23 @@ class Checker:
             self._resolve_type(ptype, stmt, deferred=True) if ptype else AnyType()
             for _, ptype in stmt.params
         ]
+        generator = isinstance(stmt, GeneratorDecl)
         ret_type = (
             self._resolve_type(stmt.return_type, stmt, deferred=True)
             if stmt.return_type
-            else AnyType()
+            else (UnfoldType() if generator else AnyType())
         )
+        item_type = None
+        if generator:
+            try:
+                generator_paths(stmt.body)
+            except ValueError as error:
+                self._unsupported(stmt, str(error))
+            if isinstance(ret_type, UnfoldType):
+                item_type = ret_type.item_type
+            else:
+                self._unsupported(stmt, "A generator return type must be Unfold[T]")
+                item_type = AnyType()
         bound = checked_effects(stmt.effects)
         # Recursive calls use the complete signature, including optional arguments.
         binding_scope.bindings[stmt.name] = {
@@ -854,7 +886,9 @@ class Checker:
         # Set return type context. No annotation → Any (gradual default), so
         # returns are unconstrained rather than forced to Void. (review F2)
         old_return_type = self.current_function_return_type
-        self.current_function_return_type = ret_type
+        old_item_type = self._generator_item_type
+        self.current_function_return_type = VoidType() if generator else ret_type
+        self._generator_item_type = item_type
         previous_bound = self._effect_bound
         self._effect_bound = intersect_effects(previous_bound, bound)
         if isinstance(stmt, GovernedFunctionDecl):
@@ -865,6 +899,7 @@ class Checker:
         finally:
             self._effect_bound = previous_bound
             self.current_function_return_type = old_return_type
+            self._generator_item_type = old_item_type
             self.exit_scope()
     def _check_parameter_default(self, default: Expr, expected: Type) -> None:
         actual = self._check_expr(default)
