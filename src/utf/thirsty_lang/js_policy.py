@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from pathlib import Path
 from time import monotonic_ns
 from typing import BinaryIO, TextIO
 
@@ -176,7 +177,7 @@ def _serve(
         keys = {"op", "policy", "authority"}
         if op == "write":
             keys.add("text")
-        elif op == "import":
+        elif op in ("import", "source-import"):
             keys.add("module")
         elif private_json:
             keys.add("value")
@@ -185,7 +186,9 @@ def _serve(
             elif op == "read-env":
                 keys.add("fallback")
         allowed = (
-            _PRIVATE_OPS if private_json else ("bind", "check-write", "write", "import")
+            _PRIVATE_OPS
+            if private_json
+            else ("bind", "check-write", "write", "import", "source-import")
         )
         if op not in allowed or set(request) != keys:
             raise ValueError("unexpected Node broker request")
@@ -208,6 +211,19 @@ def _serve(
             if type(module) is not str or module not in NODE_MODULES:
                 raise ValueError("unexpected standard-library import")
             action, target = "import", module
+        elif op == "source-import":
+            root = os.environ.get("THIRSTY_JS_SOURCE_ROOT")
+            module = request["module"]
+            parts = file_parts(module)
+            if (
+                not root
+                or not Path(root).is_absolute()
+                or not module.endswith(".thirsty")
+            ):
+                raise ValueError("unexpected local source import")
+            # This request addresses embedded, already verified bytes. Do not
+            # resolve or reopen the guest file after comparing the artifact.
+            action, target = "import", str(Path(root).joinpath(*parts))
         elif op in _JSON_OPS:
             action, target = "import", "thirst::json"
         elif op in READ_TARGETS:

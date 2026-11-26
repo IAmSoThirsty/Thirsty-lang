@@ -87,17 +87,18 @@ def bind_expression(
     return f"__bindCollection({value}, {json.dumps(contract)}, '{span[0]}:{span[1]}')"
 
 
-def host_prelude(policy: str, *, pure: bool = False) -> str:
+def host_prelude(policy: str, *, pure: bool = False, strict: bool = False) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
     return (
         f"const __policy = {json.dumps(policy)};\n"
-        f"const __pure = {json.dumps(pure)}, __inputLimit = {INPUT_LIMIT};\n"
+        f"const __inputLimit = {INPUT_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
         + _NODE_HOST
+        + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
     )
 
@@ -108,6 +109,7 @@ def launch_verified(
     authority: str,
     *,
     limits: ExecutionLimits | None = None,
+    source_root: Path | None = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
@@ -120,6 +122,8 @@ def launch_verified(
         THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
         THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
     )
+    if source_root is not None:
+        env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
     return run_with_deadline(
         [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
     )
@@ -147,6 +151,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     env = dict(os.environ)
     # A project-local JS preload must not run ahead of the verified program.
     env.pop("NODE_OPTIONS", None)
+    env.pop("THIRSTY_JS_SOURCE_ROOT", None)
     return node, code, env
 
 
@@ -219,6 +224,27 @@ function __raiseGuest(value) {
 }
 function __caughtValue(error) {
   return __thrownValues.has(error) ? __thrownValues.get(error) : error;
+}
+let __pure = false, __strict = false;
+const __moduleModes = new WeakMap();
+function __captureMode(fn) {
+  if (__pure || __strict) __moduleModes.set(fn, [__pure, __strict]);
+  return fn;
+}
+function __inMode(pure, strict, evaluate) {
+  const previousPure = __pure, previousStrict = __strict;
+  __pure ||= pure;
+  __strict ||= strict;
+  try {
+    return evaluate();
+  } finally {
+    __pure = previousPure;
+    __strict = previousStrict;
+  }
+}
+function __importSource(module, evaluate) {
+  __broker('source-import', {module});
+  return evaluate();
 }
 function __broker(op, fields = {}) {
   if (!__python || !__authority || !__authority.trim()) {

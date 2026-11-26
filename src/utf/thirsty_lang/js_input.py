@@ -8,6 +8,7 @@ import stat
 import sys
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
+from pathlib import Path
 
 INPUT_LIMIT = 1_048_576
 READ_TARGETS = {
@@ -58,12 +59,12 @@ def read_limit(value: object) -> int:
 if sys.platform == "linux":
 
     @contextmanager
-    def _open_linux(parts: tuple[str, ...]) -> Iterator[int]:
+    def _open_linux(parts: tuple[str, ...], root: str) -> Iterator[int]:
         # O_PATH inspects the leaf without opening a device, pipe, or symlink target.
         # Reopening the verified procfd binds the ordinary read to the held inode.
         flags = os.O_PATH | os.O_NOFOLLOW
         with ExitStack() as stack:
-            parent = os.open(".", flags | os.O_DIRECTORY)
+            parent = os.open(root, flags | os.O_DIRECTORY)
             stack.callback(os.close, parent)
             for part in parts[:-1]:
                 parent = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
@@ -83,7 +84,7 @@ if sys.platform == "linux":
 if sys.platform == "win32":
 
     @contextmanager
-    def _open_windows(parts: tuple[str, ...]) -> Iterator[int]:
+    def _open_windows(parts: tuple[str, ...], root: str) -> Iterator[int]:
         import ctypes as c
         import msvcrt
         from ctypes import wintypes as w
@@ -175,8 +176,8 @@ if sys.platform == "win32":
                 raise ValueError("Input must reside on a file system")
 
         with ExitStack() as directories:
-            root = create(
-                os.getcwd(),
+            root_handle = create(
+                os.path.abspath(root),
                 read_attributes | synchronize,
                 share_read_write,
                 None,
@@ -184,11 +185,11 @@ if sys.platform == "win32":
                 0x02000000 | open_reparse,
                 None,  # OPEN_EXISTING, BACKUP_SEMANTICS
             )
-            if not root or root == c.c_void_p(-1).value:
+            if not root_handle or root_handle == c.c_void_p(-1).value:
                 raise c.WinError(c.get_last_error())
-            directories.callback(close, root)
-            check(root, directory=True)
-            parent = root
+            directories.callback(close, root_handle)
+            check(root_handle, directory=True)
+            parent = root_handle
             for index, part in enumerate(parts):
                 is_directory = index < len(parts) - 1
                 encoded = part.encode("utf-16-le")
@@ -234,16 +235,45 @@ if sys.platform == "win32":
                     yield fd
 
 
-def read_file(parts: tuple[str, ...], limit: int) -> str:
+def _check_source_spelling(fd: int, expected: Path) -> None:
+    """Use the same path for the policy target and the file actually opened."""
+    if sys.platform == "linux":
+        opened = os.readlink(f"/proc/self/fd/{fd}")
+    else:
+        import ctypes as c
+        import msvcrt
+        from ctypes import wintypes as w
+
+        get_path = c.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        get_path.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+        get_path.restype = w.DWORD
+        buffer = c.create_unicode_buffer(32768)
+        count = get_path(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
+        if not count or count >= len(buffer):
+            raise ValueError("Cannot identify the held source path")
+        opened = buffer.value
+        if opened.startswith("\\\\?\\UNC\\"):
+            opened = "\\\\" + opened[8:]
+        elif opened.startswith("\\\\?\\"):
+            opened = opened[4:]
+    if opened != str(expected):
+        raise ValueError(
+            "Local source import must use the exact file and directory names"
+        )
+
+
+def read_file(parts: tuple[str, ...], limit: int, *, root: Path | None = None) -> str:
     if sys.platform == "linux":
         open_file = _open_linux
     elif sys.platform == "win32":
         open_file = _open_windows
     else:
         raise ValueError("Governed Node file input is unavailable on this host")
-    with open_file(parts) as fd:
+    with open_file(parts, str(root) if root is not None else ".") as fd:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("Input must be a regular file")
+        if root is not None:
+            _check_source_spelling(fd, root.joinpath(*parts))
         with os.fdopen(fd, "rb", closefd=False) as stream:
             data = stream.read(limit + 1)
     if len(data) > limit:

@@ -462,6 +462,15 @@ record fixtures use module-scope structs, enums and constructor aliases
 with the same checked fields on both hosts. They exercise writes through
 `Any`, declaration identity in shared collections, and stdout denial.
 
+
+The governed Node compiler supports module-scope local source imports on
+Windows and Linux. It verifies the complete source closure at launch and
+checks each local import before initializing the module. The closure tests
+cover independent import state and nominal identities, caller and definer
+restrictions, transitive import denial, and dependency modification after
+build. Dynamic source imports, package and dependency management, and
+separate policy bindings for individual Node modules remain open.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

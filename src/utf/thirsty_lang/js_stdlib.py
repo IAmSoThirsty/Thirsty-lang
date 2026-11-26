@@ -144,16 +144,17 @@ function __call(fn, args, loc) {
   if (__callDepth >= __maxCallDepth) __stop('call depth limit exceeded', loc);
   __callDepth++;
   try {
-    return fn(...args);
+    const mode = __moduleModes.get(fn);
+    return mode ? __inMode(mode[0], mode[1], () => fn(...args)) : fn(...args);
   } finally {
     __callDepth--;
   }
 }
 function __stdlibFunction(fn, minimum, maximum = minimum) {
-  return (...args) => {
+  return __captureMode((...args) => {
     if (args.length < minimum || args.length > maximum) throw new TypeError('Argument count mismatch');
     return fn(...args);
-  };
+  });
 }
 function __mapping(value) {
   if (!(value instanceof Map)) throw new TypeError('Expected a dictionary');

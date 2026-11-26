@@ -375,7 +375,8 @@ def test_pure_reads_refuse_transport_before_the_broker(tmp_path):
         tmp_path,
         r"""
 const assert = require('node:assert/strict');
-const __pure = true, __inputLimit = 1048576;
+__pure = true;
+const __inputLimit = 1048576;
 __broker = () => assert.fail('pure input entered the broker');
 assert.throws(() => __files().get('read_file')('fixture.txt'), /pure module/);
 assert.throws(() => __environment().get('get')('THIRSTY_FIXTURE'), /pure module/);

@@ -701,6 +701,34 @@ Struct fields support scalar types, nominal types, and the governed Node
 list and string-keyed dictionary contracts. Select individual fields
 for portable output or JSON.
 
+### Local source modules on governed Node
+
+Use module-scope imports such as `import "workers/report.thirsty" as report`.
+Paths are relative to the importing source file. Use forward slashes and the
+exact file and directory names. Leading `./` and `../` are allowed if the path
+stays inside the entry source's directory. Absolute paths, symbolic links,
+reparse points and cyclic source dependencies are refused. Windows and
+Linux support this profile. A shield module must be launched as an entry
+point.
+
+The compiler reads the local sources as build inputs. It checks each source,
+records the SHA-256 of its bytes in `build.source_dependencies`, and embeds
+the checked code in the JavaScript artifact. `run-js` reads the closure again
+and verifies the whole artifact before starting Node. A dependency change,
+including a comment or line-ending change, requires rebuilding. The closure
+accepts up to 48 module initializations, 12 levels below the entry source,
+256 KiB per dependency, and 4 MiB in total counting repeated imports.
+
+Each import runs its module initializer only after the selected TARL policy
+allows `action == "import"` with the dependency's absolute source path as
+`target`. Use the native path spelling for the host running the artifact.
+Imports in a shared dependency still undergo their own policy checks. Other
+effects in the imported code retain their existing checks. A second import
+creates fresh bindings and nominal identities, as on the reference host.
+Pure and strict restrictions from the defining and calling modules apply
+through exported functions, aliases and callbacks. Imported code shares the
+entry program's Node execution limits.
+
 Other statements, namespaces and host calls require support before a build can
 emit them. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed
 expressions/local functions at build time, requires signed-i32 intermediates,
