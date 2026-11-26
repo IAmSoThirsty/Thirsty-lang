@@ -1,0 +1,251 @@
+"""Bounded input adapters for the governed Node broker."""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+
+INPUT_LIMIT = 1_048_576
+READ_TARGETS = {
+    "read-file": ("thirst::fs", "thirst::fs.read_file:"),
+    "read-env": ("thirst::env", "thirst::env.get:"),
+}
+_DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$", re.I)
+
+
+def file_parts(path: object) -> tuple[str, ...]:
+    if type(path) is not str or len(path.encode("utf-8")) > 4096:
+        raise ValueError("Expected a relative file path")
+    parts = tuple(path.split("/"))
+    if len(parts) > 64 or any(
+        not part
+        or part in (".", "..")
+        or part.endswith((".", " "))
+        or re.search(r'[\\:*?"<>|\x00-\x1f]', part)
+        or _DEVICE.fullmatch(part.split(".", 1)[0])
+        for part in parts
+    ):
+        raise ValueError("Expected a portable relative file path")
+    return parts
+
+
+def environment_key(key: object) -> str:
+    if (
+        type(key) is not str
+        or not re.fullmatch("[A-Za-z_][A-Za-z_0-9]{0,255}", key)
+        or key.upper().startswith("THIRSTY_JS_")
+    ):
+        raise ValueError("Expected a portable environment key")
+    return key
+
+
+def text_input(value: object) -> str:
+    if type(value) is not str or len(value.encode("utf-8")) > INPUT_LIMIT:
+        raise ValueError("Expected UTF-8 text of at most 1 MiB")
+    return value
+
+
+def read_limit(value: object) -> int:
+    if type(value) is not int or not 0 <= value <= INPUT_LIMIT:
+        raise ValueError("File read limit must be an integer from 0 to 1048576")
+    return value
+
+
+if sys.platform == "linux":
+
+    @contextmanager
+    def _open_linux(parts: tuple[str, ...]) -> Iterator[int]:
+        # O_PATH inspects the leaf without opening a device, pipe, or symlink target.
+        # Reopening the verified procfd binds the ordinary read to the held inode.
+        flags = os.O_PATH | os.O_NOFOLLOW
+        with ExitStack() as stack:
+            parent = os.open(".", flags | os.O_DIRECTORY)
+            stack.callback(os.close, parent)
+            for part in parts[:-1]:
+                parent = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
+                stack.callback(os.close, parent)
+            leaf = os.open(parts[-1], flags, dir_fd=parent)
+            stack.callback(os.close, leaf)
+            expected = os.fstat(leaf)
+            if not stat.S_ISREG(expected.st_mode):
+                raise ValueError("Input must be a regular file")
+            readable = os.open(f"/proc/self/fd/{leaf}", os.O_RDONLY | os.O_NONBLOCK)
+            stack.callback(os.close, readable)
+            if not os.path.samestat(expected, os.fstat(readable)):
+                raise ValueError("Input file identity changed")
+            yield readable
+
+
+if sys.platform == "win32":
+
+    @contextmanager
+    def _open_windows(parts: tuple[str, ...]) -> Iterator[int]:
+        import ctypes as c
+        import msvcrt
+        from ctypes import wintypes as w
+
+        # Open one component relative to an already held directory. Open any
+        # reparse point itself, inspect its handle, and reject it before use.
+        # Omitting FILE_SHARE_DELETE pins each opened directory against rename.
+        class UnicodeString(c.Structure):
+            _fields_ = [
+                ("length", w.USHORT),
+                ("capacity", w.USHORT),
+                ("buffer", c.c_void_p),
+            ]
+
+        class ObjectAttributes(c.Structure):
+            _fields_ = [
+                ("size", w.ULONG),
+                ("root", w.HANDLE),
+                ("name", c.POINTER(UnicodeString)),
+                ("flags", w.ULONG),
+                ("security", c.c_void_p),
+                ("quality", c.c_void_p),
+            ]
+
+        class IoStatusBlock(c.Structure):
+            _fields_ = [("status_or_pointer", c.c_void_p), ("information", c.c_size_t)]
+
+        class AttributeTag(c.Structure):
+            _fields_ = [("attributes", w.DWORD), ("tag", w.DWORD)]
+
+        kernel = c.WinDLL("kernel32", use_last_error=True)
+        ntdll = c.WinDLL("ntdll")
+        create = kernel.CreateFileW
+        create.argtypes = [
+            w.LPCWSTR,
+            w.DWORD,
+            w.DWORD,
+            c.c_void_p,
+            w.DWORD,
+            w.DWORD,
+            w.HANDLE,
+        ]
+        create.restype = w.HANDLE
+        close = kernel.CloseHandle
+        close.argtypes = [w.HANDLE]
+        close.restype = w.BOOL
+        attributes = kernel.GetFileInformationByHandleEx
+        attributes.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
+        attributes.restype = w.BOOL
+        file_type = kernel.GetFileType
+        file_type.argtypes = [w.HANDLE]
+        file_type.restype = w.DWORD
+        open_relative = ntdll.NtCreateFile
+        open_relative.argtypes = [
+            c.POINTER(w.HANDLE),
+            w.ULONG,
+            c.POINTER(ObjectAttributes),
+            c.POINTER(IoStatusBlock),
+            c.c_void_p,
+            w.ULONG,
+            w.ULONG,
+            w.ULONG,
+            w.ULONG,
+            c.c_void_p,
+            w.ULONG,
+        ]
+        open_relative.restype = w.LONG
+        status_to_error = ntdll.RtlNtStatusToDosError
+        status_to_error.argtypes = [w.LONG]
+        status_to_error.restype = w.ULONG
+
+        read_attributes = 0x0080
+        synchronize = 0x00100000
+        share_read_write = 0x0003
+        open_reparse = 0x00200000
+        synchronous = 0x0020
+
+        def check(handle: int, directory: bool) -> None:
+            info = AttributeTag()
+            if not attributes(
+                handle, 9, c.byref(info), c.sizeof(info)
+            ):  # FileAttributeTagInfo
+                raise c.WinError(c.get_last_error())
+            if info.attributes & 0x0400 or bool(info.attributes & 0x0010) != directory:
+                raise ValueError(
+                    "Input path contains a link or an unexpected file type"
+                )
+            if file_type(handle) != 1:  # FILE_TYPE_DISK
+                raise ValueError("Input must reside on a file system")
+
+        with ExitStack() as directories:
+            root = create(
+                os.getcwd(),
+                read_attributes | synchronize,
+                share_read_write,
+                None,
+                3,
+                0x02000000 | open_reparse,
+                None,  # OPEN_EXISTING, BACKUP_SEMANTICS
+            )
+            if not root or root == c.c_void_p(-1).value:
+                raise c.WinError(c.get_last_error())
+            directories.callback(close, root)
+            check(root, directory=True)
+            parent = root
+            for index, part in enumerate(parts):
+                is_directory = index < len(parts) - 1
+                encoded = part.encode("utf-16-le")
+                buffer = c.create_string_buffer(encoded + b"\x00\x00")
+                name = UnicodeString(
+                    len(encoded), len(encoded) + 2, c.addressof(buffer)
+                )
+                obj = ObjectAttributes(
+                    c.sizeof(ObjectAttributes), parent, c.pointer(name), 0x40
+                )
+                result = w.HANDLE()
+                status = IoStatusBlock()
+                code = open_relative(
+                    c.byref(result),
+                    read_attributes | synchronize | (0 if is_directory else 1),
+                    c.byref(obj),
+                    c.byref(status),
+                    None,
+                    0,
+                    share_read_write,
+                    1,
+                    open_reparse | synchronous,
+                    None,
+                    0,  # FILE_OPEN
+                )
+                if code != 0 or result.value is None:
+                    raise c.WinError(status_to_error(code))
+                handle = result.value
+                if is_directory:
+                    directories.callback(close, handle)
+                    check(handle, directory=True)
+                    parent = handle
+                else:
+                    try:
+                        check(handle, directory=False)
+                        fd = msvcrt.open_osfhandle(
+                            handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT
+                        )
+                    except BaseException:
+                        close(handle)
+                        raise
+                    directories.callback(os.close, fd)
+                    yield fd
+
+
+def read_file(parts: tuple[str, ...], limit: int) -> str:
+    if sys.platform == "linux":
+        open_file = _open_linux
+    elif sys.platform == "win32":
+        open_file = _open_windows
+    else:
+        raise ValueError("Governed Node file input is unavailable on this host")
+    with open_file(parts) as fd:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ValueError("Input must be a regular file")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError("File input exceeds max_bytes")
+    return data.decode("utf-8")

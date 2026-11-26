@@ -443,10 +443,11 @@ recursive collection contracts. The portable collection corpus exercises valid
 mutation, static rejection and runtime rejection through an `Any` alias. The
 portable control-flow fixtures exercise conditional validation, scoped mutation,
 bounded iteration and uncaught errors. They also verify stdout denial inside a
-branch. The portable report fixture runs the application's validation,
-aggregation, and JSON rendering on both hosts with supplied test input. The
-unaltered data-report entry point still needs governed Node file and environment
-reads.
+branch. The installed verifier runs the unchanged data-report entry point on
+both hosts with governed file and environment reads. It covers the default
+input, an alternative input with a separate read grant, and denial of file
+access and stdout. The Node reader uses held handles and refuses symlinks and
+reparse points inside the host-selected working directory.
 
 ## Distinctive security features worth pursuing
 

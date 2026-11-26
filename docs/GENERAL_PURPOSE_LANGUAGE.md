@@ -498,6 +498,8 @@ when true => DENY
 
 ```powershell
 .venv\Scripts\python.exe -m utf.thirsty_lang.cli run src/utf/examples/data_report/main.thirsty --policy report-example.tarl --authority report-reader
+thirsty build src/utf/examples/data_report/main.thirsty --target js --policy report-example.tarl
+thirsty run-js src/utf/examples/data_report/main.js --policy report-example.tarl --authority report-reader
 ```
 
 The checked-in `orders.json` is synthetic example data. The program caps its file
@@ -623,9 +625,10 @@ by nested loops and function calls. At the limit it refuses to enter the next
 loop body. Each `pour` checks the host policy before evaluating the output
 expression. An uncaught `throw` becomes a diagnostic on stderr.
 
-Governed Node accepts top-level imports of `thirst::json` and
-`thirst::collections`. Each import requires an `import` grant for its exact
-namespace. JSON provides `parse`, `stringify`, `get` and `set`. Parsing and
+Governed Node accepts top-level imports of `thirst::json`,
+`thirst::collections`, `thirst::fs` and `thirst::env`. Each import requires
+an `import` grant for its exact namespace. JSON provides `parse`,
+`stringify`, `get` and `set`. Parsing and
 rendering use the reference JSON codec through a private pipe and retain large
 integers, float identity and object key order. JSON text is limited to 1 MiB,
 with a value limit of 100,000 nodes and 64 levels of nesting. The private JSON
@@ -639,6 +642,24 @@ same host policy. Sorting takes a shallow snapshot before calling its key
 function. Dictionaries and grouping keys use strings, and set members
 are finite immutable scalars. `length`, `size` and typed list `push` are
 available as builtins. Dictionary fields can be read with dot notation.
+
+Node provides `thirst::fs.read_file(path, max_bytes)` and
+`thirst::env.get(key, fallback)`. Reads require exact TARL targets such as
+`thirst::fs.read_file:inputs/orders.json` and `thirst::env.get:THIRSTY_REPORT_INPUT`.
+The build manifest records these read families through `target_prefix`.
+File inputs are regular UTF-8 files beneath the host's working directory.
+Use a forward-slash relative path. The read limit defaults to 1 MiB and can
+be lowered. The host opens components from held directory handles, refusing
+symlinks on Linux and reparse points on Windows. The host's working directory
+is trusted. Linux holds directory objects even when their visible names
+change, and reads the same file object it inspected. The input file owner
+controls the contents and the directory layout.
+
+Environment lookup accepts a portable variable name and a text fallback,
+which defaults to the empty string. Internal `THIRSTY_JS_` names are reserved.
+Input replies stay in the private broker pipe. Printing separately requires
+`write stdout`. Node builds that import an input namespace report failures
+without guest-supplied diagnostic text. Reads fail in a pure module.
 
 Other statements, namespaces and host calls require support before a build can
 emit them. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed

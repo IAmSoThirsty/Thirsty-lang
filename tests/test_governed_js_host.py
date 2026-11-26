@@ -136,6 +136,19 @@ def test_control_flow_cannot_introduce_top_level_return(tmp_path):
         cli._compile_governed_js(tree, source, "when true => ALLOW")
 
 
+def test_pure_reads_refuse_transport_before_the_broker(tmp_path):
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const __pure = true, __inputLimit = 1048576;
+__broker = () => assert.fail('pure input entered the broker');
+assert.throws(() => __files().get('read_file')('fixture.txt'), /pure module/);
+assert.throws(() => __environment().get('get')('THIRSTY_FIXTURE'), /pure module/);
+""",
+    )
+
+
 def test_portable_collections_preserve_aliases_and_writable_push(tmp_path):
     run_node_probe(
         tmp_path,
@@ -226,7 +239,7 @@ def test_pure_output_and_unmediated_import_are_refused(tmp_path):
     for source in (
         'module guard: pure\npour "no"',
         'module guard: pure\nthirsty (false) { pour "no" }',
-        'import "thirst::fs" as fs',
+        'import "thirst::process" as process',
         'import "sibling.thirsty" as sibling',
     ):
         path.write_text(source, encoding="utf-8")

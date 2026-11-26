@@ -1342,6 +1342,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         collection_contract,
         host_prelude,
     )
+    from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS, NODE_MODULES
 
     if getattr(ast, "parse_failed", False):
@@ -1380,6 +1381,12 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         BlockStmt,
     }
     guarded = policy is not None
+    pure = bool(ast.header and ast.header.mode == "pure")
+    input_modules = {module for module, _ in READ_TARGETS.values()}
+    reads = any(
+        type(stmt) is ImportStmt and stmt.module_path in input_modules
+        for stmt in ast.stmts
+    )
     if policy is not None:
         modeled_nodes.update(
             {
@@ -1394,7 +1401,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 WhileStmt,
             }
         )
-        lines.append(host_prelude(policy))
+        lines.append(host_prelude(policy, pure=pure))
         lines.extend(
             f"const {_js_name(name)} = {intrinsic};"
             for name, intrinsic in NODE_BUILTINS.items()
@@ -1475,7 +1482,6 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         }
 
     globals_ = bindings(ast.stmts) if guarded else None
-    pure = bool(ast.header and ast.header.mode == "pure")
     # Generate main execution
     for stmt in ast.stmts:
         if type(stmt) is FunctionDecl:
@@ -1540,7 +1546,11 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         lines.extend(
             [
                 "} catch (error) {",
-                "  console.error(error.message);",
+                (
+                    "  console.error(error.status === 2 ? 'Governance denied' : 'Governed Node execution failed');"
+                    if reads
+                    else "  console.error(error.message);"
+                ),
                 "  process.exitCode = error.status === 2 ? 2 : 1;",
                 "}",
             ]
@@ -2310,6 +2320,7 @@ def _emit_manifest(
     guarded_js: bool = False,
 ):
     """Emit governance manifest."""
+    from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.proof_obligations import extract_proof_obligations
 
     if policy_text is None:
@@ -2333,6 +2344,11 @@ def _emit_manifest(
             authority="host-asserted-subject",
             supported_effects=[
                 *({"action": "import", "target": module} for module in modules),
+                *(
+                    {"action": "read", "target_prefix": prefix}
+                    for module, prefix in READ_TARGETS.values()
+                    if module in modules
+                ),
                 {"action": "write", "target": "stdout"},
             ],
             main_output_requires_stdout_permission=True,

@@ -7,6 +7,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from utf.thirsty_lang.js_input import INPUT_LIMIT
 from utf.thirsty_lang.js_stdlib import (
     JSON_INTEGER_DIGITS,
     JSON_TEXT_LIMIT,
@@ -61,12 +62,13 @@ def bind_expression(
     return f"__bindCollection({value}, {json.dumps(contract)}, '{span[0]}:{span[1]}')"
 
 
-def host_prelude(policy: str) -> str:
+def host_prelude(policy: str, *, pure: bool = False) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
     return (
         f"const __policy = {json.dumps(policy)};\n"
+        f"const __pure = {json.dumps(pure)}, __inputLimit = {INPUT_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
         + _NODE_HOST
@@ -168,8 +170,8 @@ function __broker(op, fields = {}) {
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = op === 'json-parse' || op === 'json-stringify';
-  if (reply && input.length > __jsonWireLimit) throw new RangeError('JSON request exceeds the Node transport limit');
+  const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' || op === 'read-env';
+  if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');
   const result = __invoke(__python, args, {

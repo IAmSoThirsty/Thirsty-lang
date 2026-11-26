@@ -179,7 +179,8 @@ def test_import_and_private_json_require_the_exact_target(monkeypatch):
     request = envelope(policy, "import")
     assert exchange(dict(request, module="thirst::json")) == (0, b"", "")
     assert exchange(dict(request, module="thirst::collections"))[:2] == (2, b"")
-    assert exchange(dict(request, module="thirst::fs"))[:2] == (1, b"")
+    assert exchange(dict(request, module="thirst::fs"))[:2] == (2, b"")
+    assert exchange(dict(request, module="thirst::process"))[:2] == (1, b"")
 
     text = '{"9":9007199254740993,"1":-0.0}'
     status, reply, errors = exchange(
@@ -266,3 +267,39 @@ def test_module_protocol_has_utf8_stdout_and_a_process_exit_status(tmp_path):
         assert result.returncode == expected_status
         assert result.stdout == ("café\n🚰\n".encode() if expected_status == 0 else b"")
         assert b"Traceback" not in result.stderr
+
+
+def test_read_requires_separate_import_and_exact_read_grants(monkeypatch):
+    monkeypatch.setenv("THIRSTY_FIXTURE", "synthetic input")
+    import_rule = 'when action == "import" and target == "thirst::env" => ALLOW\n'
+    read_rule = 'when action == "read" and target == "thirst::env.get:THIRSTY_FIXTURE" => ALLOW\n'
+    for policy in (import_rule, read_rule, import_rule + read_rule):
+        request = dict(
+            envelope(policy, "read-env"), value="THIRSTY_FIXTURE", fallback=""
+        )
+        result = exchange(request, private_json=True)
+        if policy == import_rule + read_rule:
+            assert result == (0, b'"synthetic input"', "")
+        else:
+            assert result[:2] == (2, b"")
+    assert exchange(request)[:2] == (1, b"")
+    assert exchange(dict(request, value="THIRSTY_JS_AUTHORITY"), private_json=True)[
+        :2
+    ] == (1, b"")
+
+    def must_not_open(*args):
+        pytest.fail("denied or invalid file request reached native open")
+
+    monkeypatch.setattr("utf.thirsty_lang.js_policy.read_file", must_not_open)
+    request = dict(
+        envelope(
+            'when action == "import" and target == "thirst::fs" => ALLOW', "read-file"
+        ),
+        value="synthetic.txt",
+        limit=100,
+    )
+    assert exchange(request, private_json=True)[:2] == (2, b"")
+    assert exchange(dict(request, value="../fixture.txt"), private_json=True)[:2] == (
+        1,
+        b"",
+    )

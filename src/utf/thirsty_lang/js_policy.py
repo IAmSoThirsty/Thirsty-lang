@@ -8,6 +8,8 @@ send their results over a pipe read by the verified Node host.
 
 from __future__ import annotations
 
+import json
+import os
 import sys
 from typing import BinaryIO, TextIO
 
@@ -16,6 +18,14 @@ from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
+from utf.thirsty_lang.js_input import (
+    READ_TARGETS,
+    environment_key,
+    file_parts,
+    read_file,
+    read_limit,
+    text_input,
+)
 from utf.thirsty_lang.js_stdlib import JSON_WIRE_LIMIT, NODE_MODULES, json_response
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 
@@ -37,6 +47,7 @@ _STATIC_FUNCTIONS = {
     "MATCHES",
 }
 _JSON_OPS = ("json-parse", "json-stringify")
+_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS)
 
 
 class _DelimitedExpression(SafeExpr):
@@ -152,8 +163,12 @@ def _serve(
             keys.add("module")
         elif private_json:
             keys.add("value")
+            if op == "read-file":
+                keys.add("limit")
+            elif op == "read-env":
+                keys.add("fallback")
         allowed = (
-            _JSON_OPS if private_json else ("bind", "check-write", "write", "import")
+            _PRIVATE_OPS if private_json else ("bind", "check-write", "write", "import")
         )
         if op not in allowed or set(request) != keys:
             raise ValueError("unexpected Node broker request")
@@ -163,6 +178,10 @@ def _serve(
         authority.encode("utf-8")
         output = b""
         action, target = "write", "stdout"
+        input_module = None
+        parts: tuple[str, ...] = ()
+        limit = 0
+        env_key = fallback = ""
         if op == "write":
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
@@ -174,6 +193,17 @@ def _serve(
             action, target = "import", module
         elif op in _JSON_OPS:
             action, target = "import", "thirst::json"
+        elif op in READ_TARGETS:
+            input_module, prefix = READ_TARGETS[op]
+            action = "read"
+            if op == "read-file":
+                parts = file_parts(request["value"])
+                limit = read_limit(request["limit"])
+                target = prefix + "/".join(parts)
+            else:
+                env_key = environment_key(request["value"])
+                fallback = text_input(request["fallback"])
+                target = prefix + env_key
         policy = parse_js_policy(request["policy"])
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
@@ -188,10 +218,13 @@ def _serve(
         if op == "bind":
             return 0
         try:
+            if input_module is not None:
+                broker.require("import", input_module)
             broker.require(action, target)
         except CapabilityDenied as denial:
+            denied_action, denied_target = denial.action, denial.target
             print(
-                f"Governance denied: {action} {target} ({denial.decision.verdict.value})",
+                f"Governance denied: {denied_action} {denied_target} ({denial.decision.verdict.value})",
                 file=stderr,
             )
             return 2
@@ -204,7 +237,18 @@ def _serve(
             except (TypeError, ValueError, RecursionError) as error:
                 print(f"JSON operation failed: {error}", file=stderr)
                 return 1
-        if op == "write" or op in _JSON_OPS:
+        elif op in READ_TARGETS:
+            try:
+                data = (
+                    read_file(parts, limit)
+                    if op == "read-file"
+                    else os.environ.get(env_key, fallback)
+                )
+                output = json.dumps(text_input(data), ensure_ascii=True).encode("ascii")
+            except (OSError, ValueError):
+                print("Governed Node input read failed", file=stderr)
+                return 1
+        if op == "write" or private_json:
             stdout.write(output)
             stdout.flush()
         return 0

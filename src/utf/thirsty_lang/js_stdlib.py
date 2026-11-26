@@ -4,7 +4,13 @@ import json
 import math
 import re
 
-NODE_MODULES = ("thirst::collections", "thirst::json")
+from utf.thirsty_lang.js_input import READ_TARGETS
+
+NODE_MODULES = (
+    "thirst::collections",
+    "thirst::json",
+    *(module for module, _ in READ_TARGETS.values()),
+)
 NODE_BUILTINS = {"length": "__length", "size": "__length", "push": "__push"}
 JSON_TEXT_LIMIT = 1_048_576
 JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
@@ -312,7 +318,34 @@ function __json() {
     }, 3)],
   ]);
 }
-const __stdlib = new Map([['thirst::collections', __collections], ['thirst::json', __json]]);
+function __readInput(op, fields) {
+  if (__pure) throw new Error('Input effects are not allowed in a pure module');
+  return __broker(op, fields);
+}
+function __files() {
+  return new Map([['read_file', __stdlibFunction((path, limit = BigInt(__inputLimit)) => {
+    if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096) {
+      throw new TypeError('Expected a relative file path');
+    }
+    if (typeof limit !== 'bigint' || limit < 0n || limit > BigInt(__inputLimit)) {
+      throw new RangeError('File read limit must be an integer from 0 to 1048576');
+    }
+    return __readInput('read-file', {value: path, limit: Number(limit)});
+  }, 1, 2)]]);
+}
+function __environment() {
+  return new Map([['get', __stdlibFunction((key, fallback = '') => {
+    if (typeof key !== 'string' || key.length > 256 ||
+        typeof fallback !== 'string' || Buffer.byteLength(fallback, 'utf8') > __inputLimit) {
+      throw new TypeError('Expected an environment key and a bounded text fallback');
+    }
+    return __readInput('read-env', {value: key, fallback});
+  }, 1, 2)]]);
+}
+const __stdlib = new Map([
+  ['thirst::collections', __collections], ['thirst::json', __json],
+  ['thirst::fs', __files], ['thirst::env', __environment],
+]);
 function __importStdlib(module) {
   if (!__stdlib.has(module)) throw new Error('Unsupported standard-library import');
   __broker('import', {module});

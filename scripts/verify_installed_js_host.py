@@ -42,6 +42,7 @@ def verify(work: Path) -> None:
     cli = installed_launcher()
     environment = dict(os.environ)
     environment.pop("PYTHONPATH", None)
+    environment.pop("THIRSTY_REPORT_INPUT", None)
     policy = work / "reader.tarl"
     policy.write_text(READER_POLICY, encoding="utf-8")
 
@@ -50,6 +51,7 @@ def verify(work: Path) -> None:
         code: int = 0,
         stdout: str | None = None,
         errors: tuple[str, ...] = (),
+        stderr_absent: tuple[str, ...] = (),
     ) -> None:
         result = subprocess.run(
             [cli, *args],
@@ -65,6 +67,7 @@ def verify(work: Path) -> None:
             result.returncode != code
             or (expected_stdout is not None and result.stdout != expected_stdout)
             or any(error.lower() not in result.stderr.lower() for error in errors)
+            or any(text in result.stderr for text in stderr_absent)
         ):
             raise AssertionError(
                 f"{cli.name} {' '.join(args)}\n"
@@ -172,31 +175,37 @@ def verify(work: Path) -> None:
     )
     launch(build(infinite), code=1, errors=("2:1", "loop iteration limit exceeded"))
 
+    report_path = "src/utf/examples/data_report/orders.json"
+    report_imports = IMPORT_POLICY + (
+        'when authority == "reader" and action == "import" and target in '
+        '["thirst::fs", "thirst::env"] => ALLOW\n'
+    )
+    env_read = (
+        'when authority == "reader" and action == "read" and target == '
+        '"thirst::env.get:THIRSTY_REPORT_INPUT" => ALLOW\n'
+    )
+    file_read = (
+        'when authority == "reader" and action == "read" and target == '
+        f'"thirst::fs.read_file:{report_path}" => ALLOW\n'
+    )
     report_policy = work / "report.tarl"
-    report_policy.write_text(IMPORT_POLICY + READER_POLICY, encoding="utf-8")
+    report_policy.write_text(
+        report_imports + env_read + file_read + READER_POLICY, encoding="utf-8"
+    )
+    no_file = work / "report-no-file.tarl"
+    no_file.write_text(report_imports + env_read + READER_POLICY, encoding="utf-8")
+    no_output = work / "report-no-output.tarl"
+    no_output.write_text(
+        report_imports + env_read + file_read + "when true => DENY\n", encoding="utf-8"
+    )
     private_policy = work / "private.tarl"
     private_policy.write_text(IMPORT_POLICY + "when true => DENY\n", encoding="utf-8")
 
-    # Exercise the application body unchanged and substitute only its input boundary.
-    report_body, marker, _ = (
-        (REPORT / "main.thirsty")
-        .read_text(encoding="utf-8")
-        .partition("\ndrink input_path = ")
-    )
-    if not marker:
-        raise AssertionError("The report input boundary changed")
-    report_body = report_body.replace('import "thirst::fs" as fs\n', "").replace(
-        'import "thirst::env" as env\n', ""
-    )
-    orders = json.dumps(
-        (REPORT / "orders.json").read_text(encoding="utf-8"), ensure_ascii=False
-    )
-    report = work / "report_from_fixture.thirsty"
-    report.write_text(
-        report_body
-        + f"\ndrink report = build_report({orders})\npour json.stringify(report)\n",
-        encoding="utf-8",
-    )
+    report = work / "data_report.thirsty"
+    orders_file = work / report_path
+    orders_file.parent.mkdir(parents=True)
+    shutil.copyfile(REPORT / "main.thirsty", report)
+    shutil.copyfile(REPORT / "orders.json", orders_file)
     expected_report = (
         json.dumps(
             {
@@ -228,7 +237,11 @@ def verify(work: Path) -> None:
     )
     if report_manifest["build"]["supported_effects"] != [
         {"action": "import", "target": "thirst::collections"},
+        {"action": "import", "target": "thirst::env"},
+        {"action": "import", "target": "thirst::fs"},
         {"action": "import", "target": "thirst::json"},
+        {"action": "read", "target_prefix": "thirst::fs.read_file:"},
+        {"action": "read", "target_prefix": "thirst::env.get:"},
         {"action": "write", "target": "stdout"},
     ]:
         raise AssertionError("Unexpected report effect manifest")
@@ -240,15 +253,62 @@ def verify(work: Path) -> None:
         build(report, policy),
         selected=policy,
         code=2,
-        errors=("import thirst::collections",),
+        errors=("Governance denied",),
     )
-    reference_run(report, selected=private_policy, code=2, errors=("write stdout",))
-    launch(
-        build(report, private_policy),
-        selected=private_policy,
-        code=2,
-        errors=("write stdout",),
-    )
+    for restricted, target in (
+        (no_file, "thirst::fs.read_file"),
+        (no_output, "write stdout"),
+    ):
+        reference_run(report, selected=restricted, code=2, errors=(target,))
+        launch(
+            build(report, restricted),
+            selected=restricted,
+            code=2,
+            errors=("Governance denied",),
+        )
+
+    (work / "other-orders.json").write_text("[]", encoding="utf-8")
+    environment["THIRSTY_REPORT_INPUT"] = "other-orders.json"
+    try:
+        reference_run(
+            report, selected=report_policy, code=2, errors=("other-orders.json",)
+        )
+        launch(
+            build(report, report_policy),
+            selected=report_policy,
+            code=2,
+            errors=("Governance denied",),
+        )
+        alternate = work / "report-alternate.tarl"
+        alternate.write_text(
+            report_imports
+            + env_read
+            + file_read.replace(report_path, "other-orders.json")
+            + READER_POLICY,
+            encoding="utf-8",
+        )
+        empty = '{"orders": 0, "units": 0, "revenue_cents": 0, "categories": []}\n'
+        reference_run(report, selected=alternate, stdout=empty)
+        launch(build(report, alternate), selected=alternate, stdout=empty)
+        abort = work / "abort.thirsty"
+        abort.write_text(
+            'module abort: governed\nimport "thirst::env" as env\n'
+            'throw env.get("THIRSTY_REPORT_INPUT")\n',
+            encoding="utf-8",
+        )
+        check(
+            "run-js",
+            build(abort, no_output).name,
+            "--policy",
+            no_output.name,
+            "--authority",
+            "reader",
+            code=1,
+            errors=("execution failed",),
+            stderr_absent=("other-orders.json",),
+        )
+    finally:
+        environment.pop("THIRSTY_REPORT_INPUT")
 
     for label, payload, tail, selected, code, stdout, errors in (
         (
