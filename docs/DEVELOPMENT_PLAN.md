@@ -540,6 +540,11 @@ reference and governed Node hosts. The bounds are typed and immutable, the
 import is governed, and all advances share the execution budget. Guest-
 defined iterator protocols and generator functions remain open.
 
+[Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
+give for and refill loops local break and continue on both hosts. Three-clause
+refill updates run after cleanup on continue. The transfer cannot be caught as an
+ordinary error, and a denied effect or exhausted budget prevents the update.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

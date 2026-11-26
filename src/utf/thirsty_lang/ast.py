@@ -5,7 +5,7 @@ Every node carries a span tuple (line_start, col_start, line_end, col_end).
 """
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from utf.thirsty_lang.effect_bounds import Effect
 from utf.thirsty_lang.token import TokenType
@@ -316,6 +316,19 @@ class ForStmt(Stmt):
     variable: Identifier
     iterable: Expr
     body: Stmt
+
+
+@dataclass
+class CStyleForStmt(Stmt):
+    initializer: Stmt
+    condition: Expr
+    update: Stmt
+    body: BlockStmt
+
+
+@dataclass
+class LoopControlStmt(Stmt):
+    operation: Literal["break", "continue"]
 
 
 @dataclass

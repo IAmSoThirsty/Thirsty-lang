@@ -16,6 +16,7 @@ from utf.thirsty_lang.ast import (
     CleanupStmt,
     CombineExpr,
     CondenseExpr,
+    CStyleForStmt,
     DefendStrat,
     DictComprehension,
     DictLiteral,
@@ -37,6 +38,7 @@ from utf.thirsty_lang.ast import (
     InterfaceDecl,
     IntLiteral,
     LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     ModuleHeader,
     MorphDef,
@@ -179,6 +181,16 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
             else format_stmt(node.body, indent + 1)
         )
         return f"{prefix}refill ({cond}) {{\n{body}\n{prefix}}}"
+
+    elif isinstance(node, CStyleForStmt):
+        init = format_stmt(node.initializer)
+        condition = format_expr(node.condition)
+        update = format_stmt(node.update)
+        body = format_block(node.body, indent + 1)
+        return f"{prefix}refill ({init}; {condition}; {update}) {{\n{body}\n{prefix}}}"
+
+    elif isinstance(node, LoopControlStmt):
+        return f"{prefix}{node.operation};"
 
     elif isinstance(node, ForStmt):
         var = (
@@ -402,7 +414,11 @@ def _format_arguments(args: list[Expr], names: tuple[str, ...]) -> str:
 def _format_expression_at_statement_start(node: Expr) -> str:
     expression = format_expr(node)
     # A leading brace starts a block in statement position.
-    if expression.startswith("{") or isinstance(node, CascadeCall):
+    if (
+        expression.startswith("{")
+        or isinstance(node, CascadeCall)
+        or (isinstance(node, Identifier) and node.name in ("break", "continue"))
+    ):
         return f"({expression})"
     return expression
 

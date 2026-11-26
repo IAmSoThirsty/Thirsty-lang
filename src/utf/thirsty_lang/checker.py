@@ -21,6 +21,7 @@ from utf.thirsty_lang.ast import (
     CleanupStmt,
     CombineExpr,
     CondenseExpr,
+    CStyleForStmt,
     DefendStrat,
     DictComprehension,
     DictLiteral,
@@ -42,6 +43,7 @@ from utf.thirsty_lang.ast import (
     InterfaceDecl,
     IntLiteral,
     LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -508,6 +510,10 @@ class Checker:
             return self._check_if_stmt(stmt)
         elif isinstance(stmt, WhileStmt):
             self._check_while_stmt(stmt)
+        elif isinstance(stmt, CStyleForStmt):
+            self._check_cstyle_for(stmt)
+        elif isinstance(stmt, LoopControlStmt):
+            return None
         elif isinstance(stmt, ForStmt):
             self._check_for_stmt(stmt)
         elif isinstance(stmt, TimesStmt):
@@ -1143,6 +1149,20 @@ class Checker:
         yes, _ = guard_facts(stmt.condition)
         with self._isolated_assignments():
             self._check_block(stmt.body, yes)
+
+    def _check_cstyle_for(self, stmt: CStyleForStmt) -> None:
+        self.enter_scope()
+        try:
+            self._check_stmt(stmt.initializer)
+            self._check_condition(stmt.condition)
+            yes, _ = guard_facts(stmt.condition)
+            with self._isolated_assignments():
+                self._check_block(stmt.body, yes)
+            # A continue may reach the update before any assignment in the body.
+            with self._isolated_assignments(), self._under_guard(yes):
+                self._check_stmt(stmt.update)
+        finally:
+            self.exit_scope()
 
     def _check_for_stmt(self, stmt: ForStmt):
         element_type = self._check_iteration(stmt.iterable)

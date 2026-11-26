@@ -28,6 +28,7 @@ from utf.thirsty_lang.ast import (
     CleanupStmt,
     CombineExpr,
     CondenseExpr,
+    CStyleForStmt,
     DefendStrat,
     DictComprehension,
     DictLiteral,
@@ -49,6 +50,7 @@ from utf.thirsty_lang.ast import (
     InterfaceDecl,
     IntLiteral,
     LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -197,6 +199,12 @@ class StructInstance:
     fields: dict[str, Any]
     type_environment: "Environment"
     native_identity: Any = field(default=None, repr=False, compare=False)
+
+
+class _LoopTransfer(Exception):
+    def __init__(self, operation: str) -> None:
+        super().__init__(operation)
+        self.operation = operation
 
 
 class ReturnException(Exception):
@@ -803,7 +811,11 @@ class Interpreter:
         elif isinstance(stmt, IfStmt):
             return self._execute_if(stmt)
         elif isinstance(stmt, WhileStmt):
-            return self._execute_while(stmt)
+            return self._execute_conditional_loop(stmt.condition, stmt.body)
+        elif isinstance(stmt, CStyleForStmt):
+            return self._execute_cstyle_for(stmt)
+        elif isinstance(stmt, LoopControlStmt):
+            raise _LoopTransfer(stmt.operation)
         elif isinstance(stmt, ForStmt):
             return self._execute_for(stmt)
         elif isinstance(stmt, TimesStmt):
@@ -934,13 +946,29 @@ class Interpreter:
             return self._execute(stmt.else_block)
         return None
 
-    def _execute_while(self, stmt: WhileStmt) -> object:
+    def _execute_conditional_loop(
+        self, condition: Expr, body: Stmt, update: Stmt | None = None
+    ) -> object:
         result = None
-        while self._evaluate(stmt.condition):
-            result = self._execute(stmt.body)
-            if isinstance(result, (ReturnException, SpillageException)):
-                return result
+        while self._evaluate(condition):
+            try:
+                result = self._execute(body)
+            except _LoopTransfer as transfer:
+                result = None
+                if transfer.operation == "break":
+                    break
+            if update is not None:
+                result = self._execute(update)
         return result
+
+    def _execute_cstyle_for(self, stmt: CStyleForStmt) -> object:
+        outer = self.env
+        self.env = outer.enter_scope()
+        try:
+            self._execute(stmt.initializer)
+            return self._execute_conditional_loop(stmt.condition, stmt.body, stmt.update)
+        finally:
+            self.env = outer
 
     def _execute_for(self, stmt: ForStmt) -> object:
         iterable = self._evaluate(stmt.iterable)
@@ -951,8 +979,10 @@ class Interpreter:
             self.env.define(stmt.variable.name, item, is_mut=False)
             try:
                 result = self._execute(stmt.body)
-                if isinstance(result, (ReturnException, SpillageException)):
-                    return result
+            except _LoopTransfer as transfer:
+                result = None
+                if transfer.operation == "break":
+                    break
             finally:
                 self.env = old_env
         return result
@@ -986,9 +1016,12 @@ class Interpreter:
         count = self._evaluate(stmt.count)
         result = None
         for _ in range(int(count)):
-            result = self._execute(stmt.body)
-            if isinstance(result, (ReturnException, SpillageException)):
-                return result
+            try:
+                result = self._execute(stmt.body)
+            except _LoopTransfer as transfer:
+                result = None
+                if transfer.operation == "break":
+                    break
         return result
 
     def _execute_return(self, stmt: ReturnStmt) -> object:
@@ -1711,7 +1744,7 @@ class Interpreter:
     def _execute_spillage(self, stmt: SpillageStmt) -> object:
         try:
             return self._execute(stmt.body)
-        except (ReturnException, GovernanceViolation, ExecutionError):
+        except (ReturnException, _LoopTransfer, GovernanceViolation, ExecutionError):
             # Control flow (return) and governance denials are not errors —
             # they must propagate, never be caught by spillage handlers.
             raise

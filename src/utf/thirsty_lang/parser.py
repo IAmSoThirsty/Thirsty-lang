@@ -19,6 +19,7 @@ from utf.thirsty_lang.ast import (
     CleanupStmt,
     CombineExpr,
     CondenseExpr,
+    CStyleForStmt,
     DefendStrat,
     DictComprehension,
     DictLiteral,
@@ -39,6 +40,7 @@ from utf.thirsty_lang.ast import (
     InterfaceDecl,
     IntLiteral,
     LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     ModuleHeader,
     MorphDef,
@@ -102,6 +104,7 @@ class Parser:
     def __init__(self, tokens: list[Token]):
         self.tokens = tokens
         self.current = 0
+        self._loop_depth = 0
         self.errors: list[Diagnostic] = [
             error for token in tokens for error in token.lexical_errors
         ]
@@ -330,17 +333,23 @@ class Parser:
         )
         return ExprStmt(expr=expr, span=self._span(start))
 
-    def _parse_block(self) -> BlockStmt:
-        start = self._advance()  # consume {
-        stmts = []
-        while not self._check(TokenType.RBRACE) and not self._is_at_end():
-            stmt = self._parse_statement()
-            if stmt:
-                stmts.append(stmt)
-            else:
-                self._advance()
-        self._expect(TokenType.RBRACE, "E901", detail="Expected '}' to close block")
-        return BlockStmt(statements=stmts, span=self._span(start))
+    def _parse_block(self, *, loop_depth: int | None = None) -> BlockStmt:
+        previous = self._loop_depth
+        if loop_depth is not None:
+            self._loop_depth = loop_depth
+        try:
+            start = self._advance()  # consume {
+            stmts = []
+            while not self._check(TokenType.RBRACE) and not self._is_at_end():
+                stmt = self._parse_statement()
+                if stmt:
+                    stmts.append(stmt)
+                else:
+                    self._advance()
+            self._expect(TokenType.RBRACE, "E901", detail="Expected '}' to close block")
+            return BlockStmt(statements=stmts, span=self._span(start))
+        finally:
+            self._loop_depth = previous
 
     def _parse_variable_decl(self) -> VariableDecl:
         start = self._advance()  # drink
@@ -413,7 +422,7 @@ class Parser:
         iterable = self._parse_expr()
         if has_paren:
             self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after iterable")
-        body = self._parse_block()
+        body = self._parse_block(loop_depth=self._loop_depth + 1)
         return ForStmt(
             variable=Identifier(name=var_token.lexeme, span=self._span(var_token)),
             iterable=iterable,
@@ -452,7 +461,7 @@ class Parser:
             span=self._span(start),
         )
 
-    def _parse_refill_stmt(self) -> WhileStmt | ForStmt | BlockStmt:
+    def _parse_refill_stmt(self) -> WhileStmt | ForStmt | CStyleForStmt:
         start = self._advance()  # refill
         self._expect(TokenType.LPAREN, "E901", detail="Expected '(' after 'refill'")
         # for-each loop: refill(var in iterable)
@@ -464,7 +473,7 @@ class Parser:
             self._advance()  # in
             iterable = self._parse_expr()
             self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after iterable")
-            body = self._parse_block()
+            body = self._parse_block(loop_depth=self._loop_depth + 1)
             return ForStmt(
                 variable=Identifier(name=var_token.lexeme, span=self._span(var_token)),
                 iterable=iterable,
@@ -490,13 +499,11 @@ class Parser:
             return self._finish_cstyle_for(start, expr_init)
         # While loop: refill(condition)
         self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after condition")
-        body = self._parse_block()
+        body = self._parse_block(loop_depth=self._loop_depth + 1)
         return WhileStmt(condition=first, body=body, span=self._span(start))
 
-    def _finish_cstyle_for(self, start, init) -> BlockStmt:
-        """Parse `cond; step) { body }` after the init clause and desugar the
-        C-style ``refill(init; cond; step)`` into an init statement followed by
-        a while loop whose body ends with the step statement."""
+    def _finish_cstyle_for(self, start, init) -> CStyleForStmt:
+        """Keep the loop update separate from the body and its cleanup."""
         # The loop counter is reassigned by the step clause, so a declaration
         # initializer is implicitly mutable (no `mut` keyword required).
         if isinstance(init, VariableDecl):
@@ -512,15 +519,16 @@ class Parser:
             else ExprStmt(expr=step_expr, span=step_expr.span)
         )
         self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after loop step")
-        body = self._parse_block()
-        inner = BlockStmt(statements=list(body.statements) + [step], span=body.span)
-        loop = WhileStmt(condition=condition, body=inner, span=self._span(start))
-        return BlockStmt(statements=[init, loop], span=self._span(start))
+        body = self._parse_block(loop_depth=self._loop_depth + 1)
+        return CStyleForStmt(
+            initializer=init, condition=condition, update=step, body=body,
+            span=self._span(start),
+        )
 
     def _parse_times_stmt(self) -> TimesStmt:
         start = self._advance()  # times
         count = self._parse_expr()
-        body = self._parse_block()
+        body = self._parse_block(loop_depth=self._loop_depth + 1)
         return TimesStmt(count=count, body=body, span=self._span(start))
 
     def _parse_return_stmt(self) -> ReturnStmt:
@@ -602,7 +610,7 @@ class Parser:
             expr = self._parse_expr()
             text = self._annotation_text(c_start, self.current)
             clauses[kind] = (expr, text)
-        body = self._parse_block()
+        body = self._parse_block(loop_depth=0)
         if clauses:
             req = clauses.get(TokenType.REQUIRES, (None, None))
             ens = clauses.get(TokenType.ENSURES, (None, None))
@@ -793,7 +801,7 @@ class Parser:
             TokenType.IDENTIFIER, "E901", detail="Expected morph name"
         )
         params, defaults = self._parse_params(allow_defaults=True)
-        body = self._parse_block()
+        body = self._parse_block(loop_depth=0)
         return MorphDef(
             name=name_token.lexeme,
             params=params,
@@ -986,6 +994,19 @@ class Parser:
         # assignment a silent no-op.
         if isinstance(expr, AssignStmt):
             return expr
+        if (
+            start.type == TokenType.IDENTIFIER
+            and isinstance(expr, Identifier)
+            and (operation := expr.name) in ("break", "continue")
+        ):
+            if self._loop_depth:
+                return LoopControlStmt(
+                    operation="break" if operation == "break" else "continue",
+                    span=expr.span,
+                )
+            self.errors.append(
+                make_error("E901", span=expr.span, detail=f"'{operation}' requires an enclosing loop")
+            )
         return ExprStmt(expr=expr, span=self._span(start))
 
     # === Expression Parsing with Precedence ===
@@ -1243,7 +1264,7 @@ class Parser:
         return_type = None
         if self._match(TokenType.ARROW):
             return_type = self._parse_type_name()
-        body = self._parse_block()
+        body = self._parse_block(loop_depth=0)
         return LambdaExpr(
             params=params,
             body=body,

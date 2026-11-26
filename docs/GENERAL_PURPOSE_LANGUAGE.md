@@ -565,6 +565,40 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Leaving or skipping a loop
+
+Use `break` to leave the innermost loop, or `continue` to advance to
+its next iteration. Both work in `for`, iterator-style `refill`, and
+condition-style `refill` on the reference and governed Node hosts.
+The reference host also supports them in `times`.
+
+```thirsty
+import "thirst::range" as ranges
+for n in ranges.between(1, 1000000000) {
+    thirsty (n == 2) { continue }
+    thirsty (n == 4) { break }
+    pour n
+}
+```
+
+This prints `1` and `3`. The loop advances through the range as needed.
+
+In `refill (initializer; condition; update)`, the initializer,
+condition, and update share a scope outside the body. A `continue`
+runs the update before rechecking the condition, and a `break` skips it.
+A `cleanup` finalizer runs before either transfer. If the finalizer or
+body is stopped by governance or execution limits, the loop does not
+advance. An ordinary `spillage` handler receives no error for either
+transfer. Loop control belongs to the current function, so a function
+declared in a loop may only target loops within its own body.
+
+An interrupted iteration has no implicit result. In a three-clause loop,
+a completed update supplies the iteration's implicit result.
+The words are contextual. For example, `pour break` still reads a
+binding named `break`, and a standalone reference can use `(break)`.
+A semicolon after a transfer keeps it separate from a following expression.
+
+
 ## A complete report application
 
 From the repository root:

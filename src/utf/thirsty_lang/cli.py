@@ -20,6 +20,7 @@ from utf.thirsty_lang.ast import (
     CallExpr,
     CleanupStmt,
     CondenseExpr,
+    CStyleForStmt,
     DictComprehension,
     DictLiteral,
     EnumDecl,
@@ -32,6 +33,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     IntLiteral,
     LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     NewExpr,
     NoneLiteral,
@@ -1565,6 +1567,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     if guarded:
         modeled_nodes.update(
             {
+                CStyleForStmt,
                 CleanupStmt,
                 CondenseExpr,
                 DictComprehension,
@@ -1574,6 +1577,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
+                LoopControlStmt,
                 MemberAccess,
                 NewExpr,
                 PourStmt,
@@ -2233,6 +2237,7 @@ def _js_stmt(
     pure=False,
     in_function=False,
     completion=None,
+    loop_result=None,
 ):
     """Convert a Thirsty-Lang statement to JS."""
     from utf.thirsty_lang.js_host import bind_expression
@@ -2252,7 +2257,8 @@ def _js_stmt(
         )
 
     def scoped(
-        body, name=None, binding=None, *, result_slot=completion, level=indent + 1
+        body, name=None, binding=None, *, result_slot=completion, level=indent + 1,
+        transfer_slot=loop_result,
     ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
@@ -2269,13 +2275,17 @@ def _js_stmt(
             pure=pure,
             in_function=in_function,
             completion=result_slot,
+            loop_result=transfer_slot,
         )
 
     if contracts is not None:
         lines.append(f"{prefix}__step('{loc}');")
     if completion is not None and isinstance(
         stmt,
-        (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt, SpillageStmt, CleanupStmt),
+        (
+            VariableDecl, IfStmt, WhileStmt, CStyleForStmt, ForStmt, BlockStmt,
+            PourStmt, SpillageStmt, CleanupStmt,
+        ),
     ):
         # These statements can finish without producing a value.
         lines.append(f"{prefix}{remember}null;")
@@ -2300,6 +2310,10 @@ def _js_stmt(
         )
         if completion is not None:
             lines.append(f"{prefix}{remember}{binding};")
+    elif isinstance(stmt, LoopControlStmt) and contracts is not None:
+        if loop_result is not None:
+            lines.append(f"{prefix}{loop_result} = null;")
+        lines.append(f"{prefix}{stmt.operation};")
     elif isinstance(stmt, ReturnStmt):
         if not in_function:
             raise ValueError("JS target rejects top-level return")
@@ -2374,15 +2388,42 @@ def _js_stmt(
     elif contracts is not None and isinstance(stmt, WhileStmt):
         lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body)
+        scoped(stmt.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, CStyleForStmt):
+        # A JS for update runs after the guest finally blocks on continue.
+        # It uses the loop-header scope, including the initializer binding.
+        loop_names = dict(names or {})
+        loop_contracts = dict(contracts)
+        context = {
+            "names": loop_names,
+            "contracts": loop_contracts,
+            "contract_for": contract_for,
+            "pure": pure,
+            "in_function": in_function,
+        }
+        lines.append(f"{prefix}{{")
+        _js_stmt(stmt.initializer, lines, indent + 1, **context)
+        condition = _js_expression(
+            stmt.condition, loop_names, guarded=True, contracts=loop_contracts,
+            contract_for=contract_for, pure=pure,
+        )
+        lines.append(f"{prefix}  for (; __truth({condition}); (() => {{")
+        _js_stmt(stmt.update, lines, indent + 2, completion=completion, **context)
+        lines.append(f"{prefix}  }})()) {{")
+        lines.append(f"{prefix}    __step('{loc}');")
+        _js_stmt_body(
+            stmt.body, lines, indent + 2, completion=completion,
+            loop_result=completion, **context,
+        )
+        lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ForStmt):
         binding = f"__loop_{stmt.span[0]}_{stmt.span[1]}"
         lines.append(
             f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
         )
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, stmt.variable.name, binding)
+        scoped(stmt.body, stmt.variable.name, binding, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):
         lines.append(f"{prefix}{{")
