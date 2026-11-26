@@ -37,6 +37,11 @@ class RangeType(Type):
 
 
 @dataclass
+class UnfoldType(Type):
+    pass
+
+
+@dataclass
 class BoolType(Type):
     pass
 
@@ -295,6 +300,7 @@ TYPE_NAME_MAP: "dict[str, type[Type]]" = {
     "Float": FloatType,
     "Decimal": DecimalType,
     "Range": RangeType,
+    "Unfold": UnfoldType,
     "Bool": BoolType,
     "String": StringType,
     "Void": VoidType,
@@ -611,6 +617,8 @@ def type_to_string(t: Type) -> str:
         return "Decimal"
     elif isinstance(t, RangeType):
         return "Range"
+    elif isinstance(t, UnfoldType):
+        return "Unfold"
     elif isinstance(t, BoolType):
         return "Bool"
     elif isinstance(t, StringType):

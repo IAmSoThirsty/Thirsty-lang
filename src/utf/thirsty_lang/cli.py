@@ -1451,6 +1451,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     from utf.thirsty_lang.js_times import times_runtime
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
+    from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -1481,6 +1482,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
                 pure=mode == "pure",
                 strict=mode == "strict",
                 ranges=RANGE_MODULE in imported_paths,
+                unfolds=UNFOLD_MODULE in imported_paths,
             )
         )
         lines.extend(

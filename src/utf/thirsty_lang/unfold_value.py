@@ -1,0 +1,38 @@
+"""A lazy sequence defined by an initial state and a governed step function."""
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+
+UNFOLD_MODULE = "thirst::iter"
+Step = Callable[[object], object]
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class UnfoldValue:
+    _initial: object
+    _advance: Step
+
+    def __iter__(self) -> Iterator[object]:
+        state = self._initial
+        while True:
+            result = self._advance(state)
+            if result is None:
+                return
+            if type(result) is not list or len(result) != 2:
+                raise TypeError("unfold step must return [item, next_state] or none")
+            item, state = result
+            yield item
+
+    def __repr__(self) -> str:
+        return "Unfold()"
+
+
+def unfold(
+    initial: object,
+    advance: Step,
+    *,
+    bind: Callable[[Step], Step] | None = None,
+) -> UnfoldValue:
+    if not callable(advance):
+        raise TypeError("unfold requires a callable step")
+    return UnfoldValue(initial, bind(advance) if bind is not None else advance)

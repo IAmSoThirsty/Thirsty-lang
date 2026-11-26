@@ -31,9 +31,11 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     Type,
+    UnfoldType,
     VoidType,
     is_assignable,
 )
+from utf.thirsty_lang.unfold_value import UnfoldValue
 
 _CONTAINER = (ReservoirType, DictType, QuenchedType)
 _GRAPH_LOCK = RLock()
@@ -79,6 +81,8 @@ def _matches(value: Any, expected: Type) -> bool:
         return type(value) is DecimalValue
     if isinstance(expected, RangeType):
         return type(value) is RangeValue
+    if isinstance(expected, UnfoldType):
+        return type(value) is UnfoldValue
     if isinstance(expected, BoolType):
         return type(value) is bool
     if isinstance(expected, StringType):

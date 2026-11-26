@@ -20,6 +20,12 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_RUNTIME,
     RANGE_TAG,
 )
+from utf.thirsty_lang.js_unfold import (
+    UNFOLD_DISPLAY,
+    UNFOLD_ITERATION,
+    UNFOLD_RUNTIME,
+    UNFOLD_TAG,
+)
 from utf.thirsty_lang.typesys import (
     DictType,
     EnumType,
@@ -30,6 +36,7 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     Type,
+    UnfoldType,
     UnknownTypeName,
     type_from_name,
 )
@@ -65,6 +72,8 @@ def collection_contract(
     def encode(descriptor: Type) -> _CollectionContract | str:
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
+        if isinstance(descriptor, UnfoldType):
+            return ("Nominal", UNFOLD_TAG)
         if isinstance(descriptor, (EnumType, StructType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
             if tag is None:
@@ -92,7 +101,11 @@ def collection_contract(
     except UnknownTypeName as exc:
         raise ValueError(unsupported) from exc
     contract = encode(descriptor)
-    if field or contract in ("Decimal", ("Nominal", RANGE_TAG)):
+    if field or contract in (
+        "Decimal",
+        ("Nominal", RANGE_TAG),
+        ("Nominal", UNFOLD_TAG),
+    ):
         return contract
     # The reference runtime checks collection and Decimal bindings. Other
     # scalar field checks are performed at construction and mutation.
@@ -110,7 +123,12 @@ def bind_expression(
 
 
 def host_prelude(
-    policy: str, *, pure: bool = False, strict: bool = False, ranges: bool = False
+    policy: str,
+    *,
+    pure: bool = False,
+    strict: bool = False,
+    ranges: bool = False,
+    unfolds: bool = False,
 ) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
@@ -124,9 +142,12 @@ def host_prelude(
         + _NODE_HOST.replace(
             "/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else ""
         )
+        .replace("/*__UNFOLD_ITERATION__*/", UNFOLD_ITERATION if unfolds else "")
+        .replace("/*__UNFOLD_DISPLAY__*/", UNFOLD_DISPLAY if unfolds else "")
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
         + (RANGE_RUNTIME if ranges else "")
+        + (UNFOLD_RUNTIME if unfolds else "")
     )
 
 
@@ -497,7 +518,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -726,7 +747,7 @@ function __step(loc) {
   if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
-/*__RANGE_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
+/*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;

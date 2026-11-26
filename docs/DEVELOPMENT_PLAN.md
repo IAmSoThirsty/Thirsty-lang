@@ -538,7 +538,14 @@ support and deterministic replay of live inputs remain separate work.
 a replayable iterator source for loops and both comprehension forms on the
 reference and governed Node hosts. The bounds are typed and immutable, the
 import is governed, and all advances share the execution budget. Guest-
-defined iterator protocols and generator functions remain open.
+defined iterator protocols and generator syntax remain open.
+
+[Lazy producers](GENERAL_PURPOSE_LANGUAGE.md#lazy-producers-with-thirstiter)
+let a guest supply a step function and state to loops and comprehensions on
+both hosts. Creation and early exit do not prefetch. Each pull preserves
+creator, definer, and consumer restrictions, including `sip` admission and
+the execution budget. A general typed iterator protocol and suspended
+generator function bodies remain open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause

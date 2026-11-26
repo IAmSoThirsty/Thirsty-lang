@@ -112,6 +112,7 @@ from utf.thirsty_lang.typesys import (
     StructType,
     TaskType,
     Type,
+    UnfoldType,
     UnknownTypeName,
     ValueChoiceType,
     VoidType,
@@ -120,6 +121,7 @@ from utf.thirsty_lang.typesys import (
     type_to_string,
     unify,
 )
+from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
 _SCALAR_LITERALS = (IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, NoneLiteral)
 
@@ -1218,7 +1220,7 @@ class Checker:
             element_type = IntType()
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
-        elif not isinstance(iterable_type, (AnyType, ErrorType)):
+        elif not isinstance(iterable_type, (AnyType, ErrorType, UnfoldType)):
             self.errors.append(
                 make_error(
                     "E025", span=iterable.span, found=type_to_string(iterable_type)
@@ -1405,6 +1407,15 @@ class Checker:
                         RangeType(),
                         effects=frozenset(),
                         required=2,
+                    )
+                },
+            )
+        elif stmt.module_path == UNFOLD_MODULE:
+            descriptor = ModuleType(
+                UNFOLD_MODULE,
+                {
+                    "unfold": FunctionType(
+                        [AnyType(), AnyType()], UnfoldType(), effects=frozenset()
                     )
                 },
             )
@@ -1684,6 +1695,9 @@ class Checker:
                 if assignment
                 else f"Range has no field '{expr.member}'",
             )
+            return ErrorType()
+        if isinstance(object_type, UnfoldType):
+            self._unsupported(expr, "Unfold has no exposed members")
             return ErrorType()
         if isinstance(object_type, ResultType):
             if assignment:

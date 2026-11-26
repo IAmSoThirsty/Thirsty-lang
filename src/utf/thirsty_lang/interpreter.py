@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
@@ -118,9 +118,11 @@ from utf.thirsty_lang.typesys import (
     RangeType,
     StructType,
     Type,
+    UnfoldType,
     UnknownTypeName,
     type_from_name,
 )
+from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
 _OMITTED_ARGUMENT = object()
 
@@ -1293,6 +1295,8 @@ class Interpreter:
 
         policy = dict(SENSITIVE_STDLIB_CAPABILITIES.get(module_path, {}))
 
+        if module_path == UNFOLD_MODULE:
+            module = {"unfold": partial(module["unfold"], bind=self._bind_callable)}
         wrapped = {
             name: self._bind_callable(function) for name, function in module.items()
         }
@@ -1448,7 +1452,7 @@ class Interpreter:
         container = base in ("reservoir", "dict", "quenched", "result")
         if opening and not container:
             return None
-        if not (container or base in ("decimal", "range") or check_scalars):
+        if not (container or base in ("decimal", "range", "unfold") or check_scalars):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
@@ -1469,7 +1473,7 @@ class Interpreter:
             raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
         if isinstance(descriptor, GenericType):
             return descriptor if container else None
-        if check_scalars or isinstance(descriptor, (DecimalType, RangeType)):
+        if check_scalars or isinstance(descriptor, (DecimalType, RangeType, UnfoldType)):
             return descriptor
         return None
 

@@ -565,6 +565,44 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Lazy producers with `thirst::iter`
+
+Call `iter.unfold(initial_state, step)` to create an `Unfold` value.
+A traversal calls `step(state)` only when the next item is needed. Return
+`[item, next_state]` to yield one item, or return `none` to end the traversal.
+A returned list can contain `none` as its item. Other return shapes raise
+an ordinary execution error.
+
+```thirsty
+import "thirst::iter" as iter
+
+glass step(n: Int) effects [] {
+    thirsty (n == 4) { return none }
+    return [n * n, n + 1]
+}
+
+drink squares: Unfold = iter.unfold(0, step)
+pour [square for square in squares thirsty square > 0]
+```
+
+This prints `[1, 4, 9]` on the reference and governed Node hosts. Grant
+`import thirst::iter` and `write stdout` to run the example. Either
+comprehension form or a `for` loop can consume the producer. Construction
+performs no pulls, and leaving a loop early stops further pulls. Each
+traversal starts with the same initial value, retaining references to mutable
+state. A callback that mutates captured values can give a different result on
+a later traversal. The producer retains its current state during traversal.
+A comprehension still stores its result.
+
+Each pull calls an ordinary guest function under the restrictions captured
+where the producer was made and where the function was defined, together
+with the consumer's restrictions. It consumes the active run's execution
+budget. Effects in the callback require the same authorization as a direct
+call. For example, a callback that uses `sip` requires `read stdin` for each
+line it requests. A budget stop or policy denial remains terminal. The
+`Unfold` annotation checks the producer itself. Item types are dynamic and
+can be checked at typed bindings during consumption.
+
 ## Leaving or skipping a loop
 
 Use `break` to leave the innermost loop, or `continue` to advance to
