@@ -6,10 +6,15 @@ import hashlib
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from utf.thirsty_lang.ast import ImportStmt, Program
 from utf.thirsty_lang.js_input import file_parts, read_file
+from utf.thirsty_lang.package_manager import content_integrity
 from utf.thirsty_lang.shield_profile import module_shield
+
+if TYPE_CHECKING:
+    from utf.thirsty_lang.module_system import LockedImports
 
 _MAX_DEPTH = 12
 _MAX_INSTANTIATIONS = 48
@@ -44,13 +49,28 @@ def _dependency_parts(parent: tuple[str, ...], name: str) -> tuple[str, ...]:
     return file_parts("/".join((*parts, *names)))
 
 
-def compile_source_closure(entry: Path, program: Program, check_source):
+def read_locked_source(path: Path, lock: LockedImports) -> str:
+    """Check the exact source consumed, through the project's held directory handles."""
+    expected = lock.source_integrity(path)
+    relative = path.relative_to(lock.root).as_posix()
+    source = read_file(file_parts(relative), _MAX_SOURCE_BYTES, root=lock.root)
+    if content_integrity(source.encode("utf-8")) != expected:
+        raise ImportError(f"Lockfile integrity check failed: '{relative}' changed")
+    return source
+
+
+def compile_source_closure(
+    entry: Path, program: Program, check_source, *, lock: LockedImports | None = None
+):
     """Read dependencies as data, expanding each static import into its own instance.
 
     Each distinct file is read once. Repeated imports still create fresh bindings
     and fresh nominal types at runtime, as on the reference interpreter.
     """
-    entry = entry.resolve()
+    if lock is None:
+        entry = entry.resolve()
+    else:
+        lock.source_integrity(entry)
     directory = entry.parent
     root = SourceModule((entry.name,), program, "")
     modules = [root]
@@ -72,15 +92,17 @@ def compile_source_closure(entry: Path, program: Program, check_source):
                 raise ValueError(f"Cyclic local source import: {'/'.join(parts)}")
             if parts not in sources:
                 try:
-                    source = read_file(parts, _MAX_SOURCE_BYTES, root=directory)
+                    source = (
+                        read_file(parts, _MAX_SOURCE_BYTES, root=directory)
+                        if lock is None
+                        else read_locked_source(directory.joinpath(*parts), lock)
+                    )
                 except (OSError, ValueError) as error:
                     raise ValueError(
                         f"Cannot read local source import {'/'.join(parts)!r}: {error}"
                     ) from error
                 raw = source.encode("utf-8")
-                child, errors, _ = check_source(
-                    source.replace("\r\n", "\n").replace("\r", "\n")
-                )
+                child, errors, _ = check_source(source)
                 if errors or child.parse_failed:
                     detail = f": {errors[0].message}" if errors else ""
                     raise ValueError(

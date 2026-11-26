@@ -729,6 +729,32 @@ Pure and strict restrictions from the defining and calling modules apply
 through exported functions, aliases and callbacks. Imported code shares the
 entry program's Node execution limits.
 
+### Locked builds and launches
+
+From the project directory containing `thirsty.lock`, use `thirsty lock` to
+record an approved source baseline. For Node, build and launch with the
+host-selected TARL policy and the same V2 lock.
+
+```text
+thirsty lock
+thirsty build src/main.thirsty --locked --policy policy.tarl
+thirsty run-js src/main.js --locked --policy policy.tarl --authority operator
+```
+
+A locked Node build records the verified lock digest in the artifact and
+`build.project_lock`. Launch compares the artifact to a fresh compilation
+using the verified project lock. The compiler checks the exact entry and
+dependency bytes it consumes. An omitted source, a changed source or
+runtime, or a different verified lock blocks the launch before guest code
+starts. JSON whitespace and member order do not affect the lock digest.
+Regenerate the lock and rebuild after approving changes. Shield launches
+also accept `--locked` and still require a signed grant.
+
+The V2 lock binds project sources, the manifest, bundled runtime source
+and Python version. Treat the lockfile and installed runtime as trusted
+configuration. The lock does not pin the Node binary or sign the artifact.
+TARL still decides whether each effect is authorized.
+
 Other statements, namespaces and host calls require support before a build can
 emit them. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed
 expressions/local functions at build time, requires signed-i32 intermediates,

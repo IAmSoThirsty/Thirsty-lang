@@ -471,6 +471,13 @@ restrictions, transitive import denial, and dependency modification after
 build. Dynamic source imports, package and dependency management, and
 separate policy bindings for individual Node modules remain open.
 
+The reference and Node launchers accept the same V2 project lock. Node
+builds can bind the lock into the verified artifact. Locked launches
+refuse missing or changed source inputs and a different lock before
+execution, while each effect still requires TARL authorization. Signed
+release artifacts, remote resolution, and a pinned Node toolchain remain
+part of later distribution work.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.
@@ -478,9 +485,9 @@ They need concrete syntax/semantics and tests before being advertised as feature
 
 The first [stdout shield milestone](DEFENSIVE_COMPARTMENTS.md#running-the-first-milestone)
 ships in 0.9.1 on the reference and Node hosts. Local development adds a durable
-stdout grant ledger shared by both hosts across restarts. External operator
-control, run-generation invalidation, required audit under failure and OS
-isolation remain open.
+stdout grant ledger shared by both hosts across restarts and independent
+operator stop for new stdout dispatches. Run-generation invalidation,
+required audit under failure and OS isolation remain open.
 
 1. **Effect types and capability attenuation.** Build on implemented runtime
    gates and pure-call propagation. A function declares read/write/network/execute

@@ -134,7 +134,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     with artifact.open("rb") as stream:
         if stream.read(len(code) + 1) != code:
             raise ValueError(
-                "JS artifact does not match its source and host-selected policy"
+                "JS artifact does not match its source, host-selected policy, and lock selection"
             )
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
@@ -155,18 +155,35 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     return node, code, env
 
 
-def run_shield(artifact: Path, policy_text: str, run) -> int:
+def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -> int:
     """Verify an installed Node artifact and use the embedding host's live grant."""
-    from utf.thirsty_lang.cli import _compile_governed_js, _lex_parse_check
+    from utf.thirsty_lang.cli import (
+        _check_source,
+        _compile_governed_js,
+        _lex_parse_check,
+        _node_project_lock,
+    )
+    from utf.thirsty_lang.js_modules import read_locked_source
     from utf.thirsty_lang.shield_profile import module_shield
 
     if artifact.suffix != ".js":
         raise ValueError("expected a compiled .js artifact")
-    ast, errors, source = _lex_parse_check(str(artifact.with_suffix(".thirsty")))
+    entry = artifact.with_suffix(".thirsty")
+    lock = _node_project_lock(locked)
+    if lock is None:
+        ast, errors, source = _lex_parse_check(str(entry))
+    else:
+        entry = (lock.root / entry).resolve()
+        ast, errors, source = _check_source(read_locked_source(entry, lock))
     block = module_shield(ast)
     if errors or block is None:
         raise ValueError("expected a checked governed stdout shield module")
-    expected = _compile_governed_js(ast, source, policy_text)
+    expected = _compile_governed_js(
+        ast,
+        source,
+        policy_text,
+        lock_identity=lock.fingerprint if lock is not None else None,
+    )
     return _launch_shield(artifact, expected, source, block.span[:2], policy_text, run)
 
 

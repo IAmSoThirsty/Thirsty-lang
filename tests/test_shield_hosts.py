@@ -752,3 +752,31 @@ def test_passive_counter_saturates_without_closing_admission():
         assert not run.snapshot().stopped
         run.dispatch("ready", lambda: True)
         assert sink.getvalue() == b"ready\n"
+
+
+def test_embedded_node_shield_requires_matching_project_lock(
+    tmp_path, monkeypatch, capfd
+):
+    from utf.thirsty_lang.package_manager import create_thirsty_lock
+
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is required for the installed shield protocol")
+    monkeypatch.chdir(tmp_path)
+    source = tmp_path / "status.thirsty"
+    source.write_bytes(READY.encode("utf-8"))
+    create_thirsty_lock(str(tmp_path))
+    policy = tmp_path / "policy.tarl"
+    policy.write_text(ALLOW, encoding="utf-8")
+    args = ["thirsty", "build", str(source), "--policy", str(policy), "--locked"]
+    monkeypatch.setattr(sys, "argv", args)
+    cli.main()
+    assert "Built:" in capfd.readouterr().out
+    artifact = source.with_suffix(".js")
+    authority, _ = signed()
+    sink = io.BytesIO()
+    with ShieldRun(READY, SITE, authority, sink) as run:
+        with pytest.raises(ValueError, match="lock selection"):
+            js_host.run_shield(artifact, ALLOW, run)
+        assert run.outcome == "unused"
+        assert js_host.run_shield(artifact, ALLOW, run, locked=True) == 0
+    assert sink.getvalue() == b"ready\n"

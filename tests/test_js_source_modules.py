@@ -262,3 +262,156 @@ def test_strict_caller_restricts_imported_core_callback(project):
     artifact = build(project, entry, policy)
     for target in (entry, artifact):
         run(project, target, policy, output="strict restriction preserved\n")
+
+
+def test_locked_node_binds_v2_project_and_checks_import_authority(project):
+    leaf = write(
+        project / "src" / "value.thirsty",
+        "// Legacy line endings retain their meaning.\rdrink number = 7\r",
+    )
+    bridge = write(
+        project / "src" / "workers" / "bridge.thirsty",
+        'import "../value.thirsty" as value\n'
+        "glass number() { return value.number }\n",
+    )
+    main = write(
+        project / "src" / "main.thirsty",
+        '// Entry uses CR-only lines.\rimport "workers/bridge.thirsty" as bridge\r'
+        "pour bridge.number()\r",
+    )
+    other = write(project / "other.thirsty", "drink unused = 1\n")
+    policy = policy_file(project, leaf, bridge)
+    artifact = main.with_suffix(".js")
+    options = ("--policy", policy)
+    launch(project, "lock")
+    lockfile = project / "thirsty.lock"
+    original = json.loads(lockfile.read_text(encoding="utf-8"))
+    launch(project, "build", main, "--locked", *options)
+    manifest = json.loads(
+        main.with_suffix(".manifest.json").read_text(encoding="utf-8")
+    )
+    fingerprint = manifest["build"]["project_lock"]["integrity"]
+    assert {
+        "path": "value.thirsty",
+        "sha256": hashlib.sha256(leaf.read_bytes()).hexdigest(),
+    } in manifest["build"]["source_dependencies"]
+    assert (
+        f"// Thirsty-Lang project lock: {fingerprint}\n"
+        in artifact.read_bytes().decode()
+    )
+    run_options = (*options, "--authority", "locked-reader")
+    locked = ("--locked", *run_options)
+
+    launch(
+        project,
+        "run-js",
+        artifact,
+        *run_options,
+        code=1,
+        output="",
+        error="lock selection",
+    )
+    launch(project, "run-js", artifact, *locked, output="7\n")
+    launch(
+        project,
+        "run",
+        main,
+        *locked,
+        output="Lockfile verified. Content integrity checks enabled.\n7\n",
+    )
+    lockfile.write_text(json.dumps(original, sort_keys=True), encoding="utf-8")
+    launch(project, "run-js", artifact, *locked, output="7\n")
+
+    # Unexecuted but inventoried content remains bound to the build.
+    other.write_bytes(b"drink unused = 2\n")
+    launch(
+        project,
+        "run-js",
+        artifact,
+        *locked,
+        code=1,
+        output="",
+        error="integrity check failed",
+    )
+    launch(project, "lock")
+    launch(
+        project, "run-js", artifact, *locked, code=1, output="", error="lock selection"
+    )
+    launch(project, "build", main, "--locked", *options)
+    launch(project, "run-js", artifact, *locked, output="7\n")
+
+    leaf.write_bytes(leaf.read_bytes().replace(b"\r", b"\n"))
+    launch(
+        project, "run-js", artifact, *locked, code=1, output="", error="value.thirsty"
+    )
+    launch(project, "lock")
+    policy_file(project, bridge)
+    launch(project, "build", main, "--locked", *options)
+    launch(
+        project, "run-js", artifact, *locked, code=2, output="", error="value.thirsty"
+    )
+    launch(project, "run", main, *locked, code=2, error="value.thirsty")
+
+
+def test_locked_build_requires_complete_inventory_and_policy_bound_target(project):
+    main = write(project / "main.thirsty", 'import "child.thirsty" as child\n')
+    child = write(project / "child.thirsty", 'import "thirst::collections" as c\n')
+    policy = policy_file(project, child)
+    options = ("--locked", "--policy", policy)
+    launch(project, "build", main, *options, code=1, output="", error="thirsty.lock")
+    launch(project, "lock")
+    artifact = main.with_suffix(".js")
+    launch(
+        project,
+        "build",
+        main,
+        *options,
+        "--target",
+        "llvm-ir",
+        "--allow-governance-loss",
+        code=1,
+        output="",
+        error="requires the policy-bound Node target",
+    )
+    assert not artifact.exists()
+    assert not main.with_suffix(".ll").exists()
+    launch(project, "build", main, "--policy", policy)
+    launch(
+        project,
+        "run-js",
+        artifact,
+        *options,
+        "--authority",
+        "locked-reader",
+        code=1,
+        output="",
+        error="lock selection",
+    )
+
+    lockfile = project / "thirsty.lock"
+    lock = json.loads(lockfile.read_text(encoding="utf-8"))
+    lock["sources"].pop(child.name)
+    lockfile.write_text(json.dumps(lock), encoding="utf-8")
+    before = artifact.read_bytes()
+    launch(
+        project, "build", main, *options, code=1, output="", error="not in thirsty.lock"
+    )
+    assert artifact.read_bytes() == before
+
+
+def test_node_rechecks_consumed_bytes_after_project_verification(tmp_path):
+    from utf.thirsty_lang.module_system import LockedImports
+    from utf.thirsty_lang.package_manager import create_thirsty_lock
+
+    main = write(tmp_path / "main.thirsty", 'import "child.thirsty" as child\n')
+    child = write(tmp_path / "child.thirsty", "drink number = 7\n")
+    create_thirsty_lock(str(tmp_path))
+    lock = LockedImports(str(tmp_path))
+    program, _ = cli._checked_build_source(main, lock=lock)
+    child.write_bytes(b"drink number = 8\n")
+    with pytest.raises(ImportError, match="child.thirsty.*changed"):
+        compile_source_closure(main.resolve(), program, cli._check_source, lock=lock)
+
+    main.write_bytes(b"pour 99\n")
+    with pytest.raises(ImportError, match="main.thirsty.*changed"):
+        cli._checked_build_source(main, lock=lock)

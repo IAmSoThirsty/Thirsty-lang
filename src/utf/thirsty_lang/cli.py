@@ -277,6 +277,9 @@ def main():
         metavar="FILE",
         help="Path to an explicit context schema JSON file for the emitted manifest",
     )
+    build_parser.add_argument(
+        "--locked", action="store_true", help="Bind the Node build to the project lock"
+    )
     build_parser.add_argument("file", nargs="?", help="Entry point .thirsty file")
 
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
@@ -303,6 +306,11 @@ def main():
         "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
     )
 
+    js_runner.add_argument(
+        "--locked",
+        action="store_true",
+        help="Require the build's verified project lock",
+    )
     _add_execution_limit_options(js_runner, node=True)
 
     shield_stop = subparsers.add_parser(
@@ -495,10 +503,12 @@ def _lex_parse_check(
 
 
 def _check_source(source, *, mode=None, effect_warnings=False):
+    """Check decoded text using the same newlines as an ordinary source read."""
     from utf.thirsty_lang.checker import check_ast
     from utf.thirsty_lang.lexer import Lexer
     from utf.thirsty_lang.parser import Parser
 
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     lexer = Lexer(source)
     tokens = lexer.lex()
 
@@ -1151,12 +1161,15 @@ def cmd_build(args):
         print(f"Error: File not found: {args.file}", file=sys.stderr)
         sys.exit(1)
 
-    ast, source = _checked_build_source(args.file)
-
     target = args.target
     base = os.path.splitext(args.file)[0]
 
     opt_out = getattr(args, "allow_governance_loss", False)
+    locked = getattr(args, "locked", False)
+    if locked and (target != "js" or opt_out):
+        raise ValueError("--locked build requires the policy-bound Node target")
+    lock = _node_project_lock(locked)
+    entry, ast, source = _checked_node_entry(Path(args.file), lock)
     if module_shield(ast) is not None and (target != "js" or opt_out):
         raise ValueError(
             "a shield requires a policy-bound host that enforces its one-use grant"
@@ -1189,9 +1202,13 @@ def cmd_build(args):
         compiled_code = _transpile_to_llvm_ir(ast)
     elif target == "js":
         if policy_text is not None:
-            source_root, modules = _governed_js_sources(args.file, ast)
+            source_root, modules = _governed_js_sources(entry, ast, lock=lock)
             compiled_code = _compile_governed_js(
-                ast, source, policy_text, modules=modules
+                ast,
+                source,
+                policy_text,
+                modules=modules,
+                lock_identity=lock.fingerprint if lock is not None else None,
             )
         else:
             compiled_code = _transpile_to_js(ast)
@@ -1209,6 +1226,7 @@ def cmd_build(args):
         context_schema_path=getattr(args, "context_schema", None),
         source_root=source_root,
         source_modules=modules,
+        lock_identity=lock.fingerprint if lock is not None else None,
     )
 
     if target.startswith("llvm-"):
@@ -1234,11 +1252,17 @@ def cmd_run_js(args):
     artifact = Path(args.file)
     if artifact.suffix != ".js":
         raise ValueError("run-js requires a compiled .js artifact")
-    source = artifact.with_suffix(".thirsty")
-    ast, text = _checked_build_source(source)
+    lock = _node_project_lock(getattr(args, "locked", False))
+    source, ast, text = _checked_node_entry(artifact.with_suffix(".thirsty"), lock)
     policy = Path(args.policy).read_text(encoding="utf-8")
-    source_root, modules = _governed_js_sources(source, ast)
-    expected = _compile_governed_js(ast, text, policy, modules=modules)
+    source_root, modules = _governed_js_sources(source, ast, lock=lock)
+    expected = _compile_governed_js(
+        ast,
+        text,
+        policy,
+        modules=modules,
+        lock_identity=lock.fingerprint if lock is not None else None,
+    )
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
     if block is not None:
@@ -1296,28 +1320,53 @@ def cmd_shield_stop(args):
         sys.exit(2)
 
 
-def _governed_js_sources(path, ast):
+def _node_project_lock(locked: bool):
+    if not locked:
+        return None
+
+    from utf.thirsty_lang.module_system import LockedImports
+
+    return LockedImports(os.getcwd())
+
+
+def _checked_node_entry(path: Path, lock):
+    if lock is not None:
+        path = (lock.root / path).resolve()
+    ast, source = _checked_build_source(path, lock=lock)
+    return path, ast, source
+
+
+def _governed_js_sources(path, ast, *, lock=None):
     from utf.thirsty_lang.js_modules import compile_source_closure
 
     if any(
         isinstance(stmt, ImportStmt) and stmt.module_path.endswith(".thirsty")
         for stmt in ast.stmts
     ):
-        return compile_source_closure(Path(path), ast, _check_source)
+        return compile_source_closure(Path(path), ast, _check_source, lock=lock)
     return None, ()
 
 
-def _compile_governed_js(ast, source: str, policy: str, *, modules=()) -> str:
+def _compile_governed_js(
+    ast, source: str, policy: str, *, modules=(), lock_identity: str | None = None
+) -> str:
     import hashlib
 
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    return f"// Thirsty-Lang source SHA-256: {digest}\n" + _transpile_to_js(
-        ast, policy=policy, modules=modules
-    )
+    header = f"// Thirsty-Lang source SHA-256: {digest}\n"
+    if lock_identity is not None:
+        header += f"// Thirsty-Lang project lock: {lock_identity}\n"
+    return header + _transpile_to_js(ast, policy=policy, modules=modules)
 
 
-def _checked_build_source(path):
-    ast, diagnostics, source = _lex_parse_check(str(path))
+def _checked_build_source(path, *, lock=None):
+    if lock is None:
+        ast, diagnostics, source = _lex_parse_check(str(path))
+    else:
+        from utf.thirsty_lang.js_modules import read_locked_source
+
+        text = read_locked_source(path, lock)
+        ast, diagnostics, source = _check_source(text)
     if diagnostics or ast.parse_failed:
         locations = source.splitlines()
         for item in diagnostics:
@@ -1471,6 +1520,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
+    from utf.thirsty_lang.typesys import Type
 
     modeled_nodes = {
         Program,
@@ -1575,7 +1625,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
-    resolved = {}
+    resolved: dict[tuple[int, str], dict[str, Type]] = {}
     if nominal_tags:
         from utf.thirsty_lang.checker import Checker
 
@@ -1889,7 +1939,7 @@ def _js_expression(expr, names: dict[str, str] | None = None, *, guarded=False) 
     return code
 
 
-def _js_expression_value(expr, names, *, guarded):
+def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
     def emit(child):
         return _js_expression(child, names, guarded=guarded)
 
@@ -2064,19 +2114,19 @@ def _js_stmt(
         and isinstance(stmt, AssignStmt)
         and isinstance(stmt.target, MemberAccess)
     ):
-        target = stmt.target
-        name = json.dumps(target.member)
+        member = stmt.target
+        name = json.dumps(member.member)
         lines.append(
-            f"{prefix}{remember}__setMember({emit(stmt.value)}, {emit(target.obj)}, {name}, '{loc}');"
+            f"{prefix}{remember}__setMember({emit(stmt.value)}, {emit(member.obj)}, {name}, '{loc}');"
         )
     elif (
         contracts is not None
         and isinstance(stmt, AssignStmt)
         and isinstance(stmt.target, Subscript)
     ):
-        target = stmt.target
+        indexed = stmt.target
         lines.append(
-            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(target.obj)}, {emit(target.index)}, '{loc}');"
+            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(indexed.obj)}, {emit(indexed.index)}, '{loc}');"
         )
     elif contracts is not None and isinstance(stmt, IfStmt):
         lines.append(f"{prefix}if (__truth({emit(stmt.condition)})) {{")
@@ -2555,6 +2605,7 @@ def _emit_manifest(
     guarded_js: bool = False,
     source_root: Path | None = None,
     source_modules=(),
+    lock_identity: str | None = None,
 ):
     """Emit governance manifest."""
     from utf.thirsty_lang.js_input import READ_TARGETS
@@ -2573,6 +2624,8 @@ def _emit_manifest(
         governance_loss=governance_loss,
     )
     if guarded_js:
+        if lock_identity is not None:
+            manifest["build"]["project_lock"] = {"integrity": lock_identity}
         programs = (
             (item.program for item in source_modules) if source_modules else (ast,)
         )
@@ -2584,10 +2637,13 @@ def _emit_manifest(
             and not stmt.module_path.endswith(".thirsty")
         }
         dependencies = {module.path: module for module in source_modules[1:]}
-        targets = modules | {
-            str(source_root.joinpath(*module.parts)) for module in dependencies.values()
-        }
+        targets = set(modules)
         if dependencies:
+            if source_root is None:
+                raise ValueError("Dependency manifest requires a source root")
+            targets.update(
+                str(source_root.joinpath(*module.parts)) for module in dependencies.values()
+            )
             manifest["build"]["source_dependencies"] = [
                 {"path": path, "sha256": dependencies[path].digest}
                 for path in sorted(dependencies)

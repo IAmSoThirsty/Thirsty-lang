@@ -12,6 +12,7 @@ import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 from utf.thirsty_lang.mutable_contracts import (
@@ -1684,9 +1685,7 @@ class LockedImports:
     """
 
     def __init__(self, project_root: str = "."):
-        from pathlib import Path
-
-        from utf.thirsty_lang.package_manager import PackageManager
+        from utf.thirsty_lang.package_manager import PackageManager, content_integrity
 
         self.root = Path(project_root).resolve()
         manager = PackageManager(str(self.root))
@@ -1700,27 +1699,34 @@ class LockedImports:
                 raise ValueError(
                     f"integrity check failed: {names}; regenerate lockfile v2"
                 )
+            serialized = json.dumps(
+                self.lock, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            self.fingerprint = content_integrity(serialized.encode("utf-8"))
         except (OSError, ValueError, TypeError) as exc:
             raise ImportError(f"Lockfile check failed: {exc}") from exc
 
-    def read_source(self, path: str) -> str:
-        from pathlib import Path
-
-        from utf.thirsty_lang.package_manager import content_integrity
-
-        candidate = Path(path)
-        candidate = (self.root / candidate).resolve()
+    def source_integrity(self, candidate: Path) -> str:
+        """Look up the recorded digest for an already canonical source path."""
         if not candidate.is_relative_to(self.root):
             raise ImportError("Locked import escapes project root")
         name = candidate.relative_to(self.root).as_posix()
         expected = self.lock["sources"].get(name)
-        if expected is None:
+        if not isinstance(expected, str):
             raise ImportError(f"Source '{name}' is not in thirsty.lock")
+        return expected
+
+    def read_source(self, path: str | Path) -> str:
+        from utf.thirsty_lang.package_manager import content_integrity
+
+        candidate = (self.root / path).resolve()
+        expected = self.source_integrity(candidate)
+        name = candidate.relative_to(self.root).as_posix()
         try:
             content = candidate.read_bytes()
             if content_integrity(content) != expected:
                 raise ImportError(f"Lockfile integrity check failed: '{name}' changed")
-            return content.decode("utf-8")
+            return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         except (OSError, UnicodeError) as exc:
             raise ImportError(f"Cannot read locked source '{name}': {exc}") from exc
 
