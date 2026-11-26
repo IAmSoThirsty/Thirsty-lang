@@ -17,20 +17,41 @@ GuardKind = Literal["present", "result_ok"]
 GuardFacts = dict[tuple[str, GuardKind], bool]
 
 
+def merge_facts(facts: GuardFacts, additional: GuardFacts) -> None:
+    """Accumulate facts along a path without deriving anything from conflicts."""
+    for key, value in additional.items():
+        if key not in facts or facts[key] == value:
+            facts[key] = value
+        else:
+            del facts[key]
+
+
 def _both(first: GuardFacts, second: GuardFacts) -> GuardFacts:
     """Combine facts on one path without using contradictions to prove a type."""
-    return {
-        **{key: value for key, value in first.items() if key not in second},
-        **{
-            key: value
-            for key, value in second.items()
-            if key not in first or first[key] == value
-        },
-    }
+    result = first.copy()
+    merge_facts(result, second)
+    return result
 
 
 def _either(first: GuardFacts, second: GuardFacts) -> GuardFacts:
     return {key: value for key, value in first.items() if second.get(key) == value}
+
+
+def branch_continuation(
+    yes: GuardFacts,
+    no: GuardFacts,
+    after_then: GuardFacts | None,
+    after_else: GuardFacts | None,
+) -> GuardFacts | None:
+    """Keep facts shared by all paths that can reach the following statement."""
+    paths = [
+        _both(condition, continuation)
+        for condition, continuation in ((yes, after_then), (no, after_else))
+        if continuation is not None
+    ]
+    if len(paths) == 2:
+        return _either(paths[0], paths[1])
+    return paths[0] if paths else None
 
 
 def _result_flag(expr: Expr) -> tuple[str, bool] | None:

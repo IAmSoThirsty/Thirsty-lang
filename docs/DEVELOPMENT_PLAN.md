@@ -458,8 +458,9 @@ carry an immutable success or failure variant on both hosts. Typed bindings
 validate the active payload and keep constraints on mutable aliases. Reference
 governed function proofs include the result projection. The shared checker
 [refines branch types](GENERAL_PURPOSE_LANGUAGE.md#type-narrowing-in-branches)
-for immutable optional and Result values, including short-circuit conditions.
-Type refinement beyond branches and definite assignment remain open.
+for immutable optional and Result values, including short-circuit conditions
+and facts shared by every path that reaches the next statement.
+Definite assignment remains open.
 
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)

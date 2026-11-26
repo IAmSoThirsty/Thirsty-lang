@@ -861,6 +861,27 @@ narrows the payload reads. A successful Result can expose its declared
 `error` type in the failure branch. `not` and comparisons of these flags
 with Boolean literals select the corresponding branch facts.
 
+The checker also carries a fact forward when every path reaching the next
+statement establishes it. A branch that returns or throws cannot reach
+that statement. An early return can handle a failed Result before the
+function reads its success payload.
+
+```thirsty
+glass accepted(report: Result[Int, String]) -> Int {
+    thirsty (report.is_err) { return 0 }
+    return report.value
+}
+
+pour accepted(result ok(8))
+```
+
+If both branches can continue, the checker keeps facts they have in
+common about the same binding. Facts about a variable declared within a
+branch end with that branch. A loop body can establish facts for later
+statements in the same iteration. The checker assumes the loop can be
+skipped when checking code after it. Recovery and cleanup blocks do
+their own checking without supplying new facts to the enclosing block.
+
 A compound condition carries only the facts guaranteed on every route to
 the selected branch. A local declaration that shadows the checked name
 has its own type. Mutable variables, `Any`, and repeated reads such as
@@ -879,8 +900,7 @@ for bare names.
 
 The reference and governed Node hosts share these checker rules. Runtime
 evaluation order, short-circuit behavior, and effect authorization follow
-their existing rules. Assignment analysis and narrowing after a branch
-rejoins the surrounding block remain separate work.
+their existing rules. Definite assignment remains separate work.
 
 
 ### Function effect bounds

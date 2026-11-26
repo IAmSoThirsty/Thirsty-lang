@@ -79,7 +79,12 @@ from utf.thirsty_lang.effect_bounds import (
     intersect_effects,
 )
 from utf.thirsty_lang.execution import resolve_execution_mode
-from utf.thirsty_lang.flow_facts import GuardFacts, guard_facts
+from utf.thirsty_lang.flow_facts import (
+    GuardFacts,
+    branch_continuation,
+    guard_facts,
+    merge_facts,
+)
 from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
@@ -175,6 +180,7 @@ class Scope:
         """Declare a new binding. Returns False if already declared in this scope."""
         if name in self.bindings:
             return False
+        self.assumptions.pop(name, None)
         self.bindings[name] = info
         return True
 
@@ -183,10 +189,10 @@ class Scope:
         scope: Scope | None = self
         include_assumptions = True
         while scope is not None:
-            if name in scope.bindings:
-                return scope.bindings[name]
             if include_assumptions and name in scope.assumptions:
                 return scope.assumptions[name]
+            if name in scope.bindings:
+                return scope.bindings[name]
             # A branch proof applies to one execution of the enclosing scope.
             if scope.deferred:
                 if current_activation:
@@ -252,6 +258,7 @@ class Checker:
     def check_all(self, ast: Program) -> list[Diagnostic]:
         """Type-check an entire Program AST."""
         self.errors = []
+        self.scope.assumptions.clear()
         self._literal_shapes.clear()
         self._prechecked_nominals = set()
         if getattr(ast, "parse_failed", False):
@@ -435,7 +442,7 @@ class Checker:
                     return value
         return None
 
-    def _check_stmt(self, stmt: Stmt):
+    def _check_stmt(self, stmt: Stmt) -> GuardFacts | None:
         # Calls, escaping effects, unknown writes and control-flow joins end the
         # straight-line facts about literal positions. A same-kind scalar write
         # at a known position preserves the slot's type.
@@ -464,7 +471,7 @@ class Checker:
         elif isinstance(stmt, ClassDecl):
             self._check_class_decl(stmt)
         elif isinstance(stmt, IfStmt):
-            self._check_if_stmt(stmt)
+            return self._check_if_stmt(stmt)
         elif isinstance(stmt, WhileStmt):
             self._check_while_stmt(stmt)
         elif isinstance(stmt, ForStmt):
@@ -472,9 +479,10 @@ class Checker:
         elif isinstance(stmt, TimesStmt):
             self._check_times_stmt(stmt)
         elif isinstance(stmt, BlockStmt):
-            self._check_block(stmt)
+            return self._check_block(stmt)
         elif isinstance(stmt, ReturnStmt):
             self._check_return_stmt(stmt)
+            return None
         elif isinstance(stmt, PourStmt):
             self._check_effect(stmt, "write", "stdout")
             self._check_expr(stmt.value)
@@ -519,6 +527,7 @@ class Checker:
             self._check_block(stmt.finalizer)
         elif isinstance(stmt, ThrowStmt):
             self._check_expr(stmt.value)
+            return None
         elif isinstance(stmt, MorphDef):
             self._check_function_decl(
                 FunctionDecl(
@@ -550,6 +559,7 @@ class Checker:
                 self._check_block(stmt.canonical_block)
         else:
             self._unsupported(stmt, f"unsupported statement: {type(stmt).__name__}")
+        return {}
 
     def _check_effect(self, stmt: Stmt, action: str, target: str) -> None:
         if (
@@ -941,7 +951,7 @@ class Checker:
         finally:
             self.scope = previous
 
-    def _check_if_stmt(self, stmt: IfStmt):
+    def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
         cond_type = self._check_expr(stmt.condition)
         if not isinstance(cond_type, BoolType) and not isinstance(cond_type, AnyType):
             self.errors.append(
@@ -950,9 +960,9 @@ class Checker:
                 )
             )
         yes, no = guard_facts(stmt.condition)
-        self._check_block(stmt.then_block, yes)
-        if stmt.else_block:
-            self._check_block(stmt.else_block, no)
+        after_then = self._check_block(stmt.then_block, yes)
+        after_else = self._check_block(stmt.else_block, no) if stmt.else_block else {}
+        return branch_continuation(yes, no, after_then, after_else)
 
     def _check_while_stmt(self, stmt: WhileStmt):
         cond_type = self._check_expr(stmt.condition)
@@ -1000,7 +1010,9 @@ class Checker:
         self._check_expr(stmt.count)
         self._check_block(stmt.body)
 
-    def _check_statements(self, statements: list[Stmt], *, module: bool = False):
+    def _check_statements(
+        self, statements: list[Stmt], *, module: bool = False
+    ) -> GuardFacts | None:
         declarations: dict[str, Stmt] = {}
         for stmt in statements:
             if isinstance(stmt, (VariableDecl, MorphDef)):
@@ -1019,27 +1031,44 @@ class Checker:
         previous = scope.pending_bindings
         scope.pending_bindings = previous | declarations.keys()
         names_by_statement = {id(stmt): name for name, stmt in declarations.items()}
+        continuing: GuardFacts | None = {}
         try:
             for stmt in statements:
                 name = names_by_statement.get(id(stmt))
                 if name is not None and name not in previous:
                     scope.pending_bindings.remove(name)
-                self._check_stmt(stmt)
+                after = self._check_stmt(stmt)
+                if after is None:
+                    continuing = None
+                elif continuing is not None and after:
+                    scope.assumptions.update(self._flow_assumptions(after))
+                    merge_facts(continuing, after)
         finally:
             scope.pending_bindings = previous
+        return continuing
 
-    def _check_block(self, stmt: Stmt, facts: GuardFacts | None = None):
+    def _check_block(
+        self, stmt: Stmt, facts: GuardFacts | None = None
+    ) -> GuardFacts | None:
         if isinstance(stmt, BlockStmt):
             assumptions = self._flow_assumptions(facts or {})
             self.enter_scope()
             self.scope.assumptions = assumptions
             try:
-                self._check_statements(stmt.statements)
+                after = self._check_statements(stmt.statements)
+                if after is None:
+                    return None
+                # Facts about declarations in this block cannot describe a parent binding.
+                return {
+                    key: value
+                    for key, value in after.items()
+                    if key[0] not in self.scope.bindings
+                }
             finally:
                 self.exit_scope()
         else:
             with self._under_guard(facts or {}):
-                self._check_stmt(stmt)
+                return self._check_stmt(stmt)
 
     def _check_return_stmt(self, stmt: ReturnStmt):
         if stmt.value:
@@ -1131,9 +1160,10 @@ class Checker:
 
     def _check_import_stmt(self, stmt: ImportStmt):
         alias = stmt.alias or stmt.module_path
-        self.scope.declare(
+        if not self.scope.declare(
             alias, {"type": AnyType(), "is_mut": False, "kind": "module"}
-        )
+        ):
+            self.errors.append(make_error("E010", span=stmt.span, name=alias))
 
     def _declare_nominal(
         self, stmt: EnumDecl | StructDecl
