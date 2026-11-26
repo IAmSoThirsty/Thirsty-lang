@@ -240,18 +240,19 @@ checks.
 All existing generic descriptors check their constructor, argument count, and
 each argument during assignability and unification. This includes `Task`,
 `Result`, `Governed`, and custom generic descriptors. Malformed annotations and
-excess arguments report errors instead of discarding information. Unknown leaf
-names retain static `Any` fallback; omitted arguments retain compatibility
+excess arguments report errors instead of discarding information. At M3.2,
+unknown leaf names retained static `Any` fallback. The current checker reports
+unresolved annotation names. Omitted arguments retain compatibility
 defaults, such as `Result[Int]` resolving to `Result[Int, Any]`. This does not
 add runtime implementations for previously unsupported generic forms.
 
 Known dictionary index types are checked against the declared key type on both
 reads and writes. `Any` remains dynamic. An annotation is also retained
-statically when its declaration has no initializer; Core execution still binds
-`none` in that case. No definite-assignment guarantee or general runtime
-enforcement of variable/function annotations is implied. Struct construction
-and field writes keep their existing runtime checks; shared nested aliases can
-still escape later validation.
+statically when its declaration has no initializer. At M3.2, this retained
+type supplied no definite-assignment guarantee or general runtime enforcement
+of variable and function annotations. The current checker requires definite
+assignment for delayed typed bindings. Structure field checks and shared
+collection contracts are described in later sections.
 
 Malformed struct/interface members now produce a progressing parser diagnostic
 instead of repeating on the same token. Standalone cascade statements check
@@ -262,8 +263,7 @@ to `0.4.0`, with `alpha-renamed-ast-equivalence/v4` and
 explicit historical integrity verification; current assurance requires
 reanalysis.
 
-Unknown annotation diagnostics and mutation through annotated aliases remain
-separate follow-ups in the development plan. The next increment below addresses
+The development plan tracks follow-ups for mutation through annotated aliases. The next increment below addresses
 known callable signatures and loop element inference. Broader M3 tooling and
 robotics remain open and deferred respectively.
 
@@ -998,6 +998,35 @@ dynamic values. In strict mode, each
 declaration requires an initializer. On the reference host, a successful
 `sip` into a mutable String binding establishes its assignment after the
 host admits the stdin read.
+
+### Resolving type annotations
+
+In local development, explicit annotations must name a built-in type, a
+declared enum or struct, or an immutable alias with a known constructor.
+This applies to nested types such as `Reservoir[Row]`. An unknown name or
+unrecognized generic constructor produces diagnostic `E026` on the
+declaration. Use explicit `Any` for a value whose type is determined at runtime.
+A built-in wrapper with omitted arguments uses its existing `Any` defaults.
+For example, bare `Reservoir` means `Reservoir[Any]`.
+
+```thirsty
+glass first(rows: Reservoir[Row]) -> Row {
+    return rows[0]
+}
+
+struct Row { value: Int }
+pour first([Row(42)]).value
+```
+
+A function signature can refer to a top-level nominal declaration that comes
+later. Initialize that declaration before any reference-host call that needs
+its runtime identity. The reference host reports a type error if a pending
+declaration shadows a built-in name and a contract checks it too early.
+
+The reference loader checks each local source import after policy and lock
+checks and before evaluating the imported body. Governed Node checks local
+dependencies when constructing or validating the artifact. Both loaders
+report the dependency and unresolved name.
 
 ### Function type contracts
 

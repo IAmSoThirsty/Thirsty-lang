@@ -103,7 +103,16 @@ from utf.thirsty_lang.mutable_contracts import (
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.token import TokenType
-from utf.thirsty_lang.typesys import EnumType, StructType, Type, type_from_name
+from utf.thirsty_lang.typesys import (
+    TYPE_NAME_MAP,
+    DecimalType,
+    EnumType,
+    GenericType,
+    StructType,
+    Type,
+    UnknownTypeName,
+    type_from_name,
+)
 
 _OMITTED_ARGUMENT = object()
 
@@ -223,6 +232,7 @@ class Environment:
         self.vars: dict[str, object] = {}
         self.mutable: dict[str, bool] = {}
         self.contracts: dict[str, tuple[MutableContracts, Type]] = {}
+        self.pending_nominals: set[str] = set()
 
     def define(self, name: str, value: object, is_mut: bool = False):
         self.contracts.pop(name, None)
@@ -252,6 +262,13 @@ class Environment:
 
     def has(self, name: str) -> bool:
         return name in self.vars or bool(self.parent and self.parent.has(name))
+
+    def annotation_binding(self, name: str) -> object:
+        if name in self.pending_nominals:
+            raise TypeError(f"Nominal type '{name}' has not been initialized")
+        if name in self.vars:
+            return self.vars[name]
+        return self.parent.annotation_binding(name) if self.parent else None
 
     def enter_scope(self) -> "Environment":
         return Environment(self)
@@ -697,6 +714,13 @@ class Interpreter:
                 if block is not None:
                     self._execute_stdout_shield(block, run)
                     return None
+                # The checker resolves these names before values exist. Block
+                # annotation fallback until each declaration has run.
+                self.env.pending_nominals.update(
+                    stmt.name
+                    for stmt in ast.stmts
+                    if isinstance(stmt, (EnumDecl, StructDecl))
+                )
                 for stmt in ast.stmts:
                     result = self._execute(stmt)
                     if isinstance(result, (ReturnException, SpillageException)):
@@ -815,6 +839,7 @@ class Interpreter:
                 enum_type, "enum", stmt.name
             )
             self.env.define(stmt.name, enum_type)
+            self.env.pending_nominals.discard(stmt.name)
             return enum_type
         elif isinstance(stmt, StructDecl):
             return self._execute_struct_decl(stmt)
@@ -1252,6 +1277,7 @@ class Interpreter:
         shape stdlib modules use). File execution deliberately bypasses the
         global ``ModuleCache`` to avoid reusing closures under another binding.
         """
+        from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
 
@@ -1282,6 +1308,9 @@ class Interpreter:
         ast = parser.parse()
         if parser.errors:
             raise ImportError(f"Failed to import '{path}': {parser.errors[0]}")
+        diagnostics = check_ast(ast, mode=self.mode)
+        if diagnostics:
+            raise ImportError(diagnostics[0].format())
 
         child = Interpreter(
             self.opt_level, self.debug_mode, allow_ungoverned=self._allow_ungoverned
@@ -1350,35 +1379,35 @@ class Interpreter:
     ) -> Type | None:
         if not annotation:
             return None
-        decimal = annotation.strip().lower() == "decimal"
-        if "[" in annotation:
-            if annotation.partition("[")[0].strip().lower() not in (
-                "reservoir",
-                "dict",
-                "quenched",
-                "result",
-            ):
-                return None
-        elif not (decimal or check_scalars):
+        base, opening, _ = annotation.partition("[")
+        base = base.strip().lower()
+        container = base in ("reservoir", "dict", "quenched", "result")
+        if opening and not container:
+            return None
+        if not (container or base == "decimal" or check_scalars):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
 
         def resolve(name: str) -> Type | None:
-            binding = environment.get(name) if environment.has(name) else None
+            binding = environment.annotation_binding(name)
             declaration = getattr(binding, "_thirsty_struct_declaration", None)
             if isinstance(declaration, StructDecl):
                 return StructType(declaration.name, declaration_id=declaration)
             if isinstance(binding, type) and issubclass(binding, Enum):
                 return EnumType(binding.__name__, declaration_id=binding)
-            return type_from_name(name.capitalize())
+            builtin = TYPE_NAME_MAP.get(name.capitalize())
+            return builtin() if builtin else None
 
-        descriptor = type_from_name(annotation, resolve)
-        if decimal and not check_scalars:
-            from utf.thirsty_lang.typesys import DecimalType
-
-            return descriptor if isinstance(descriptor, DecimalType) else None
-        return descriptor
+        try:
+            descriptor = type_from_name(annotation, resolve, require_known=True)
+        except UnknownTypeName as exc:
+            raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
+        if isinstance(descriptor, GenericType):
+            return descriptor if container else None
+        if check_scalars or isinstance(descriptor, DecimalType):
+            return descriptor
+        return None
 
     def _accept_container(self, value, annotation, environment, *, check_scalars=False):
         expected = self._container_type(
@@ -1607,6 +1636,7 @@ class Interpreter:
         constructor._thirsty_struct_declaration = stmt  # type: ignore[attr-defined]
         bound = self._bind_callable(constructor, parameters=tuple(names))
         self.env.define(stmt.name, bound, is_mut=False)
+        self.env.pending_nominals.discard(stmt.name)
         return bound
 
     def _set_struct_field(self, instance: StructInstance, name: str, value: Any):
@@ -1627,7 +1657,7 @@ class Interpreter:
         """Validate scalar record fields in their declaration environment."""
         # Resolve nominal declarations in the same lexical order as the
         # checker, including an explicitly shadowed primitive type name.
-        binding = environment.get(annotation) if environment.has(annotation) else None
+        binding = environment.annotation_binding(annotation)
         declaration = getattr(binding, "_thirsty_struct_declaration", None)
         if isinstance(declaration, StructDecl):
             return (

@@ -1823,6 +1823,7 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
         if not os.path.exists(path_str):
             raise ImportError(f"File not found: {path_str}")
         # Lazy imports: the interpreter imports this module at top level.
+        from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.interpreter import Interpreter
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
@@ -1840,6 +1841,11 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
         ast = parser.parse()
         if parser.errors:
             raise ImportError(f"Failed to import '{path_str}': {parser.errors[0]}")
+        diagnostics = check_ast(ast)
+        if diagnostics:
+            raise ImportError(
+                f"Failed to import '{path_str}': {diagnostics[0].format()}"
+            )
         interp = Interpreter()
         from pathlib import Path
 

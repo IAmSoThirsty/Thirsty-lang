@@ -34,6 +34,7 @@ ERROR_CODES = {
     "E023": "Type mismatch: return type {found} does not match declared return type {expected}",
     "E024": "Type mismatch: condition must be Bool, got {found}",
     "E025": "Type mismatch: iteration requires an iterable, got {found}",
+    "E026": "Unresolved type annotation: {detail}",
     # Call errors (E030-E039)
     "E030": "Call arity mismatch: {name} expects {expected} arguments but got {got}",
     "E031": "Cannot call value of non-callable type {found}",

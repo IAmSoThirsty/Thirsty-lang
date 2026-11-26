@@ -25,6 +25,7 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     Type,
+    UnknownTypeName,
     type_from_name,
 )
 
@@ -54,8 +55,6 @@ def collection_contract(
         canonical = name.capitalize()
         if name.islower() and canonical in _SCALARS:
             return type_from_name(canonical)
-        if name not in _SCALARS and name.casefold() != "decimal":
-            raise ValueError(unsupported)
         return None
 
     def encode(descriptor: Type) -> _CollectionContract | str:
@@ -81,7 +80,11 @@ def collection_contract(
 
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
-    contract = encode(type_from_name(annotation, require_known_leaf))
+    try:
+        descriptor = type_from_name(annotation, require_known_leaf, require_known=True)
+    except UnknownTypeName as exc:
+        raise ValueError(unsupported) from exc
+    contract = encode(descriptor)
     if field or contract == "Decimal":
         return contract
     # The reference runtime checks collection and Decimal bindings. Other

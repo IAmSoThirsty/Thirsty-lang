@@ -104,7 +104,7 @@ def compile_source_closure(
                 raw = source.encode("utf-8")
                 child, errors, _ = check_source(source)
                 if errors or child.parse_failed:
-                    detail = f": {errors[0].message}" if errors else ""
+                    detail = f": {errors[0].format()}" if errors else ""
                     raise ValueError(
                         f"Invalid local source import {'/'.join(parts)!r}{detail}"
                     )

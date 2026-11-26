@@ -105,6 +105,7 @@ from utf.thirsty_lang.typesys import (
     StructType,
     TaskType,
     Type,
+    UnknownTypeName,
     ValueChoiceType,
     VoidType,
     is_assignable,
@@ -364,16 +365,21 @@ class Checker:
                     continue
                 # Register the real signature (param + return types) so that
                 # forward references, self-recursion, and mutual recursion all
-                # see the correct arity while bodies are being checked.
+                # see the correct arity while bodies are being checked. Resolve
+                # earlier source aliases in the declaration pass below.
                 param_types = [
-                    self._resolve_type(ptype, stmt) if ptype else AnyType()
+                    (
+                        self._resolve_type(ptype, stmt, provisional=True)
+                        if ptype
+                        else AnyType()
+                    )
                     for _pname, ptype in stmt.params
                 ]
                 # No explicit return type → gradual default of Any (not Void),
                 # so a value-returning un-annotated function flows into typed
                 # operators and self-recursion type-checks. (review F2)
                 ret_type = (
-                    self._resolve_type(stmt.return_type, stmt)
+                    self._resolve_type(stmt.return_type, stmt, provisional=True)
                     if stmt.return_type
                     else AnyType()
                 )
@@ -596,7 +602,12 @@ class Checker:
             )
 
     def _resolve_type(
-        self, name: str, node: Stmt | Expr, *, deferred: bool = False
+        self,
+        name: str,
+        node: Stmt | Expr,
+        *,
+        deferred: bool = False,
+        provisional: bool = False,
     ) -> Type:
         primitive = {
             "int": "Int",
@@ -635,7 +646,7 @@ class Checker:
 
         try:
             if self._annotation_leaves is None:
-                return type_from_name(name, resolve_leaf)
+                return type_from_name(name, resolve_leaf, require_known=not provisional)
             leaves: dict[str, Type] = {}
 
             def remember(leaf: str) -> Type | None:
@@ -644,9 +655,12 @@ class Checker:
                     leaves[leaf] = descriptor
                 return descriptor
 
-            result = type_from_name(name, remember)
+            result = type_from_name(name, remember, require_known=not provisional)
             self._annotation_leaves[(id(node), name)] = leaves
             return result
+        except UnknownTypeName as exc:
+            self.errors.append(make_error("E026", span=node.span, detail=str(exc)))
+            return ErrorType()
         except ValueError as exc:
             self.errors.append(
                 Diagnostic(
@@ -1402,7 +1416,12 @@ class Checker:
         self._check_function_decl(stmt)
 
     def _reject_pending_capture(
-        self, name: str, node: Stmt | Expr, *, deferred: bool = False
+        self,
+        name: str,
+        node: Stmt | Expr,
+        *,
+        deferred: bool = False,
+        provisional: bool = False,
     ) -> bool:
         if not self.scope.pending_capture(name, deferred=deferred):
             return False
