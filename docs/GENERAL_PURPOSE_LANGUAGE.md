@@ -688,6 +688,33 @@ Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
 
+### Atomic file output
+
+On the reference and Node hosts, `thirst::fs.write_file_atomic(path, text)`
+creates a new file or replaces an existing regular file with complete UTF-8
+text. The result is the number of Unicode code points written. The output
+limit is 1 MiB of UTF-8. Use a forward-slash relative path under the host's
+working directory, with existing, exactly spelled directories. Hosts refuse
+links, reparse points, special files and names reserved for staging.
+
+A governed CLI run requires `import thirst::fs` and a `write` rule for the
+specific target. For example, `thirst::fs.write_file_atomic:results/report.txt`
+grants the named output when used as the exact `target` in an allow rule.
+Pure scopes refuse the operation, including through a callback or alias.
+The host stages and syncs the new bytes in the containing directory before
+performing a single publication. A denied or cancelled operation before
+publication leaves an existing destination intact. Concurrent creators cannot
+overwrite the winner. Replacements of the same existing name publish one
+complete file at a time.
+
+Use a host-owned directory on a supported Linux or Windows local filesystem.
+Publication installs a new file with its own metadata. Linux staging uses
+owner-only permissions, and Windows staging inherits the directory ACL.
+Restrict access to the containing directory to the writer and intended
+readers. Directory durability after power loss depends on the filesystem.
+A process terminated before acknowledgement may have published already or
+left a staging file. Inspect the output before retrying an interrupted run.
+
 Governed Node supports module-scope `struct` and `enum` declarations.
 Constructors can be called directly, through a callable alias, or with
 `new`. An enum variant belongs to its declaration even if another enum

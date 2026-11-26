@@ -59,17 +59,21 @@ def read_limit(value: object) -> int:
 if sys.platform == "linux":
 
     @contextmanager
-    def _open_linux(parts: tuple[str, ...], root: str) -> Iterator[int]:
-        # O_PATH inspects the leaf without opening a device, pipe, or symlink target.
-        # Reopening the verified procfd binds the ordinary read to the held inode.
-        flags = os.O_PATH | os.O_NOFOLLOW
+    def _open_linux_directory(parts: tuple[str, ...], root: str) -> Iterator[int]:
+        flags = os.O_PATH | os.O_NOFOLLOW | os.O_DIRECTORY
         with ExitStack() as stack:
-            parent = os.open(root, flags | os.O_DIRECTORY)
+            parent = os.open(root, flags)
             stack.callback(os.close, parent)
-            for part in parts[:-1]:
-                parent = os.open(part, flags | os.O_DIRECTORY, dir_fd=parent)
+            for part in parts:
+                parent = os.open(part, flags, dir_fd=parent)
                 stack.callback(os.close, parent)
-            leaf = os.open(parts[-1], flags, dir_fd=parent)
+            yield parent
+
+    @contextmanager
+    def _open_linux(parts: tuple[str, ...], root: str) -> Iterator[int]:
+        # Check the leaf without opening a device, pipe, or symlink target.
+        with _open_linux_directory(parts[:-1], root) as parent, ExitStack() as stack:
+            leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
             stack.callback(os.close, leaf)
             expected = os.fstat(leaf)
             if not stat.S_ISREG(expected.st_mode):
@@ -84,7 +88,9 @@ if sys.platform == "linux":
 if sys.platform == "win32":
 
     @contextmanager
-    def _open_windows(parts: tuple[str, ...], root: str) -> Iterator[int]:
+    def _open_windows(
+        parts: tuple[str, ...], root: str, *, directory: bool = False
+    ) -> Iterator[int]:
         import ctypes as c
         import msvcrt
         from ctypes import wintypes as w
@@ -191,7 +197,7 @@ if sys.platform == "win32":
             check(root_handle, directory=True)
             parent = root_handle
             for index, part in enumerate(parts):
-                is_directory = index < len(parts) - 1
+                is_directory = directory or index < len(parts) - 1
                 encoded = part.encode("utf-16-le")
                 buffer = c.create_string_buffer(encoded + b"\x00\x00")
                 name = UnicodeString(
@@ -233,6 +239,26 @@ if sys.platform == "win32":
                         raise
                     directories.callback(os.close, fd)
                     yield fd
+            if directory:
+                yield parent
+
+    def _windows_handle_path(handle: int) -> str:
+        import ctypes as c
+        from ctypes import wintypes as w
+
+        get_path = c.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
+        get_path.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
+        get_path.restype = w.DWORD
+        buffer = c.create_unicode_buffer(32768)
+        count = get_path(handle, buffer, len(buffer), 0)
+        if not count or count >= len(buffer):
+            raise ValueError("Cannot identify the held file path")
+        opened = buffer.value
+        if opened.startswith("\\\\?\\UNC\\"):
+            return "\\\\" + opened[8:]
+        if opened.startswith("\\\\?\\"):
+            return opened[4:]
+        return opened
 
 
 def _check_source_spelling(fd: int, expected: Path) -> None:
@@ -240,22 +266,9 @@ def _check_source_spelling(fd: int, expected: Path) -> None:
     if sys.platform == "linux":
         opened = os.readlink(f"/proc/self/fd/{fd}")
     else:
-        import ctypes as c
         import msvcrt
-        from ctypes import wintypes as w
 
-        get_path = c.WinDLL("kernel32", use_last_error=True).GetFinalPathNameByHandleW
-        get_path.argtypes = [w.HANDLE, w.LPWSTR, w.DWORD, w.DWORD]
-        get_path.restype = w.DWORD
-        buffer = c.create_unicode_buffer(32768)
-        count = get_path(msvcrt.get_osfhandle(fd), buffer, len(buffer), 0)
-        if not count or count >= len(buffer):
-            raise ValueError("Cannot identify the held source path")
-        opened = buffer.value
-        if opened.startswith("\\\\?\\UNC\\"):
-            opened = "\\\\" + opened[8:]
-        elif opened.startswith("\\\\?\\"):
-            opened = opened[4:]
+        opened = _windows_handle_path(msvcrt.get_osfhandle(fd))
     if opened != str(expected):
         raise ValueError(
             "Local source import must use the exact file and directory names"

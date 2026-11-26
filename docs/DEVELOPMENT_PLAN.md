@@ -478,6 +478,11 @@ execution, while each effect still requires TARL authorization. Signed
 release artifacts, remote resolution, and a pinned Node toolchain remain
 part of later distribution work.
 
+The reference and Node hosts publish bounded UTF-8 output through
+`thirst::fs.write_file_atomic`. Policy authorizes the exact output target.
+Tests cover preserving an existing file on denial, cancellation and failed
+staging, and concurrent creation without overwriting a successful publisher.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

@@ -44,6 +44,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
         "exists": "read",
         "list_dir": "read",
         "write_file": "write",
+        "write_file_atomic": "write",
         "mkdir": "write",
         "remove": "write",
     },
@@ -330,6 +331,7 @@ def _make_reservoir_module() -> dict:
 
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
+    from utf.thirsty_lang.file_output import write_file_atomic
 
     def read_file(path: str, max_bytes: int | None = None) -> str:
         """Read UTF-8 text, optionally bounding bytes before allocation/parsing."""
@@ -369,6 +371,7 @@ def _make_fs_module() -> dict:
     return {
         "read_file": read_file,
         "write_file": write_file,
+        "write_file_atomic": write_file_atomic,
         "exists": exists,
         "list_dir": list_dir,
         "mkdir": mkdir,

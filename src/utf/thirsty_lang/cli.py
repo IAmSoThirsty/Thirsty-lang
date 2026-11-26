@@ -2608,6 +2608,7 @@ def _emit_manifest(
     lock_identity: str | None = None,
 ):
     """Emit governance manifest."""
+    from utf.thirsty_lang.file_output import WRITE_MODULE, WRITE_TARGET_PREFIX
     from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.proof_obligations import extract_proof_obligations
 
@@ -2659,6 +2660,11 @@ def _emit_manifest(
                     {"action": "read", "target_prefix": prefix}
                     for module, prefix in READ_TARGETS.values()
                     if module in modules
+                ),
+                *(
+                    [{"action": "write", "target_prefix": WRITE_TARGET_PREFIX}]
+                    if WRITE_MODULE in modules
+                    else []
                 ),
                 {"action": "write", "target": "stdout"},
             ],

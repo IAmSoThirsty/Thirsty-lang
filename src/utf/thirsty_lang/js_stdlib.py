@@ -414,7 +414,14 @@ function __files() {
       throw new RangeError('File read limit must be an integer from 0 to 1048576');
     }
     return __readInput('read-file', {value: path, limit: Number(limit)});
-  }, 1, 2)]]);
+  }, 1, 2)], ['write_file_atomic', __stdlibFunction((path, text) => {
+    if (__pure) throw new Error('Output effects are not allowed in a pure module');
+    if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096 ||
+        typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > __inputLimit) {
+      throw new TypeError('File output requires a relative path and bounded text');
+    }
+    return __broker('write-file', {value: path, text});
+  }, 2)]]);
 }
 function __environment() {
   return new Map([['get', __stdlibFunction((key, fallback = '') => {

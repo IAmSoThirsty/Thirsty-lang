@@ -269,7 +269,8 @@ function __broker(op, fields = {}) {
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' || op === 'read-env';
+  const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
+    op === 'read-env' || op === 'write-file';
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');
@@ -303,6 +304,12 @@ function __brokerResult(op, reply, result) {
       }
       const value = JSON.parse(result.stdout.toString('ascii'));
       if (op === 'json-parse') return __decodeJson(value);
+      if (op === 'write-file') {
+        if (!Number.isInteger(value) || value < 0 || value > __inputLimit) {
+          throw new Error('Invalid file output count');
+        }
+        return BigInt(value);
+      }
       if (typeof value !== 'string') throw new Error('Expected a text reply');
       return value;
     } catch {

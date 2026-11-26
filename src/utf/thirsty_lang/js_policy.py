@@ -20,6 +20,12 @@ from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
+from utf.thirsty_lang.file_output import (
+    WRITE_MODULE,
+    WRITE_TARGET_PREFIX,
+    output_parts,
+    write_file_atomic,
+)
 from utf.thirsty_lang.js_input import (
     READ_TARGETS,
     environment_key,
@@ -55,7 +61,11 @@ _STATIC_FUNCTIONS = {
     "MATCHES",
 }
 _JSON_OPS = ("json-parse", "json-stringify")
-_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS)
+_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS, "write-file")
+
+
+class _OutputDeadline(TimeoutError):
+    """Execution expired before a staged file could be published."""
 
 
 class _DelimitedExpression(SafeExpr):
@@ -185,6 +195,8 @@ def _serve(
                 keys.add("limit")
             elif op == "read-env":
                 keys.add("fallback")
+            elif op == "write-file":
+                keys.add("text")
         allowed = (
             _PRIVATE_OPS
             if private_json
@@ -198,7 +210,7 @@ def _serve(
         authority.encode("utf-8")
         output = b""
         action, target = "write", "stdout"
-        input_module = None
+        operation_module = None
         parts: tuple[str, ...] = ()
         limit = 0
         env_key = fallback = ""
@@ -227,7 +239,7 @@ def _serve(
         elif op in _JSON_OPS:
             action, target = "import", "thirst::json"
         elif op in READ_TARGETS:
-            input_module, prefix = READ_TARGETS[op]
+            operation_module, prefix = READ_TARGETS[op]
             action = "read"
             if op == "read-file":
                 parts = file_parts(request["value"])
@@ -237,6 +249,15 @@ def _serve(
                 env_key = environment_key(request["value"])
                 fallback = text_input(request["fallback"])
                 target = prefix + env_key
+        elif op == "write-file":
+            try:
+                relative = "/".join(output_parts(request["value"]))
+                file_text = text_input(request["text"])
+            except ValueError:
+                print("Invalid file output path or text", file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = WRITE_MODULE
+            target = WRITE_TARGET_PREFIX + relative
         policy = parse_js_policy(request["policy"])
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
@@ -251,8 +272,8 @@ def _serve(
         if op == "bind":
             return 0
         try:
-            if input_module is not None:
-                broker.require("import", input_module)
+            if operation_module is not None:
+                broker.require("import", operation_module)
             broker.require(action, target)
         except CapabilityDenied as denial:
             denied_action, denied_target = denial.action, denial.target
@@ -286,6 +307,22 @@ def _serve(
             except (OSError, ValueError):
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED
+        elif op == "write-file":
+
+            def before_publish():
+                if expired():
+                    raise _OutputDeadline
+
+            try:
+                count = write_file_atomic(
+                    relative, file_text, before_publish=before_publish
+                )
+            except _OutputDeadline:
+                return 124
+            except (OSError, ValueError):
+                print("Governed Node file publication failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+            output = str(count).encode("ascii")
         if op == "write" or private_json:
             if expired():
                 return 124

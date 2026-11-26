@@ -1181,7 +1181,12 @@ class Interpreter:
                     and target_detail != ""
                     else None
                 )
-                self._gate_capability(__action, target, path=path)
+                def authorize():
+                    self._gate_capability(__action, target, path=path)
+
+                authorize()
+                if __is_fs and __name == "write_file_atomic":
+                    return __fn(*args, before_publish=authorize)
                 return __fn(*args)
 
             wrapped[name] = self._bind_callable(guarded)
