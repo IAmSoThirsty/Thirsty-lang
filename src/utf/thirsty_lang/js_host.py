@@ -51,6 +51,9 @@ def collection_contract(
         descriptor = (leaves or {}).get(name)
         if descriptor is not None:
             return descriptor
+        canonical = name.capitalize()
+        if name.islower() and canonical in _SCALARS:
+            return type_from_name(canonical)
         if name not in _SCALARS and name.casefold() != "decimal":
             raise ValueError(unsupported)
         return None

@@ -1344,19 +1344,20 @@ class Interpreter:
 
     @staticmethod
     def _container_type(
-        annotation: str | None, environment: Environment
+        annotation: str | None, environment: Environment, *, check_scalars=False
     ) -> Type | None:
         if not annotation:
             return None
         decimal = annotation.strip().lower() == "decimal"
-        if not decimal and "[" not in annotation:
-            return None
-        if not decimal and annotation.partition("[")[0].strip().lower() not in (
-            "reservoir",
-            "dict",
-            "quenched",
-            "result",
-        ):
+        if "[" in annotation:
+            if annotation.partition("[")[0].strip().lower() not in (
+                "reservoir",
+                "dict",
+                "quenched",
+                "result",
+            ):
+                return None
+        elif not (decimal or check_scalars):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
@@ -1371,23 +1372,29 @@ class Interpreter:
             return type_from_name(name.capitalize())
 
         descriptor = type_from_name(annotation, resolve)
-        if decimal:
+        if decimal and not check_scalars:
             from utf.thirsty_lang.typesys import DecimalType
 
             return descriptor if isinstance(descriptor, DecimalType) else None
         return descriptor
 
-    def _accept_container(self, value, annotation, environment):
-        expected = self._container_type(annotation, environment)
+    def _accept_container(self, value, annotation, environment, *, check_scalars=False):
+        expected = self._container_type(
+            annotation, environment, check_scalars=check_scalars
+        )
         if expected is not None:
             self._restrictions.mutable_contracts.bind(((value, expected),))
         return value
 
-    def _accept_arguments(self, params, args, environment, *, record_fields=False):
+    def _accept_arguments(
+        self, params, args, environment, *, record_fields=False, check_scalars=False
+    ):
         bindings = []
         labels = []
         for (name, annotation), value in zip(params, args, strict=True):
-            expected = self._container_type(annotation, environment)
+            expected = self._container_type(
+                annotation, environment, check_scalars=check_scalars
+            )
             if expected is not None:
                 bindings.append((value, expected))
                 labels.append(name)
@@ -1458,6 +1465,7 @@ class Interpreter:
         *,
         effects=None,
         defaults=(),
+        check_scalars=False,
     ):
         # Capture the defining environment so the function closes over its
         # lexical scope (enclosing locals), rather than over whatever scope
@@ -1467,7 +1475,7 @@ class Interpreter:
         def fn(*args):
             self._require_parameter_bindings(name, params)
             args = self._complete_arguments(name, params, defaults, args, def_env)
-            self._accept_arguments(params, args, def_env)
+            self._accept_arguments(params, args, def_env, check_scalars=check_scalars)
             old_env = self.env
             self.env = def_env.enter_scope()
             for (pname, _), val in zip(params, args, strict=True):
@@ -1479,7 +1487,9 @@ class Interpreter:
                 result = e.value
             finally:
                 self.env = old_env
-            return self._accept_container(result, return_type, def_env)
+            return self._accept_container(
+                result, return_type, def_env, check_scalars=check_scalars
+            )
 
         return self._bind_callable(
             fn,
@@ -2553,6 +2563,7 @@ class Interpreter:
                 expr.body,
                 return_type=expr.return_type,
                 defaults=expr.defaults,
+                check_scalars=True,
             )
         elif isinstance(expr, CallExpr):
             return self._evaluate_call(expr)

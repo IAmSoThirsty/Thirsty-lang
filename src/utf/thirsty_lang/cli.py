@@ -30,6 +30,7 @@ from utf.thirsty_lang.ast import (
     IfStmt,
     ImportStmt,
     IntLiteral,
+    LambdaExpr,
     MemberAccess,
     NewExpr,
     NoneLiteral,
@@ -1523,7 +1524,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     _validate_build_mode(ast)
     pure = bool(ast.header and ast.header.mode == "pure")
     tag_prefix = f"{index}:" if index else ""
-    # The callable ABI covers named function declarations.
+    # Governed Node also accepts anonymous callable values.
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
@@ -1559,6 +1560,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 ForStmt,
                 IfStmt,
                 ImportStmt,
+                LambdaExpr,
                 MemberAccess,
                 NewExpr,
                 PourStmt,
@@ -1598,7 +1600,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             )
         if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
             raise ValueError("Governed JS requires module-scope enum and struct declarations")
-        if isinstance(node, FunctionDecl) and node.defaults:
+        if isinstance(node, (FunctionDecl, LambdaExpr)) and node.defaults:
             if not guarded:
                 raise ValueError(
                     "Standalone JavaScript does not support parameter defaults"
@@ -1922,17 +1924,41 @@ def _js_name(name: str) -> str:
     return "thirst_" + name.encode("utf-8").hex()
 
 
-def _js_expression(expr, names: dict[str, str] | None = None, *, guarded=False) -> str:
+def _js_expression(
+    expr,
+    names: dict[str, str] | None = None,
+    *,
+    guarded=False,
+    contracts=None,
+    contract_for=None,
+    pure=False,
+) -> str:
     """Convert a Thirsty-Lang expression to JS."""
-    code = _js_expression_value(expr, names, guarded=guarded)
+    code = _js_expression_value(
+        expr,
+        names,
+        guarded=guarded,
+        contracts=contracts,
+        contract_for=contract_for,
+        pure=pure,
+    )
     if guarded:
         return f"(__step('{expr.span[0]}:{expr.span[1]}'), {code})"
     return code
 
 
-def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
+def _js_expression_value(
+    expr, names: dict[str, str] | None, *, guarded, contracts, contract_for, pure
+) -> str:
     def emit(child):
-        return _js_expression(child, names, guarded=guarded)
+        return _js_expression(
+            child,
+            names,
+            guarded=guarded,
+            contracts=contracts,
+            contract_for=contract_for,
+            pure=pure,
+        )
 
     if isinstance(expr, IntLiteral):
         return f"{expr.value}n"
@@ -1950,6 +1976,20 @@ def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
         return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
+    elif guarded and isinstance(expr, LambdaExpr):
+        lines = ["(() => {"]
+        _js_function(
+            expr,
+            lines,
+            1,
+            binding="__lambda",
+            contracts=contracts,
+            names=names,
+            contract_for=contract_for,
+            pure=pure,
+        )
+        lines.extend(["  return __lambda;", "})()"])
+        return "\n".join(lines)
     elif guarded and isinstance(expr, ResultLiteral):
         variant = "true" if expr.is_ok else "false"
         return f"__makeResult({variant}, {emit(expr.value)})"
@@ -2027,7 +2067,7 @@ def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
 
 
 def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for, pure):
-    """Lower a named function in its current lexical and authority context."""
+    """Lower a callable in its current lexical and authority context."""
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.js_host import bind_expression
 
@@ -2072,6 +2112,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     body_names = None
     result_contract = None
     if guarded:
+        check_scalars = isinstance(stmt, LambdaExpr)
         local = dict(contracts)
         body_names = {
             **(names or {}),
@@ -2079,14 +2120,19 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         }
         arguments = []
         for name, annotation in stmt.params:
-            contract = contract_for(stmt, annotation)
+            contract = (
+                contract_for(stmt, annotation, field=check_scalars)
+                if annotation
+                else None
+            )
             local[name] = contract
             if contract is not None:
                 arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
         if arguments:
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
             lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
-        result_contract = contract_for(stmt, stmt.return_type)
+        if stmt.return_type:
+            result_contract = contract_for(stmt, stmt.return_type, field=check_scalars)
 
     body_indent = indent + 1
     if result_contract is not None:
@@ -2113,8 +2159,9 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         lines.append(f"{prefix}  }})();")
         checked = bind_expression("__returned", result_contract, stmt.span)
         lines.append(f"{prefix}  return {checked};")
-    if stmt.effects is not None:
-        bounds = json.dumps(sorted(checked_effects(stmt.effects) or ()))
+    effects = stmt.effects if isinstance(stmt, FunctionDecl) else None
+    if effects is not None:
+        bounds = json.dumps(sorted(checked_effects(effects) or ()))
         lines.append(f"{prefix}}}, {bounds});")
     else:
         lines.append(prefix + ("});" if guarded else "};"))
@@ -2145,7 +2192,14 @@ def _js_stmt(
     remember = f"{completion} = " if completion is not None else ""
 
     def emit(expr):
-        return _js_expression(expr, names, guarded=contracts is not None)
+        return _js_expression(
+            expr,
+            names,
+            guarded=contracts is not None,
+            contracts=contracts,
+            contract_for=contract_for,
+            pure=pure,
+        )
 
     def scoped(
         body, name=None, binding=None, *, result_slot=completion, level=indent + 1
@@ -2213,14 +2267,22 @@ def _js_stmt(
                 f"'strict' module requires '{stmt.name}' to be initialized"
             )
             lines.append(f"{prefix}if (__strict) throw new Error({message});")
-        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
         binding = _js_name(stmt.name)
+        contract = contracts.get(stmt.name) if contracts is not None else None
+        recursive = isinstance(stmt.init_expr, LambdaExpr)
         if names is not None:
             binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            contract = contract_for(stmt, stmt.var_type)
+            if recursive:
+                # The callable body can see this binding when invoked.
+                names[stmt.name] = binding
+                contracts[stmt.name] = contract
+        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
+        if names is not None and not recursive:
             names[stmt.name] = binding
-            contracts[stmt.name] = contract_for(stmt, stmt.var_type)
+            contracts[stmt.name] = contract
         if contracts is not None and stmt.init_expr is not None:
-            value = bind_expression(value, contracts.get(stmt.name), stmt.span)
+            value = bind_expression(value, contract, stmt.span)
         kind = "let" if stmt.is_mut else "const"
         lines.append(f"{prefix}{kind} {binding} = {value};")
     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, Identifier):

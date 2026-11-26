@@ -27,6 +27,7 @@ from utf.thirsty_lang.ast import (
     GovernedFunctionDecl,
     Identifier,
     ImportStmt,
+    LambdaExpr,
     MemberAccess,
     PourStmt,
     Program,
@@ -795,7 +796,7 @@ def _functions(ast: Program) -> list[dict[str, Any]]:
     pending = list(reversed(ast.stmts))
     while pending:
         node = pending.pop()
-        if type(node) is FunctionDecl and id(node) not in direct:
+        if isinstance(node, (FunctionDecl, LambdaExpr)) and id(node) not in direct:
             info = _function_info(node)
             info["span"] = list(node.span)
             result.append(info)
@@ -803,9 +804,11 @@ def _functions(ast: Program) -> list[dict[str, Any]]:
     return result
 
 
-def _function_info(stmt: FunctionDecl | GovernedFunctionDecl) -> dict[str, Any]:
+def _function_info(
+    stmt: FunctionDecl | GovernedFunctionDecl | LambdaExpr,
+) -> dict[str, Any]:
     info: dict[str, Any] = {
-        "name": stmt.name,
+        "name": "<lambda>" if isinstance(stmt, LambdaExpr) else stmt.name,
         "params": [
             {"name": name, "type": ptype} for name, ptype in getattr(stmt, "params", [])
         ],
@@ -816,7 +819,7 @@ def _function_info(stmt: FunctionDecl | GovernedFunctionDecl) -> dict[str, Any]:
         info["defaulted_parameters"] = [
             name for name, _ in stmt.params[-len(stmt.defaults) :]
         ]
-    if stmt.effects is not None:
+    if not isinstance(stmt, LambdaExpr) and stmt.effects is not None:
         info["effect_bound"] = [
             {"action": action, "target": target}
             for action, target in sorted(stmt.effects)
@@ -856,6 +859,8 @@ def _collect_effects(
 ) -> None:
     if isinstance(node, (FunctionDecl, GovernedFunctionDecl)):
         current_function = node.name
+    elif isinstance(node, LambdaExpr):
+        current_function = "<lambda>"
     if isinstance(node, ImportStmt) and governed_module:
         capabilities.append(
             CapabilityObligation(

@@ -711,9 +711,9 @@ runs. Misspelled, duplicate, and missing bindings fail before entry. Known
 callable types carry their parameter names through aliases and callable
 alternatives. A call through `Any` checks the actual signature at runtime.
 
-Named arguments work on functions and struct constructors, including aliases
-and imports on both hosts. The reference host also supports named arguments
-for anonymous functions, morph functions, bound fountain methods, and
+Named arguments work on named and anonymous functions and struct
+constructors, including aliases and imports on both hosts. The reference
+host also supports named arguments for morph functions, bound fountain methods, and
 fountains with a single initializer. A bound receiver is supplied by the
 host. It takes no argument name. Reference `cascade` calls apply the same
 binding rules before submitting the call.
@@ -750,8 +750,9 @@ omission. References to existing values retain their identities.
 Defaults are data expressions such as literals, reads, arithmetic, and
 collection construction. Calls and assignments are rejected inside a default.
 The host checks the assembled arguments before entering the body or contract
-predicates. On the reference host, anonymous functions, morph functions,
-and fountain methods also support defaults. Constructor parameter defaults
+predicates. Named and anonymous functions support defaults on both hosts.
+The reference host also supports defaults in morph functions and fountain
+methods. Constructor parameter defaults
 are resolved before the receiver and field initializers are available.
 
 Reference and governed Node support these rules. Standalone JavaScript and
@@ -788,6 +789,37 @@ reports `E013`. The function can retain an explicitly passed value instead.
 Build proof manifests include the source span and any declared effect bound
 for each nested named function. Standalone JavaScript supports module-scope
 named functions.
+
+### Anonymous functions
+
+A `glass(parameters) { ... }` expression produces a callable value on the
+reference and governed Node hosts. You can pass it directly as a callback,
+store it in a collection, or return it from another function.
+
+```thirsty
+import "thirst::collections" as col
+drink adjustment = 3
+drink totals = col.map(
+    glass(amount: Int) -> Int { return amount + adjustment },
+    [2, 4]
+)
+pour totals
+```
+
+The example prints `[5, 7]` when policy permits the collections import
+and stdout. The checker uses the declared parameter and return types.
+The hosts check the assembled typed arguments before entering the lambda
+body and check its typed result after the body and finalizers run.
+An omitted annotation leaves that boundary gradual. A lambda retains its
+defining bindings, strict mode, and the active effect limits. Primitive annotations accept spellings such
+as `Int` and `int`. A visible nominal type in the defining scope takes
+priority when it has the same name.
+
+A lambda assigned directly to a variable can recurse through that binding.
+In a compound initializer, a closure that reads the binding being installed
+receives `E013` because it could run on either side of initialization.
+Proof manifests identify anonymous functions by the name `<lambda>`
+and their source span.
 
 ### Optional values
 

@@ -638,39 +638,102 @@ class Checker:
 
     def _check_variable_decl(self, stmt: VariableDecl):
         expected = self._resolve_type(stmt.var_type, stmt) if stmt.var_type else None
-        # Check duplicate
-        if not self.scope.declare(
-            stmt.name,
-            {"type": expected or AnyType(), "is_mut": stmt.is_mut, "kind": "variable"},
-        ):
+        scope = self.scope
+        if stmt.name in scope.bindings:
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
             return
-        # Check init expression
-        if stmt.init_expr:
-            expr_type = self._check_expr(stmt.init_expr)
-            if expected is not None:
-                if not self._is_expr_assignable(stmt.init_expr, expr_type, expected):
-                    self.errors.append(
-                        make_error(
-                            "E021",
-                            span=stmt.span,
-                            found=type_to_string(expr_type),
-                            expected=type_to_string(expected),
-                        )
-                    )
-            # Update binding type
-            self.scope.bindings[stmt.name] = {
-                "type": expected if expected is not None else expr_type,
-                "is_mut": stmt.is_mut,
-                "kind": "variable",
-            }
-
-            if (
-                expected is None
-                and isinstance(stmt.init_expr, (ArrayLiteral, DictLiteral))
-                and _closed_literal(stmt.init_expr)
+        binding = {
+            "type": expected or AnyType(),
+            "is_mut": stmt.is_mut,
+            "kind": "variable",
+        }
+        init = stmt.init_expr
+        if init is None:
+            scope.declare(stmt.name, binding)
+            return
+        recursive = isinstance(init, LambdaExpr)
+        pending = scope.pending_bindings
+        if recursive:
+            # Evaluating a direct lambda creates the function without calling it.
+            scope.declare(stmt.name, binding)
+        else:
+            # Immediate reads see the enclosing binding. A closure inside this
+            # initializer can run on either side of the new binding's installation.
+            scope.pending_bindings = pending | {stmt.name}
+        try:
+            expr_type = (
+                self._check_lambda(init, binding if expected is None else None)
+                if isinstance(init, LambdaExpr)
+                else self._check_expr(init)
+            )
+            if expected is not None and not self._is_expr_assignable(
+                init, expr_type, expected
             ):
-                self._literal_shapes[stmt.name] = stmt.init_expr
+                self.errors.append(
+                    make_error(
+                        "E021",
+                        span=stmt.span,
+                        found=type_to_string(expr_type),
+                        expected=type_to_string(expected),
+                    )
+                )
+        finally:
+            scope.pending_bindings = pending
+        binding["type"] = expected if expected is not None else expr_type
+        if not recursive:
+            scope.declare(stmt.name, binding)
+        if (
+            expected is None
+            and isinstance(init, (ArrayLiteral, DictLiteral))
+            and _closed_literal(init)
+        ):
+            self._literal_shapes[stmt.name] = init
+
+    def _check_lambda(
+        self, expr: LambdaExpr, binding: dict | None = None
+    ) -> FunctionType:
+        param_types = [
+            (
+                self._resolve_type(annotation, expr, deferred=True)
+                if annotation
+                else AnyType()
+            )
+            for _, annotation in expr.params
+        ]
+        return_type = (
+            self._resolve_type(expr.return_type, expr, deferred=True)
+            if expr.return_type
+            else AnyType()
+        )
+        first_default = len(expr.params) - len(expr.defaults)
+        signature = FunctionType(
+            param_types,
+            return_type,
+            param_names=tuple(name for name, _ in expr.params),
+            required=first_default if expr.defaults else None,
+        )
+        if binding is not None:
+            binding["type"] = signature
+        previous_return = self.current_function_return_type
+        self.enter_scope(deferred=True)
+        try:
+            for index, ((name, _), parameter_type) in enumerate(
+                zip(expr.params, param_types, strict=True)
+            ):
+                if index >= first_default:
+                    self._check_parameter_default(
+                        expr.defaults[index - first_default], parameter_type
+                    )
+                if not self.scope.declare(
+                    name, {"type": parameter_type, "is_mut": False, "kind": "param"}
+                ):
+                    self.errors.append(make_error("E010", span=expr.span, name=name))
+            self.current_function_return_type = return_type
+            self._check_block(expr.body)
+        finally:
+            self.current_function_return_type = previous_return
+            self.exit_scope()
+        return signature
 
     def _check_function_decl(
         self,
@@ -1655,28 +1718,7 @@ class Checker:
                 ]
             )
         elif isinstance(expr, LambdaExpr):
-            param_types = [
-                self._resolve_type(ptype, expr, deferred=True) if ptype else AnyType()
-                for _, ptype in expr.params
-            ]
-            if expr.return_type:
-                self._resolve_type(expr.return_type, expr, deferred=True)
-            self.enter_scope(deferred=True)
-            first_default = len(expr.params) - len(expr.defaults)
-            for index, ((pname, _), t) in enumerate(
-                zip(expr.params, param_types, strict=True)
-            ):
-                if index >= first_default:
-                    self._check_parameter_default(
-                        expr.defaults[index - first_default], t
-                    )
-                if not self.scope.declare(
-                    pname, {"type": t, "is_mut": False, "kind": "param"}
-                ):
-                    self.errors.append(make_error("E010", span=expr.span, name=pname))
-            self._check_block(expr.body)
-            self.exit_scope()
-            return AnyType()
+            return self._check_lambda(expr)
         elif isinstance(expr, UnaryOp):
             operand_type = self._check_expr(expr.operand)
             if expr.op == TokenType.NOT:
