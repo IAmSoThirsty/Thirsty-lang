@@ -837,12 +837,36 @@ all guarded frames. On Linux and Windows, `read_file` then opens that name
 through held directory handles, refuses links during the open, and reads the
 regular file through its held handle. The example caps the input at 1 MiB.
 Concurrent writers can still change the file's contents. Atomic output uses a
-held parent directory. The remaining reference filesystem operations use the
-path guard's canonical check before dispatch.
+held parent directory. The remaining legacy writer and directory mutations
+use the path guard's canonical check before dispatch.
 
 For a mixed-action policy with an automatically derived context schema,
 use the canonical `target` condition above. Referencing `within_root` makes
 that field required even for operations like imports that do not supply it.
+
+## Guarded file and directory metadata
+
+This reference-host example prints the entry name when `inputs` contains
+only `approved.txt`.
+
+```thirsty
+import "thirst::fs" as fs
+thirsty (fs.exists("inputs/approved.txt")) {
+    pour fs.list_dir("inputs")[0]
+}
+```
+
+With `thirsty run metadata.thirsty --policy metadata.tarl --path-guard-root inputs`,
+allow the `thirst::fs` import, `write` on `stdout`, and `read` on the
+canonical absolute names of both the directory and the file.
+
+On Linux and Windows, these operations use the approved name through held
+handles. The Linux host lists through an open directory descriptor. The
+Windows host keeps the directory and its ancestors pinned while listing and
+needs OS list access to those directories. `exists` returns false if the
+entry is missing or the OS denies opening it. A policy denial still stops
+the operation. `list_dir` returns entry names in
+filesystem order and does not open the listed children.
 
 ## Network operations
 
@@ -1564,6 +1588,8 @@ overwrite the winner. Replacements of the same existing name publish one
 complete file at a time.
 
 Use a host-owned directory on a supported Linux or Windows local filesystem.
+Windows also needs OS list access to the output directory and its ancestors
+to keep those names pinned during publication.
 Publication installs a new file with its own metadata. Linux staging uses
 owner-only permissions, and Windows staging inherits the directory ACL.
 Restrict access to the containing directory to the writer and intended

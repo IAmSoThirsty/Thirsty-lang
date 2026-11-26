@@ -347,6 +347,27 @@ def test_moved_output_directory_is_refused_before_publication(tmp_path, monkeypa
     assert not list(moved.glob(".thirsty-stage-*"))
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows directory sharing flags")
+def test_windows_atomic_publication_pins_the_directory_chain(tmp_path, monkeypatch):
+    target = write(tmp_path / "outer" / "inner" / "report.txt", "old")
+    monkeypatch.chdir(tmp_path)
+
+    def before_publish():
+        for directory in (target.parent, target.parent.parent):
+            with pytest.raises(OSError) as error:
+                directory.rename(tmp_path / "moved")
+            assert error.value.winerror in {5, 32}
+
+    assert (
+        file_output.write_file_atomic(
+            "outer/inner/report.txt", "new", before_publish=before_publish
+        )
+        == 3
+    )
+    assert target.read_bytes() == b"new"
+    assert list(target.parent.iterdir()) == [target]
+
+
 def test_pure_program_cannot_publish_through_an_alias(tmp_path):
     if shutil.which("node") is None:
         pytest.skip("Node is required for file output parity")

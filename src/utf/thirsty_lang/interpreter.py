@@ -1365,7 +1365,7 @@ class Interpreter:
                     and target_detail != ""
                     else None
                 )
-                if __is_fs and __name == "read_file":
+                if __is_fs and __name in {"read_file", "exists", "list_dir"}:
                     selected = self._gate_capability(
                         __action, target, path=path, freeze_path=True
                     )
@@ -2039,11 +2039,11 @@ class Interpreter:
 
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
-        brokered on the canonical path. Guarded ``read_file`` and
-        ``write_file_atomic`` and local source imports use held handles for
-        the authorized name. Other filesystem adapters retain the canonical
-        check before dispatch. With no guard, file operation targets keep
-        their operation-prefixed form."""
+        brokered on the canonical path. Guarded reads, existence checks,
+        directory listings, atomic writes and local source imports use held
+        handles for the authorized name. Other filesystem adapters retain
+        the canonical check before dispatch. With no guard, file operation
+        targets keep their operation-prefixed form."""
         from utf.tarl.pathguard import PathGuard
 
         if roots is None or isinstance(roots, PathGuard):

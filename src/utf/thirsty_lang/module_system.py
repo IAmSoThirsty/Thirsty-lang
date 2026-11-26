@@ -360,7 +360,12 @@ def _make_reservoir_module() -> dict:
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
     from utf.thirsty_lang.file_output import write_file_atomic
-    from utf.thirsty_lang.js_input import file_path_string, open_canonical_input
+    from utf.thirsty_lang.js_input import (
+        canonical_exists,
+        file_path_string,
+        list_canonical_directory,
+        open_canonical_input,
+    )
 
     def read_file(
         path: str, max_bytes: int | None = None, *, confined_path: str | None = None
@@ -386,11 +391,19 @@ def _make_fs_module() -> dict:
         with open(path, "w") as f:
             return f.write(data)
 
-    def exists(path: str) -> bool:
-        return os.path.exists(path)
+    def exists(path: str, *, confined_path: str | None = None) -> bool:
+        return (
+            canonical_exists(confined_path)
+            if confined_path is not None
+            else os.path.exists(path)
+        )
 
-    def list_dir(path: str) -> list[str]:
-        return os.listdir(path)
+    def list_dir(path: str, *, confined_path: str | None = None) -> list[str]:
+        return (
+            list_canonical_directory(confined_path)
+            if confined_path is not None
+            else os.listdir(path)
+        )
 
     def mkdir(path: str) -> bool:
         os.makedirs(path, exist_ok=True)
