@@ -21,6 +21,7 @@ from utf.thirsty_lang.typesys import (
     EnumType,
     QuenchedType,
     ReservoirType,
+    ResultType,
     StringType,
     StructType,
     Type,
@@ -28,7 +29,10 @@ from utf.thirsty_lang.typesys import (
 )
 
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Void"}
-_CollectionContract = tuple[str, "str | _CollectionContract"]
+_CollectionContract = (
+    tuple[str, "str | _CollectionContract"]
+    | tuple[str, "str | _CollectionContract", "str | _CollectionContract"]
+)
 
 
 def collection_contract(
@@ -61,6 +65,8 @@ def collection_contract(
             return ("Reservoir", encode(descriptor.inner_type))
         if isinstance(descriptor, QuenchedType):
             return ("Quenched", encode(descriptor.inner_type))
+        if isinstance(descriptor, ResultType):
+            return ("Result", encode(descriptor.ok_type), encode(descriptor.err_type))
         if isinstance(descriptor, DictType) and isinstance(
             descriptor.key_type, StringType
         ):
@@ -343,6 +349,11 @@ function __brokerResult(op, reply, result) {
 }
 
 const __contracts = new WeakMap();
+function __makeResult(ok, payload) {
+  const value = Object.freeze(Object.create(null));
+  __resultValues.set(value, {ok, payload});
+  return value;
+}
 function __matches(value, type) {
   switch (type) {
     case 'Any': return true;
@@ -359,6 +370,7 @@ function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
   if (kind === 'Nominal') return member.split('@', 1)[0];
+  if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
   const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
 }
@@ -367,6 +379,10 @@ function __refine(previous, required, loc) {
   if (required === 'Any' || previous === required) return previous;
   if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
+    if (previous[0] === 'Result') {
+      const error = __refine(previous[2], required[2], loc);
+      return member === previous[1] && error === previous[2] ? previous : ['Result', member, error];
+    }
     return member === previous[1] ? previous : [previous[0], member];
   }
   throw new TypeError(loc + ': incompatible writable contracts ' + __contractName(previous) + ' and ' + __contractName(required));
@@ -384,6 +400,12 @@ function __bindValues(bindings, loc, mutate) {
       if (__nominalValues.get(value)?.tag !== expected[1]) {
         throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
       }
+      return;
+    }
+    if (expected[0] === 'Result') {
+      const result = __resultValues.get(value);
+      if (!result) throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
     const list = expected[0] === 'Reservoir';

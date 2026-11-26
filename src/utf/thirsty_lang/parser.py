@@ -48,6 +48,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -1136,6 +1137,24 @@ class Parser:
             return self._parse_none_literal()
         elif t == TokenType.IDENTIFIER:
             id_token = self._advance()
+            if (
+                id_token.lexeme == "result"
+                and self._check(TokenType.IDENTIFIER)
+                and self._peek().line == id_token.line
+            ):
+                variant = self._peek().lexeme
+                if variant in ("ok", "err"):
+                    self._advance()
+                    self._expect(
+                        TokenType.LPAREN, detail="Expected '(' after Result variant"
+                    )
+                    value = self._parse_expr()
+                    self._expect(
+                        TokenType.RPAREN, detail="Expected ')' after Result payload"
+                    )
+                    return ResultLiteral(
+                        is_ok=variant == "ok", value=value, span=self._span(id_token)
+                    )
             return Identifier(name=id_token.lexeme, span=self._span(id_token))
         elif t == TokenType.LPAREN:
             self._advance()

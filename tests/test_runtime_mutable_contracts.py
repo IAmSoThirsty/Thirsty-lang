@@ -297,9 +297,7 @@ def test_quenched_write_rejects_invalid_native_payload_or_shape(machine, value):
     assert machine.env.get("target") == [{"type": "Any", "value": 1}]
 
 
-@pytest.mark.parametrize(
-    "annotation", ["Task[Int]", "Result[Int, Error]", "Governed[Int]"]
-)
+@pytest.mark.parametrize("annotation", ["Task[Int]", "Governed[Int]"])
 def test_descriptors_without_native_guest_values_reject_real_elements(
     machine, annotation
 ):
@@ -307,6 +305,21 @@ def test_descriptors_without_native_guest_values_reject_real_elements(
     with pytest.raises(TypeError, match="no guest runtime representation"):
         run(machine, "push(target, 1)")
     assert machine.env.get("target") == []
+
+
+def test_result_error_payload_enforces_intrinsic_variant_and_type(machine):
+    error = ValueError("recoverable")
+    machine.env.define("host_error", error)
+    run(machine, "drink target: Reservoir[Result[Int, Error]] = []")
+    for invalid in ("1", 'result err("text")', 'result ok("text")'):
+        with pytest.raises(TypeError, match="typed value requires"):
+            run(machine, f"push(target, {invalid})")
+        assert machine.env.get("target") == []
+    assert run(machine, "push(target, result ok(7))\ntarget[0].unwrap()") == 7
+    assert (
+        run(machine, "push(target, result err(host_error))\ntarget[1].unwrap_error()")
+        is error
+    )
 
 
 def test_cross_interpreter_callable_composes_caller_and_definer_contracts(machine):

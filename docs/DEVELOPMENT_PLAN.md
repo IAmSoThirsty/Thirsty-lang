@@ -444,8 +444,11 @@ this register before their milestone can close.
 [Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
 through Quenched[T] and condense. Reference and governed Node enforce the same
 payload and shape contracts at annotation boundaries and through aliases.
-Reads can produce the payload or none. Result values, flow-sensitive
-narrowing, and definite assignment remain open.
+Reads can produce the payload or none. [Recoverable results](GENERAL_PURPOSE_LANGUAGE.md#recoverable-results)
+carry an immutable success or failure variant on both hosts. Typed bindings
+validate the active payload and keep constraints on mutable aliases. Reference
+governed function proofs include the result projection. Flow-sensitive
+narrowing and definite assignment remain open.
 
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)

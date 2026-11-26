@@ -48,6 +48,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -90,6 +91,7 @@ from utf.thirsty_lang.typesys import (
     IntType,
     QuenchedType,
     ReservoirType,
+    ResultType,
     StringType,
     StructType,
     TaskType,
@@ -682,7 +684,14 @@ class Checker:
         if isinstance(expected, ValueChoiceType):
             if not isinstance(
                 expr,
-                (ArrayLiteral, DictLiteral, QuenchedLiteral, SliceExpr, CascadeCall),
+                (
+                    ArrayLiteral,
+                    DictLiteral,
+                    QuenchedLiteral,
+                    ResultLiteral,
+                    SliceExpr,
+                    CascadeCall,
+                ),
             ):
                 return is_assignable(actual, expected)
             # A fresh collection may use any compatible construction target.
@@ -712,6 +721,9 @@ class Checker:
             if expr.value is None or isinstance(expr.value, NoneLiteral):
                 return True
             pairs = [(expr.value, expected.inner_type)]
+        elif isinstance(expr, ResultLiteral) and isinstance(expected, ResultType):
+            payload = expected.ok_type if expr.is_ok else expected.err_type
+            pairs = [(expr.value, payload)]
         elif isinstance(expr, ArrayLiteral) and isinstance(expected, ReservoirType):
             pairs = [(element, expected.inner_type) for element in expr.elements]
         elif isinstance(expr, DictLiteral) and isinstance(expected, DictType):
@@ -1160,6 +1172,22 @@ class Checker:
         """Member access respects constructor/instance identity through choices."""
         if isinstance(object_type, (AnyType, TaskType)):
             return AnyType()
+        if isinstance(object_type, ResultType):
+            if assignment:
+                self._unsupported(expr, "Result fields are read-only")
+                return ErrorType()
+            if expr.member in ("is_ok", "is_err"):
+                return BoolType()
+            if expr.member == "value":
+                return unify(object_type.ok_type, VoidType())
+            if expr.member == "error":
+                return unify(object_type.err_type, VoidType())
+            if expr.member == "unwrap":
+                return FunctionType([], object_type.ok_type)
+            if expr.member == "unwrap_error":
+                return FunctionType([], object_type.err_type)
+            self._unsupported(expr, f"Result has no field '{expr.member}'")
+            return ErrorType()
         if isinstance(object_type, QuenchedType):
             return self._quenched_field(object_type, expr.member, expr)
         if isinstance(object_type, DictType):
@@ -1324,6 +1352,13 @@ class Checker:
                 else AnyType()
             )
             return QuenchedType(inner)
+        elif isinstance(expr, ResultLiteral):
+            payload_type = self._check_expr(expr.value)
+            return (
+                ResultType(payload_type, AnyType())
+                if expr.is_ok
+                else ResultType(AnyType(), payload_type)
+            )
         elif isinstance(expr, AssignStmt):
             self.errors.append(
                 Diagnostic(

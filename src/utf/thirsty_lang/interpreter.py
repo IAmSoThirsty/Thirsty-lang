@@ -55,6 +55,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -97,6 +98,7 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
 )
+from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import EnumType, StructType, Type, type_from_name
@@ -1338,6 +1340,7 @@ class Interpreter:
             "reservoir",
             "dict",
             "quenched",
+            "result",
         ):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
@@ -2400,6 +2403,8 @@ class Interpreter:
                 "type": expr.type_param,
                 "value": self._evaluate(expr.value) if expr.value else None,
             }
+        elif isinstance(expr, ResultLiteral):
+            return ResultValue(expr.is_ok, self._evaluate(expr.value))
         elif isinstance(expr, AssignStmt):
             raise RuntimeError("assignment cannot be used as an expression")
         elif isinstance(expr, Identifier):
@@ -2591,6 +2596,18 @@ class Interpreter:
         """obj.member — read a fountain field, bind a method, or index a map."""
         obj = self._evaluate_impl(expr.obj)
         name = expr.member
+        if type(obj) is ResultValue:
+            if name == "is_ok":
+                return obj.is_ok
+            if name == "is_err":
+                return not obj.is_ok
+            if name == "value":
+                return obj.payload if obj.is_ok else None
+            if name == "error":
+                return None if obj.is_ok else obj.payload
+            if name in ("unwrap", "unwrap_error"):
+                return self._bind_callable(getattr(obj, name))
+            raise NameError(f"Result has no field '{name}'")
         if isinstance(obj, type) and issubclass(obj, Enum):
             if name not in obj.__members__:
                 raise NameError(f"'{obj.__name__}' has no variant '{name}'")

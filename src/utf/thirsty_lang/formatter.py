@@ -46,6 +46,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -430,6 +431,10 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
     elif isinstance(node, QuenchedLiteral):
         val = format_expr(node.value, 0) if node.value else "none"
         return f"quenched({val})"
+
+    elif isinstance(node, ResultLiteral):
+        variant = "ok" if node.is_ok else "err"
+        return f"result {variant}({format_expr(node.value, 0)})"
 
     elif isinstance(node, Identifier):
         return node.name

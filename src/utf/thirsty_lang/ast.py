@@ -59,6 +59,14 @@ class QuenchedLiteral(Expr):
 
 
 @dataclass
+class ResultLiteral(Expr):
+    """An intrinsic success or recoverable failure value."""
+
+    is_ok: bool
+    value: Expr
+
+
+@dataclass
 class Identifier(Expr):
     name: str
 

@@ -35,6 +35,7 @@ from utf.thirsty_lang.ast import (
     NoneLiteral,
     PourStmt,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SliceExpr,
     SpillageStmt,
@@ -1561,6 +1562,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 NewExpr,
                 PourStmt,
                 QuenchedLiteral,
+                ResultLiteral,
                 SliceExpr,
                 SpillageStmt,
                 StructDecl,
@@ -1775,6 +1777,7 @@ def _emit_js_exports(ast, lines):
 _JS_PRIMITIVES = """'use strict';
 const __immutableSequences = new WeakMap();
 const __nominalValues = new WeakMap();
+const __resultValues = new WeakMap();
 function __display(v, active = new Set(), quoted = false) {
   if (v === null) return 'None';
   if (v instanceof Error) return v.message;
@@ -1784,6 +1787,15 @@ function __display(v, active = new Set(), quoted = false) {
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
   const decimal = __decimalValues.get(v);
   if (decimal) return __renderDecimal(decimal.coefficient, decimal.scale);
+  const result = __resultValues.get(v);
+  if (result) {
+    const variant = result.ok ? 'ok' : 'err';
+    if (active.has(v)) return '...';
+    active.add(v);
+    const payload = typeof result.payload === 'string' ? __quotedSequence(result.payload) : __display(result.payload, active, true);
+    active.delete(v);
+    return 'result ' + variant + '(' + payload + ')';
+  }
   const nominal = __nominalValues.get(v);
   if (nominal) return __displayNominal(v, nominal, active);
   const immutable = __immutableSequences.get(v);
@@ -1803,8 +1815,12 @@ function __display(v, active = new Set(), quoted = false) {
   return String(v);
 }
 function __equal(a, b) {
+  if (a === b) return true;
   const da = __decimalValues.get(a), db = __decimalValues.get(b);
   if (da || db) return Boolean(da && db && da.coefficient === db.coefficient && da.scale === db.scale);
+  const resultA = __resultValues.get(a), resultB = __resultValues.get(b);
+  if (resultA || resultB) return Boolean(resultA && resultB && resultA.ok === resultB.ok &&
+    __equal(resultA.payload, resultB.payload));
   const nominalA = __nominalValues.get(a), nominalB = __nominalValues.get(b);
   if (nominalA || nominalB) return __equalNominal(nominalA, nominalB);
   const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
@@ -1986,6 +2002,9 @@ def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
         return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
+    elif guarded and isinstance(expr, ResultLiteral):
+        variant = "true" if expr.is_ok else "false"
+        return f"__makeResult({variant}, {emit(expr.value)})"
     elif guarded and isinstance(expr, QuenchedLiteral):
         payload = "null" if expr.value is None else emit(expr.value)
         return (

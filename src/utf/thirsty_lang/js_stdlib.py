@@ -147,6 +147,24 @@ function __member(value, name, loc) {
     if (!declared.variants.has(name)) throw new Error(loc + ': ' + declared.name + ' has no variant ' + name);
     return declared.variants.get(name);
   }
+  const result = __resultValues.get(value);
+  if (result) {
+    switch (name) {
+      case 'is_ok': return result.ok;
+      case 'is_err': return !result.ok;
+      case 'value': return result.ok ? result.payload : null;
+      case 'error': return result.ok ? null : result.payload;
+      case 'unwrap':
+      case 'unwrap_error':
+        return __stdlibFunction(() => {
+          if ((name === 'unwrap') !== result.ok) {
+            throw new Error(result.ok ? 'Cannot unwrap a success as a failure' : 'Cannot unwrap a failure as a success');
+          }
+          return result.payload;
+        }, 0);
+      default: throw new Error(loc + ': Result has no field ' + name);
+    }
+  }
   const nominal = __nominalValues.get(value);
   if (nominal?.record) {
     if (!nominal.record.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);

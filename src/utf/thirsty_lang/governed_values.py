@@ -11,6 +11,8 @@ from threading import RLock
 from typing import Any, cast
 from uuid import uuid4
 
+from utf.thirsty_lang.result_value import ResultValue
+
 NATIVE_MARKER = "__thirsty_native__"
 NATIVE_PROFILE = "thirsty.native-value.v1"
 MAX_DEPTH = 32
@@ -157,6 +159,18 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 return {
                     object_key(key): walk(item, depth + 1)
                     for key, item in value.items()
+                }
+            if value_type is ResultValue:
+                if type(value.is_ok) is not bool:
+                    raise GovernedValueError("invalid Result variant")
+                marker = object_key(NATIVE_MARKER, generated=True)
+                return {
+                    marker: walk(
+                        {"profile": NATIVE_PROFILE, "kind": "result", "name": "Result"},
+                        depth + 1,
+                    ),
+                    object_key("variant"): walk(value.variant, depth + 1),
+                    object_key("payload"): walk(value.payload, depth + 1),
                 }
             if value_type is StructInstance:
                 identity = object.__getattribute__(value, "native_identity")

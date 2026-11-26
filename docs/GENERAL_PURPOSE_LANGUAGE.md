@@ -720,8 +720,50 @@ An invalid replacement leaves the original payload in place.
 
 Constructing and reading the wrapper requires no ambient effect. Computing
 the payload or using it afterward still follows the applicable function
-effect bounds and TARL checks. `Result[T, E]` retains its existing
-annotation behavior and is a separate runtime milestone.
+effect bounds and TARL checks.
+
+### Recoverable results
+
+`Result[T, E]` contains either a success payload of type `T` or a
+recoverable failure payload of type `E`. Use the contextual constructors
+`result ok(value)` and `result err(value)` on the reference and governed
+Node hosts.
+
+```thirsty
+glass estimate(units: Int) -> Result[Int, String] effects [] {
+    thirsty (units > 0) { return result ok(units * 3) }
+    return result err("quantity must be positive")
+}
+
+drink response = estimate(0)
+thirsty (response.is_ok) {
+    pour response.unwrap()
+} hydrated {
+    pour response.unwrap_error()
+}
+```
+
+Inspect `is_ok` or `is_err` to choose a branch. `unwrap()` returns the
+success payload and `unwrap_error()` returns the failure payload. Calling
+either on the opposite variant raises an ordinary runtime error.
+The `value` and `error` fields provide optional reads. An inactive field
+is `none`. A payload can itself be `none` when its type permits it, so use
+the variant flags to identify the outcome. Equality compares the variant
+and its payload.
+
+Result fields are read-only. At an annotated binding, argument, return, or
+record field, the runtime checks the intrinsic variant and the payload type
+for that variant. Mutable payloads keep their identities. A bound collection
+payload carries its writable constraints through aliases, and a rejected
+validation leaves the reachable values and contracts intact. Node uses
+the payload annotation types supported by its governed compiler.
+
+A constructor evaluates its payload once. A policy denial or execution stop
+while evaluating it still terminates the run. Treat an `err` variant as data
+from ordinary application logic. For governed function proofs on the reference
+host, the native value projection records the intrinsic result kind, variant,
+and bounded payload.
+
 
 ### Function effect bounds
 
