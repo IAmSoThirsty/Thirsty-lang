@@ -13,7 +13,7 @@ from utf.thirsty_lang.js_generators import (
     GENERATOR_RUNTIME,
     GENERATOR_TERMINAL_HOOKS,
 )
-from utf.thirsty_lang.js_input import INPUT_LIMIT
+from utf.thirsty_lang.js_input import DIRECTORY_ENTRY_LIMIT, INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
@@ -153,6 +153,7 @@ def host_prelude(
     return (
         f"const __policy = {json.dumps(policy)};\n"
         f"const __inputLimit = {INPUT_LIMIT};\n"
+        f"const __directoryEntryLimit = {DIRECTORY_ENTRY_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
@@ -362,7 +363,8 @@ function __broker(op, fields = {}) {
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
-    op === 'read-env' || op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms';
+    op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
+    op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms';
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');
@@ -396,6 +398,22 @@ function __brokerResult(op, reply, result) {
       }
       const value = JSON.parse(result.stdout.toString('ascii'));
       if (op === 'json-parse') return __decodeJson(value);
+      if (op === 'file-exists') {
+        if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
+        return value;
+      }
+      if (op === 'list-directory') {
+        if (!Array.isArray(value) || value.length > __directoryEntryLimit) {
+          throw new Error('Invalid directory listing reply');
+        }
+        let bytes = 0;
+        for (const name of value) {
+          if (typeof name !== 'string') throw new Error('Expected a directory name');
+          bytes += Buffer.byteLength(name, 'utf8');
+          if (bytes > __inputLimit) throw new Error('Directory reply exceeds the byte limit');
+        }
+        return value;
+      }
       if (op === 'write-file') {
         if (!Number.isInteger(value) || value < 0 || value > __inputLimit) {
           throw new Error('Invalid file output count');

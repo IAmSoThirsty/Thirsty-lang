@@ -846,8 +846,8 @@ that field required even for operations like imports that do not supply it.
 
 ## Guarded file and directory metadata
 
-This reference-host example prints the entry name when `inputs` contains
-only `approved.txt`.
+Save this example as `metadata.thirsty`. It prints the entry name when
+`inputs` contains only `approved.txt`.
 
 ```thirsty
 import "thirst::fs" as fs
@@ -867,6 +867,19 @@ needs OS list access to those directories. `exists` returns false if the
 entry is missing or the OS denies opening it. A policy denial still stops
 the operation. `list_dir` returns entry names in
 filesystem order and does not open the listed children.
+
+The same program runs on governed Node after
+`thirsty build metadata.thirsty --target js --policy metadata.tarl` and
+`thirsty run-js metadata.js --policy metadata.tarl --authority reporter`.
+For Node, use the exact read targets `thirst::fs.exists:inputs/approved.txt`
+and `thirst::fs.list_dir:inputs`. A single policy can include the guarded
+reference and Node targets. Both hosts still require the import and output
+permissions. Declared Node effect bounds also match the exact read targets.
+
+On governed Node, paths are relative to the launch directory. A single
+`.` selects that directory. Links encountered during opening are refused.
+Each listing is limited to 4,096 entries and 1 MiB of UTF-8 filename bytes.
+Exceeding either limit fails the operation with no partial listing.
 
 ## Network operations
 

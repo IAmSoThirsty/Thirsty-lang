@@ -12,8 +12,11 @@ from pathlib import Path
 from typing import BinaryIO
 
 INPUT_LIMIT = 1_048_576
+DIRECTORY_ENTRY_LIMIT = 4096
 READ_TARGETS = {
     "read-file": ("thirst::fs", "thirst::fs.read_file:"),
+    "file-exists": ("thirst::fs", "thirst::fs.exists:"),
+    "list-directory": ("thirst::fs", "thirst::fs.list_dir:"),
     "read-env": ("thirst::env", "thirst::env.get:"),
 }
 _DEVICE = re.compile(r"CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³]|CONIN\$|CONOUT\$", re.I)
@@ -72,8 +75,13 @@ if sys.platform == "linux":
             parent = os.open(root, flags)
             stack.callback(os.close, parent)
             for part in parts:
-                parent = os.open(part, flags, dir_fd=parent)
+                parent = os.open(part, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
                 stack.callback(os.close, parent)
+                mode = os.fstat(parent).st_mode
+                if stat.S_ISLNK(mode):
+                    raise ValueError("Input path contains a link")
+                if not stat.S_ISDIR(mode):
+                    raise NotADirectoryError("Input path component is not a directory")
             yield parent
 
     @contextmanager
@@ -374,7 +382,21 @@ def canonical_exists(path: str) -> bool:
     return True
 
 
-def list_canonical_directory(path: str) -> list[str]:
+def _directory_names(directory: int | str, *, bounded: bool) -> list[str]:
+    if not bounded:
+        return os.listdir(directory)
+    names: list[str] = []
+    size = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            size += len(entry.name.encode("utf-8"))
+            if len(names) >= DIRECTORY_ENTRY_LIMIT or size > INPUT_LIMIT:
+                raise ValueError("Directory listing exceeds the Node input limit")
+            names.append(entry.name)
+    return names
+
+
+def list_canonical_directory(path: str, *, bounded: bool = False) -> list[str]:
     """List a directory while the authorized name is bound to a held directory."""
     candidate, parts = _canonical_parts(path)
     if sys.platform == "linux":
@@ -382,7 +404,7 @@ def list_canonical_directory(path: str) -> list[str]:
             fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=directory)
             try:
                 _check_input_spelling(fd, candidate)
-                return os.listdir(fd)
+                return _directory_names(fd, bounded=bounded)
             finally:
                 os.close(fd)
     if sys.platform == "win32":
@@ -390,7 +412,7 @@ def list_canonical_directory(path: str) -> list[str]:
             if _windows_handle_path(handle) != path:
                 raise ValueError("Input must use the exact directory names")
             # The directory and all its ancestors are pinned while listing.
-            return os.listdir(path)
+            return _directory_names(path, bounded=bounded)
     raise ValueError("Held filesystem metadata is unavailable on this host")
 
 
