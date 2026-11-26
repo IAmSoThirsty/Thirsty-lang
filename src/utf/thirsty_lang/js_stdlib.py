@@ -138,8 +138,35 @@ function __mapping(value) {
   return value;
 }
 function __sequence(value) {
-  if (!Array.isArray(value) && !(value instanceof Set)) throw new TypeError('Expected a list or ordered set');
+  value = __immutableSequences.get(value)?.items ?? value;
+  if (!Array.isArray(value) && !(value instanceof Set)) throw new TypeError('Expected a list, tuple, bytes, or ordered set');
   return value;
+}
+function __checkedByte(value) {
+  if (typeof value !== 'bigint' || value < 0n || value > 255n) {
+    throw new RangeError('Bytes require integers from 0 to 255');
+  }
+  return value;
+}
+function __encodeUtf8(value) {
+  if (typeof value !== 'string') throw new TypeError('encode_utf8 requires a String');
+  let size = 0;
+  for (const point of value) {
+    __step('encode_utf8');
+    const code = point.codePointAt(0);
+    if (code >= 0xd800 && code <= 0xdfff) throw new TypeError('Invalid Unicode for UTF-8 encoding');
+    size += Buffer.byteLength(point, 'utf8');
+    if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+  }
+  return __immutable('bytes', __copySequence(Buffer.from(value, 'utf8'), 'encode_utf8', BigInt));
+}
+function __decodeUtf8(value) {
+  const input = Buffer.from(__copySequence(__sequence(value), 'decode_utf8', item => Number(__checkedByte(item))));
+  const text = input.toString('utf8');
+  // Decoding must not silently substitute replacement characters. Comparing
+  // with a re-encode also preserves a leading byte order mark.
+  if (!input.equals(Buffer.from(text, 'utf8'))) throw new TypeError('Invalid UTF-8 bytes');
+  return text;
 }
 function __setKey(value) {
   if (value === null || typeof value === 'string' || typeof value === 'bigint') return value;
@@ -154,18 +181,21 @@ function __kind(value) {
   if (Array.isArray(value)) return 'list';
   if (value instanceof Map) return 'dict';
   if (value instanceof Set) return 'set';
+  const immutable = __immutableSequences.get(value);
+  if (immutable) return immutable.kind;
   const kinds = {bigint: 'int', number: 'float', boolean: 'bool', string: 'string', function: 'function'};
   return kinds[typeof value] || 'object';
 }
 const __length = __stdlibFunction(value => {
   if (typeof value === 'string') return BigInt(Array.from(value).length);
+  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value)) return BigInt(value.length);
   if (value instanceof Map || value instanceof Set) return BigInt(value.size);
   throw new TypeError('length requires a string or collection');
 }, 1);
 const __push = __stdlibFunction((list, value) => {
   if (!Array.isArray(list)) throw new TypeError('push requires a list');
-  if (list.length >= 1000000) throw new RangeError('JS sequence resource limit exceeded');
+  if (list.length >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
   const contract = __contracts.get(list);
   const append = () => list.push(value);
   if (contract) __bindValues([[value, contract[1]]], 'push', append);
@@ -181,12 +211,19 @@ function __transform(fn, values, collect) {
 function __collections() {
   return new Map([
     ['kind', __stdlibFunction(__kind, 1)],
+    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __copySequence(__sequence(values), 'tuple')), 0, 1)],
+    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __copySequence(__sequence(values), 'bytes', __checkedByte)), 0, 1)],
+    ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
+    ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
+    ['to_list', __stdlibFunction(values => __copySequence(__sequence(values), 'to_list'), 1)],
     ['keys', __stdlibFunction(value => Array.from(__mapping(value).keys()), 1)],
     ['has', __stdlibFunction((value, key) => __mapping(value).has(__stringKey(key, 'has')), 2)],
     ['dict', __stdlibFunction((pairs = []) => {
       const result = new Map();
-      for (const pair of __sequence(pairs)) {
+      for (const entry of __sequence(pairs)) {
         __step('dict');
+        const tuple = __immutableSequences.get(entry);
+        const pair = tuple?.kind === 'tuple' ? tuple.items : entry;
         if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
         const key = __stringKey(pair[0], 'dict');
         if (result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
@@ -281,11 +318,13 @@ function __encodeJson(value) {
     if (typeof item === 'number' && Number.isFinite(item)) {
       return ['float', text(Object.is(item, -0) ? '-0' : String(item))];
     }
-    const list = Array.isArray(item);
+    const tuple = __immutableSequences.get(item);
+    const items = tuple?.kind === 'tuple' ? tuple.items : item;
+    const list = Array.isArray(items);
     if (!list && !(item instanceof Map)) throw new TypeError('Expected a JSON value');
     if (active.has(item)) throw new TypeError('Cyclic JSON values are unsupported');
     active.add(item);
-    const result = list ? ['list', item.map(value => visit(value, depth + 1))]
+    const result = list ? ['list', items.map(value => visit(value, depth + 1))]
       : ['dict', Array.from(item, ([key, value]) => [text(key), visit(value, depth + 1)])];
     active.delete(item);
     return result;

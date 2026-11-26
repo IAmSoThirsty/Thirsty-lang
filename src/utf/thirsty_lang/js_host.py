@@ -275,6 +275,98 @@ function __dict(entries, loc) {
   }
   return result;
 }
+const __sequenceLimit = 1000000;
+function __copySequence(values, loc, transform = value => value) {
+  const result = [];
+  for (const value of values) {
+    __step(loc);
+    if (result.length >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+    result.push(transform(value));
+  }
+  return result;
+}
+function __immutable(kind, items) {
+  // Backing arrays stay private. Freezing only the outer sequence preserves
+  // references to mutable children and their existing writable contracts.
+  const value = Object.freeze(Object.create(null));
+  __immutableSequences.set(value, {kind, items: Object.freeze(items)});
+  return value;
+}
+function __equalImmutable(left, right) {
+  if (!left || !right || left.kind !== right.kind || left.items.length !== right.items.length) return false;
+  if (left === right) return true;
+  return left.items.every((value, index) => {
+    __step('sequence equality');
+    return value === right.items[index] || __equal(value, right.items[index]);
+  });
+}
+function __immutableBinary(op, a, b, left, right) {
+  if (op === '*') {
+    const sequence = left || right;
+    const count = left ? b : a;
+    if (typeof count !== 'bigint') throw new TypeError('Sequence repeat count must be Int');
+    if (count < -__sequenceIndexMax - 1n || count > __sequenceIndexMax) {
+      throw new RangeError('Sequence repeat count exceeds the index-sized Int range');
+    }
+    if (!sequence.items.length || count <= 0n) return __immutable(sequence.kind, []);
+    if (count > BigInt(__sequenceLimit) / BigInt(sequence.items.length)) {
+      throw new RangeError('JS sequence resource limit exceeded');
+    }
+    const repeated = function* () {
+      for (let index = 0; index < Number(count); index++) yield* sequence.items;
+    };
+    return __immutable(sequence.kind, __copySequence(repeated(), 'sequence repeat'));
+  }
+  if (!left || !right || left.kind !== right.kind) throw new TypeError('Expected matching sequence kinds');
+  if (op === '+') {
+    const joined = function* () { yield* left.items; yield* right.items; };
+    return __immutable(left.kind, __copySequence(joined(), 'sequence concatenation'));
+  }
+  if (!['<', '<=', '>', '>='].includes(op)) throw new TypeError('Unsupported immutable sequence operator');
+  for (let index = 0; index < Math.min(left.items.length, right.items.length); index++) {
+    __step('sequence comparison');
+    const a = left.items[index], b = right.items[index];
+    if (a !== b && !__equal(a, b)) {
+      return __binary(op, typeof a === 'boolean' ? BigInt(a) : a, typeof b === 'boolean' ? BigInt(b) : b);
+    }
+  }
+  return __binary(op, BigInt(left.items.length), BigInt(right.items.length));
+}
+function __quotedSequence(value, bytes = false) {
+  let single = false, double = false;
+  for (const point of value) {
+    __step('sequence display');
+    if (point === (bytes ? 39n : "'")) single = true;
+    if (point === (bytes ? 34n : '"')) double = true;
+  }
+  const quote = single && !double ? '"' : "'";
+  const parts = [quote];
+  for (const point of value) {
+    const ch = bytes ? String.fromCharCode(Number(point)) : point;
+    const code = ch.codePointAt(0);
+    if (ch === quote || ch === '\\') parts.push('\\' + ch);
+    else if (code === 9) parts.push('\\t');
+    else if (code === 10) parts.push('\\n');
+    else if (code === 13) parts.push('\\r');
+    else if (bytes ? code < 32 || code > 126 : ch !== ' ' && /[\p{C}\p{Z}]/u.test(ch)) {
+      const [tag, width] = code < 256 ? ['x', 2] : code < 65536 ? ['u', 4] : ['U', 8];
+      parts.push('\\' + tag + code.toString(16).padStart(width, '0'));
+    } else parts.push(ch);
+  }
+  parts.push(quote);
+  return parts.join('');
+}
+function __displayImmutable(value, record, active) {
+  if (record.kind === 'bytes') return 'b' + __quotedSequence(record.items, true);
+  if (active.has(value)) return '(...)';
+  active.add(value);
+  const rendered = record.items.map(item => {
+    __step('tuple display');
+    return typeof item === 'string' ? __quotedSequence(item) : __display(item, active, true);
+  }).join(', ');
+  active.delete(value);
+  return '(' + rendered + (record.items.length === 1 ? ',' : '') + ')';
+}
 function __position(index, length, loc) {
   if (typeof index !== 'bigint') throw new TypeError(loc + ': sequence index must be an Int');
   const size = BigInt(length);
@@ -289,7 +381,8 @@ function __get(sequence, index, loc) {
     return sequence.get(key);
   }
   if (typeof sequence === 'string') sequence = Array.from(sequence);
-  if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable list, string, or dictionary');
+  sequence = __immutableSequences.get(sequence)?.items ?? sequence;
+  if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable sequence or dictionary');
   return sequence[__position(index, sequence.length, loc)];
 }
 function __sliceBound(value, name, loc) {
@@ -300,8 +393,10 @@ function __sliceBound(value, name, loc) {
 }
 function __slice(sequence, start, stop, step, loc) {
   const text = typeof sequence === 'string';
+  const immutable = __immutableSequences.get(sequence);
+  if (immutable) sequence = immutable.items;
   if (!text && !Array.isArray(sequence)) {
-    throw new TypeError(loc + ': slicing requires a list or string');
+    throw new TypeError(loc + ': slicing requires a list, string, tuple, or bytes');
   }
   start = __sliceBound(start, 'start', loc);
   stop = __sliceBound(stop, 'stop', loc);
@@ -337,7 +432,8 @@ function __slice(sequence, start, stop, step, loc) {
     __step(loc);
     result.push(sequence[Number(i)]);
   }
-  return text ? result.join('') : result;
+  if (text) return result.join('');
+  return immutable ? __immutable(immutable.kind, result) : result;
 }
 function __set(value, target, index, loc) {
   const dictionary = target instanceof Map;
@@ -363,6 +459,7 @@ function __step(loc) {
   if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
+  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;
@@ -382,5 +479,6 @@ function* __iterate(value, loc) {
 _DEFAULT_LIMITS = ExecutionLimits()
 _NODE_HOST = (
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
-    f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n" + _NODE_HOST
+    f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
+    f"const __sequenceIndexMax = {sys.maxsize}n;\n" + _NODE_HOST
 )

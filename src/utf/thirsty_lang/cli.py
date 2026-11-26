@@ -1577,18 +1577,22 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
 
 
 _JS_PRIMITIVES = """'use strict';
-function __display(v, active = new Set()) {
+const __immutableSequences = new WeakMap();
+function __display(v, active = new Set(), quoted = false) {
   if (v === null) return 'None';
   if (v === true) return 'True';
   if (v === false) return 'False';
   if (Object.is(v, -0)) return '-0.0';
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
+  const immutable = __immutableSequences.get(v);
+  if (immutable) return __displayImmutable(v, immutable, active);
   const list = Array.isArray(v);
-  if (v instanceof Set) return 'set(' + __display(Array.from(v), active) + ')';
+  if (v instanceof Set) return 'set(' + __display(Array.from(v), active, quoted) + ')';
   if (list || v instanceof Map) {
     if (active.has(v)) return list ? '[...]' : '{...}';
     active.add(v);
-    const render = x => typeof x === 'string' ? JSON.stringify(x) : __display(x, active);
+    const render = x => typeof x === 'string' ? (quoted ? __quotedSequence(x) : JSON.stringify(x))
+      : __display(x, active, quoted);
     const result = list ? '[' + v.map(render).join(', ') + ']'
       : '{' + Array.from(v, ([key, value]) => render(key) + ': ' + render(value)).join(', ') + '}';
     active.delete(v);
@@ -1597,6 +1601,8 @@ function __display(v, active = new Set()) {
   return String(v);
 }
 function __equal(a, b) {
+  const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
+  if (left || right) return __equalImmutable(left, right);
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => __equal(v, b[i]));
   if (a instanceof Map) {
     if (!(b instanceof Map) || a.size !== b.size) return false;
@@ -1636,6 +1642,8 @@ function __intDivide(a, b) {
 function __truth(v) {
   if (typeof v === 'number') return v !== 0;
   if (v instanceof Map || v instanceof Set) return v.size !== 0;
+  const immutable = __immutableSequences.get(v);
+  if (immutable) return immutable.items.length !== 0;
   return Array.isArray(v) || typeof v === 'string' ? v.length !== 0 : Boolean(v);
 }
 function __neg(v) {
@@ -1650,6 +1658,8 @@ function __binary(op, a, b) {
     return op === '==' ? __equal(a, b) : !__equal(a, b);
   }
   if (boolA || boolB) throw new TypeError('Arithmetic and ordering do not accept Bool');
+  const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
+  if (left || right) return __immutableBinary(op, a, b, left, right);
   if (op === '+' && typeof a === 'string' && typeof b === 'string') return a + b;
   if (op === '+' && Array.isArray(a) && Array.isArray(b)) return a.concat(b);
   if (op === '*' && (typeof a === 'string' || Array.isArray(a))) {

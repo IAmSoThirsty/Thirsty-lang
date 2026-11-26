@@ -80,10 +80,101 @@ const assert = require('node:assert/strict');
 assert.throws(() => __slice([], null, null, 0n, '2:1'), /slice step cannot be zero/);
 assert.throws(() => __slice([], true, null, null, '3:1'), /slice start must be an Int/);
 assert.throws(() => __slice([], null, 2, null, '4:1'), /slice stop must be an Int/);
-assert.throws(() => __slice(new Map(), null, null, null, '5:1'), /slicing requires a list or string/);
+assert.throws(() => __slice(new Map(), null, null, null, '5:1'), /slicing requires a list, string, tuple, or bytes/);
 assert.throws(() => __slice([1n, 2n, 3n, 4n], null, null, 1n, '6:1'), /step limit exceeded/);
 __steps = 0n;
 assert.throws(() => __slice('long', 0n, 0n, null, '7:1'), /step limit exceeded/);
+""",
+    )
+
+
+def test_immutable_sequences_keep_kind_aliases_and_bounds(tmp_path):
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const collections = __collections();
+const tuple = collections.get('tuple'), bytes = collections.get('bytes');
+const toList = collections.get('to_list'), kind = collections.get('kind');
+const child = __bindCollection([7n], ['Reservoir', 'Int'], '2:1');
+const source = [1n, child];
+const value = tuple(source);
+source[0] = 2n;
+const reversed = __slice(value, null, null, -1n, '3:1');
+assert.equal(kind(reversed), 'tuple');
+assert.equal(__get(reversed, 0n, '4:1'), child);
+assert.equal(__get(reversed, -1n, '5:1'), 1n);
+assert.throws(() => __set(2n, reversed, -1n, '6:1'), /indexed assignment/);
+assert.throws(() => __set('wrong', child, 0n, '7:1'), /requires Int/);
+assert.throws(() => __member(value, 'items', '8:1'), /requires a dictionary/);
+const copied = toList(reversed);
+copied[1] = 2n;
+assert.equal(__get(reversed, -1n, '9:1'), 1n);
+
+const payload = bytes([0n, 255n, 65n]);
+assert.deepEqual(Array.from(__iterate(payload, '10:1')), [0n, 255n, 65n]);
+assert.deepEqual(toList(__slice(payload, 10n ** 40n, -(10n ** 40n), -2n, '11:1')), [65n, 0n]);
+assert.equal(__length(payload), 3n);
+assert.equal(kind(__slice(payload, 0n, 0n, null, '12:1')), 'bytes');
+assert.equal(__truth(bytes()), false);
+assert.equal(__truth(tuple()), false);
+assert.equal(__binary('==', bytes([1n, 2n]), bytes([1n, 2n])), true);
+assert.equal(__binary('==', bytes([1n, 2n]), tuple([1n, 2n])), false);
+assert.equal(__binary('==', tuple([1n]), [1n]), false);
+assert.equal(__binary('<', tuple([1n, 9n]), tuple([2n])), true);
+assert.equal(__binary('<', bytes([1n]), bytes([1n, 0n])), true);
+assert.deepEqual(toList(__binary('+', bytes([65n]), bytes([66n]))), [65n, 66n]);
+assert.deepEqual(toList(__binary('*', 2n, tuple([1n, 2n]))), [1n, 2n, 1n, 2n]);
+assert.deepEqual(toList(__binary('*', bytes(), __sequenceIndexMax)), []);
+assert.deepEqual(toList(__binary('*', tuple([1n]), -__sequenceIndexMax - 1n)), []);
+for (const value of [bytes(), bytes([1n]), tuple(), tuple([1n])]) {
+  for (const count of [__sequenceIndexMax + 1n, -__sequenceIndexMax - 2n]) {
+    assert.throws(() => __binary('*', value, count), /index-sized Int/);
+    assert.throws(() => __binary('*', count, value), /index-sized Int/);
+  }
+}
+assert.throws(() => __binary('+', bytes([1n]), [2n]), /matching sequence kinds/);
+assert.throws(() => __binary('*', bytes([1n]), 1000001n), /sequence resource limit exceeded/);
+assert.equal(__display(tuple(["it's", [true, 'nested']])), "(\"it's\", [True, 'nested'])");
+""",
+    )
+
+
+def test_utf8_and_byte_repr_are_lossless_and_strict(tmp_path):
+    wanted = json.dumps(repr(bytes(range(256))))
+    run_node_probe(
+        tmp_path,
+        f"const wanted = {wanted};\n" + r"""
+const assert = require('node:assert/strict');
+const collections = __collections();
+const encode = collections.get('encode_utf8'), decode = collections.get('decode_utf8');
+const bytes = collections.get('bytes'), tuple = collections.get('tuple');
+const allBytes = Array.from({length: 256}, (_, index) => BigInt(index));
+assert.equal(__display(bytes(allBytes)), wanted);
+assert.deepEqual(collections.get('to_list')(encode('\ufeffΩ🌊')), [239n, 187n, 191n, 206n, 169n, 240n, 159n, 140n, 138n]);
+assert.equal(decode(encode('\ufeffΩ🌊')), '\ufeffΩ🌊');
+assert.equal(decode(tuple([239n, 191n, 189n])), '\ufffd');
+assert.throws(() => encode('\ud800'), /Invalid Unicode/);
+for (const value of [[128n], [192n, 128n], [237n, 160n, 128n], [244n, 144n, 128n, 128n], [226n, 130n]]) {
+  assert.throws(() => decode(bytes(value)), /Invalid UTF-8/);
+}
+for (const value of [-1n, 256n, true, 1, '65']) {
+  assert.throws(() => bytes([value]), /integers from 0 to 255/);
+}
+""",
+    )
+
+
+def test_immutable_sequence_work_consumes_budget(tmp_path, monkeypatch):
+    monkeypatch.setenv("THIRSTY_JS_MAX_STEPS", "2")
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const collections = __collections();
+assert.throws(() => collections.get('tuple')([1n, 2n, 3n]), /step limit exceeded/);
+__steps = 0n;
+assert.throws(() => collections.get('encode_utf8')('🌊'), /step limit exceeded/);
 """,
     )
 

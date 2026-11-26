@@ -261,6 +261,73 @@ def verify(work: Path) -> None:
         errors=("step limit exceeded",),
     )
 
+    binary_policy = work / "binary-records.tarl"
+    binary_policy.write_text(IMPORT_POLICY + READER_POLICY, encoding="utf-8")
+    binary = work / "binary-records.thirsty"
+    binary.write_text(
+        "module binary_records: governed\n"
+        'import "thirst::collections" as c\n'
+        'import "thirst::json" as json\n'
+        "drink header = c.tuple([7, 8])\n"
+        'drink packet = c.encode_utf8("A\u03a9\U0001f30a")\n'
+        "drink raw = c.bytes([0, 255, 65])\n"
+        "drink nested: Reservoir[Int] = [1, 2]\n"
+        "drink record = c.tuple([nested])\n"
+        "record[:][0][1] = 3\n"
+        "pour nested\n"
+        "pour c.kind(header[::-1])\n"
+        "pour c.kind(raw[:0])\n"
+        "pour c.decode_utf8(packet[1:3])\n"
+        "pour c.decode_utf8(packet[3:])\n"
+        "pour c.to_list(raw[::-1])\n"
+        'pour c.tuple([header[:1], raw, "it\'s"])\n'
+        "pour json.stringify(header)\n"
+        "pour c.sum(packet[:1] + c.bytes([4]))\n"
+        "pour 2 * header\n"
+        "pour header < c.tuple([7, 9])\n"
+        "for unit in raw[:2] { pour unit }\n",
+        encoding="utf-8",
+    )
+    binary_output = (
+        "[1, 3]\ntuple\nbytes\n\u03a9\n\U0001f30a\n[65, 255, 0]\n"
+        "((7,), b'\\x00\\xffA', \"it's\")\n[7, 8]\n69\n(7, 8, 7, 8)\nTrue\n0\n255\n"
+    )
+    reference_run(binary, selected=binary_policy, stdout=binary_output)
+    launch(build(binary, binary_policy), selected=binary_policy, stdout=binary_output)
+    reference_run(binary, code=2, errors=("import thirst::collections",))
+    launch(build(binary), code=2, errors=("import thirst::collections",))
+
+    for name, tail, error in (
+        ("bad-byte", "pour c.bytes([256])", "integers from 0 to 255"),
+        ("bad-utf8", "pour c.decode_utf8([192, 128])", "utf-8"),
+        (
+            "immutable-write",
+            'drink t = c.tuple([1])\nt[0] = 2\npour "unreachable"',
+            "list",
+        ),
+        ("byte-json", "pour json.stringify(c.bytes([1]))", "JSON"),
+        ("repeat-overflow", "pour c.bytes() * 999999999999999999999999", "index-sized"),
+        (
+            "negative-repeat-overflow",
+            "pour -999999999999999999999999 * c.tuple([1])",
+            "index-sized",
+        ),
+    ):
+        sample = work / (name + ".thirsty")
+        sample.write_text(
+            "module invalid_record: governed\n"
+            'import "thirst::collections" as c\n'
+            'import "thirst::json" as json\n' + tail + "\n",
+            encoding="utf-8",
+        )
+        reference_run(sample, selected=binary_policy, code=1, errors=(error,))
+        launch(
+            build(sample, binary_policy),
+            selected=binary_policy,
+            code=1,
+            errors=(error,),
+        )
+
     infinite = work / "iteration-limit.thirsty"
     infinite.write_text(
         'module iteration_limit: governed\nrefill (true) {}\npour "unreachable"\n',
@@ -502,7 +569,7 @@ def verify(work: Path) -> None:
 
     print(
         f"PASS {cli}: six collection fixtures, six dual-host control-flow fixtures, "
-        "portable slices and bound policy, Node execution limits, report computation, "
+        "portable slices, immutable tuples and bytes, bound policy, Node execution limits, report computation, "
         "private JSON, import and stdout policy, "
         "missing bindings, mismatched policy and changed artifact"
     )

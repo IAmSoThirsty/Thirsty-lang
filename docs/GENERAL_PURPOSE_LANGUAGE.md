@@ -645,6 +645,19 @@ function. Dictionaries and grouping keys use strings, and set members
 are finite immutable scalars. `length`, `size` and typed list `push` are
 available as builtins. Dictionary fields can be read with dot notation.
 
+The collections namespace also provides `tuple`, `bytes`, `to_list`,
+`encode_utf8` and `decode_utf8` on both hosts. A tuple copies the outer
+structure while retaining references to its elements. Bytes accept exact
+integers from 0 through 255. Indexed reads from bytes return integers.
+Both kinds support iteration, length, slicing, equality, ordering,
+concatenation and repetition. They reject indexed assignment. Tuple members
+can still hold mutable values under their original contracts. JSON renders
+tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
+and preserves a leading byte order mark. Node caps construction and
+repetition of tuples and bytes at 1,000,000 items. Repeat counts must fit
+the reference host's signed index range, including for empty sequences.
+Copying and codec work consume the Node execution step budget.
+
 Node provides `thirst::fs.read_file(path, max_bytes)` and
 `thirst::env.get(key, fallback)`. Reads require exact TARL targets such as
 `thirst::fs.read_file:inputs/orders.json` and `thirst::env.get:THIRSTY_REPORT_INPUT`.
@@ -670,12 +683,12 @@ and emits the verified constant entry result. The Int `main` binding becomes
 the process return value, subject to OS exit-code conventions; it does not
 export callable language functions. It is not a general LLVM backend. All
 targets reject uninitialized strict-mode declarations before artifact emission.
-Governed Node supports list and string slices. It uses Unicode code points
-for strings, copies only the outer list, and charges the step budget when
-scanning text and copying selected elements. Legacy standalone JS and LLVM
-reject slice expressions before artifact emission. The reference interpreter
-also supports tuple and bytes slices. Its Pyodide execution path requires the
-matching source described below.
+Governed Node supports list, string, tuple and bytes slices. It uses Unicode
+code points for strings and retains the original kind of the sequence.
+Scanning text and copying selected elements consume the step budget.
+Legacy standalone JS and LLVM reject slice expressions before artifact
+emission. The Pyodide reference host requires the matching source described
+below.
 The supported build example is `src/utf/examples/compiler_scalar.thirsty`.
 Use `thirsty build app.thirsty --target js --policy policy.tarl`, then
 `thirsty run-js app.js --policy policy.tarl --authority reader`. The installed host

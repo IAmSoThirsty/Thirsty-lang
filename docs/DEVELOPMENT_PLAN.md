@@ -213,8 +213,9 @@ through a slice, even when its bounds appear to exclude an invalid element;
 the checker does not execute bounds.
 
 At M3.1, JS and LLVM rejected slices before artifact emission. Governed Node
-now supports list and string slices, including shared nested elements and
-Unicode code points. Legacy standalone JS and LLVM still reject slices.
+now supports list, string, tuple and bytes slices, including shared nested
+elements and Unicode code points. Legacy standalone JS and LLVM still reject
+slices.
 Pyodide uses the interpreter semantics and requires a distribution matching
 the current source fingerprint. Shadow
 structural/effect traversal includes every slice operand, while symbolic and
@@ -451,8 +452,10 @@ input, an alternative input with a separate read grant, and denial of file
 access and stdout. The Node reader uses held handles and refuses symlinks and
 reparse points inside the host-selected working directory. Portable slice
 checks compare both hosts for signed strides, Unicode, shallow aliases and
-policy denial during a bound. The Node runtime bounds scanning and copying
-with the same step budget as the surrounding code.
+policy denial during a bound. The binary-record fixture exercises immutable
+tuples, byte ranges, strict UTF-8 conversions, tuple serialization and a
+denied collections import. The Node runtime charges sequence copying and
+encoding to the same step budget as the surrounding code.
 
 ## Distinctive security features worth pursuing
 
