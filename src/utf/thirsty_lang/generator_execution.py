@@ -1,10 +1,11 @@
 """Resume statements without leaving a guest environment installed between pulls."""
 
-from collections.abc import Iterator
+from collections.abc import Generator
 from typing import TYPE_CHECKING
 
 from utf.thirsty_lang.ast import (
     BlockStmt,
+    CleanupStmt,
     CStyleForStmt,
     ForStmt,
     IfStmt,
@@ -15,14 +16,23 @@ from utf.thirsty_lang.ast import (
     YieldStmt,
 )
 from utf.thirsty_lang.execution import ExecutionError
+from utf.thirsty_lang.generator_cursor import (
+    FinishTraversal,
+    GeneratorState,
+    managed_iteration,
+)
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.interpreter import Environment, Interpreter
 
 
 def generator_body(
-    host: "Interpreter", body: Stmt, scope: "Environment", suspensions: set[int]
-) -> Iterator[object]:
+    host: "Interpreter",
+    body: Stmt,
+    scope: "Environment",
+    suspensions: set[int],
+    state: GeneratorState,
+) -> Generator[object, None, None]:
     from utf.thirsty_lang.interpreter import (
         GovernanceViolation,
         ReturnException,
@@ -75,14 +85,15 @@ def generator_body(
             at(header, host._execute, node.initializer)
             yield from conditional_loop(header, node.condition, node.body, node.update)
         elif isinstance(node, ForStmt):
-            for item in at(env, host._evaluate, node.iterable):
-                nested = env.enter_scope()
-                nested.define(node.variable.name, item, is_mut=False)
-                try:
-                    yield from resume(node.body, nested)
-                except _LoopTransfer as transfer:
-                    if transfer.operation == "break":
-                        return
+            with managed_iteration(at(env, host._evaluate, node.iterable)) as cursor:
+                for item in cursor:
+                    nested = env.enter_scope()
+                    nested.define(node.variable.name, item, is_mut=False)
+                    try:
+                        yield from resume(node.body, nested)
+                    except _LoopTransfer as transfer:
+                        if transfer.operation == "break":
+                            return
         elif isinstance(node, TimesStmt):
             for _ in range(int(at(env, host._evaluate, node.count))):
                 try:
@@ -101,7 +112,7 @@ def generator_body(
             ):
                 raise
             except Exception as error:
-                if not node.handlers:
+                if state.closing or not node.handlers:
                     raise
                 name, handler = node.handlers[0]
                 if name is not None:
@@ -111,10 +122,20 @@ def generator_body(
                     )
                     env.define(name, value, is_mut=False)
                 yield from resume(handler, env)
+        elif isinstance(node, CleanupStmt):
+            terminal = False
+            try:
+                yield from resume(node.body, env)
+            except (GovernanceViolation, ExecutionError, GeneratorExit):
+                terminal = True
+                raise
+            finally:
+                if not terminal:
+                    at(env, host._execute, node.finalizer)
         else:
             raise ExecutionError("Unsupported generator suspension")
 
     try:
         yield from resume(body, scope)
-    except ReturnException:
+    except (FinishTraversal, ReturnException):
         return

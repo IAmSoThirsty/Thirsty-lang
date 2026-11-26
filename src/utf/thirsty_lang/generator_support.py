@@ -5,11 +5,13 @@ from dataclasses import fields
 from utf.thirsty_lang.ast import (
     BlockStmt,
     ClassDecl,
+    CleanupStmt,
     CStyleForStmt,
     ForStmt,
     FunctionDecl,
     GovernedFunctionDecl,
     IfStmt,
+    LoopControlStmt,
     MorphDef,
     ReturnStmt,
     SpillageStmt,
@@ -30,6 +32,21 @@ _SUSPENDABLE = (
     WhileStmt,
 )
 
+_LOOPS = (CStyleForStmt, ForStmt, TimesStmt, WhileStmt)
+
+
+def _check_finalizer(node: object, loop_depth: int = 0) -> None:
+    if isinstance(node, (list, tuple)):
+        for child in node:
+            _check_finalizer(child, loop_depth)
+    elif isinstance(node, Stmt) and not isinstance(node, _CALLABLES):
+        if isinstance(node, LoopControlStmt) and loop_depth == 0:
+            raise ValueError("Generator cleanup cannot transfer to an enclosing loop")
+        inner_depth = loop_depth + isinstance(node, _LOOPS)
+        for field in fields(node):
+            if field.name != "span":
+                _check_finalizer(getattr(node, field.name), inner_depth)
+
 
 def generator_paths(body: Stmt) -> set[int]:
     """Find suspensions without crossing into nested callable bodies."""
@@ -41,6 +58,14 @@ def generator_paths(body: Stmt) -> set[int]:
         visits += 1
         if visits > 5000 or depth > 64:
             raise ValueError("Generator statement analysis limit exceeded")
+        if isinstance(node, CleanupStmt):
+            suspends = visit(node.body, depth + 1)
+            if visit(node.finalizer, depth + 1):
+                raise ValueError("yield cannot suspend inside a cleanup finalizer")
+            if suspends:
+                _check_finalizer(node.finalizer)
+                paths.add(id(node))
+            return suspends
         if isinstance(node, (list, tuple)):
             children = iter(node)
         elif isinstance(node, Stmt) and not isinstance(node, _CALLABLES):

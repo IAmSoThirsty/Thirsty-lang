@@ -11,6 +11,7 @@ from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
     GENERATOR_ITERATION,
     GENERATOR_RUNTIME,
+    GENERATOR_TERMINAL_HOOKS,
 )
 from utf.thirsty_lang.js_input import INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
@@ -146,15 +147,16 @@ def host_prelude(
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
+    host = _NODE_HOST
+    for marker, hook in GENERATOR_TERMINAL_HOOKS.items():
+        host = host.replace(marker, hook if generators else "")
     return (
         f"const __policy = {json.dumps(policy)};\n"
         f"const __inputLimit = {INPUT_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
-        + _NODE_HOST.replace(
-            "/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else ""
-        )
+        + host.replace("/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else "")
         .replace("/*__UNFOLD_ITERATION__*/", UNFOLD_ITERATION if unfolds else "")
         .replace("/*__UNFOLD_DISPLAY__*/", UNFOLD_DISPLAY if unfolds else "")
         .replace(
@@ -307,10 +309,10 @@ const __thrownValues = new WeakMap();
 function __failTerminal(message, status = 1, executionStop = false) {
   const error = Object.assign(new Error(message), {status, executionStop});
   __terminalErrors.add(error);
-  throw error;
+/*__GENERATOR_RECORD_TERMINAL__*/  throw error;
 }
 function __isTerminal(error) {
-  return __terminalErrors.has(error);
+/*__GENERATOR_IS_TERMINAL__*/  return __terminalErrors.has(error);
 }
 function __raiseGuest(value) {
   const error = new Error(__display(value));
@@ -351,7 +353,7 @@ function __importSource(module, evaluate) {
   return evaluate();
 }
 function __broker(op, fields = {}) {
-  if (!__python || !__authority || !__authority.trim()) {
+/*__GENERATOR_REQUIRE_LIVE__*/  if (!__python || !__authority || !__authority.trim()) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
@@ -772,7 +774,7 @@ function __stop(reason, loc) {
   __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
 }
 function __step(loc) {
-  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
+/*__GENERATOR_REQUIRE_LIVE__*/  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
 /*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;

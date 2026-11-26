@@ -94,6 +94,7 @@ from utf.thirsty_lang.execution import (
     ExecutionLimits,
     resolve_execution_mode,
 )
+from utf.thirsty_lang.generator_cursor import GeneratorCursor, managed_iteration
 from utf.thirsty_lang.governed_values import NativeValueRegistry
 from utf.thirsty_lang.module_system import (
     BUILTINS,
@@ -976,18 +977,19 @@ class Interpreter:
     def _execute_for(self, stmt: ForStmt) -> object:
         iterable = self._evaluate(stmt.iterable)
         result = None
-        for item in iterable:
-            old_env = self.env
-            self.env = self.env.enter_scope()
-            self.env.define(stmt.variable.name, item, is_mut=False)
-            try:
-                result = self._execute(stmt.body)
-            except _LoopTransfer as transfer:
-                result = None
-                if transfer.operation == "break":
-                    break
-            finally:
-                self.env = old_env
+        with managed_iteration(iterable) as cursor:
+            for item in cursor:
+                old_env = self.env
+                self.env = self.env.enter_scope()
+                self.env.define(stmt.variable.name, item, is_mut=False)
+                try:
+                    result = self._execute(stmt.body)
+                except _LoopTransfer as transfer:
+                    result = None
+                    if transfer.operation == "break":
+                        break
+                finally:
+                    self.env = old_env
         return result
 
     def _evaluate_comprehension(
@@ -996,16 +998,17 @@ class Interpreter:
         collect: Callable[[], None],
     ) -> None:
         iterable = self._evaluate(expr.iterable)
-        for item in iterable:
-            self._execution_domain.checkpoint(step=True)
-            outer = self.env
-            self.env = outer.enter_scope()
-            self.env.define(expr.variable, item, is_mut=False)
-            try:
-                if expr.condition is None or self._evaluate(expr.condition):
-                    collect()
-            finally:
-                self.env = outer
+        with managed_iteration(iterable) as cursor:
+            for item in cursor:
+                self._execution_domain.checkpoint(step=True)
+                outer = self.env
+                self.env = outer.enter_scope()
+                self.env.define(expr.variable, item, is_mut=False)
+                try:
+                    if expr.condition is None or self._evaluate(expr.condition):
+                        collect()
+                finally:
+                    self.env = outer
 
     def _add_dictionary_entry(
         self, result: dict, key_expr: Expr, value_expr: Expr
@@ -1578,24 +1581,17 @@ class Interpreter:
             if suspensions is not None:
                 from utf.thirsty_lang.generator_execution import generator_body
 
-                end = object()
-
-                def start():
+                def start(check):
                     scope = def_env.enter_scope()
                     for (pname, _), value in zip(params, args, strict=True):
                         scope.define(pname, value, is_mut=False)
-                    cursor = generator_body(self, body, scope, suspensions)
-                    return self._bind_callable(partial(next, cursor, end))
+                    open_body = partial(generator_body, self, body, scope, suspensions)
+                    return GeneratorCursor(open_body, self._bind_callable, check)
 
                 open_cursor = self._bind_callable(start)
 
-                def items():
-                    pull = open_cursor()
-                    while (item := pull()) is not end:
-                        yield item
-
                 return self._accept_container(
-                    UnfoldValue(items), return_type, def_env, check_scalars=True
+                    UnfoldValue(open_cursor), return_type, def_env, check_scalars=True
                 )
             old_env = self.env
             self.env = def_env.enter_scope()

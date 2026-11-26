@@ -131,8 +131,11 @@ pour [item for item in values()]
         ('glass* one() -> Unfold[Int] { yield "wrong" }', "Int"),
         ("glass* one() -> Int { yield 1 }", "must be Unfold"),
         ("glass* one() { return 1 }", "bare return"),
-        ("glass* one() { cleanup { yield 1 } finally {} }", "cannot suspend"),
         ("glass* one() { cleanup {} finally { yield 1 } }", "cannot suspend"),
+        (
+            "glass* one() { refill (true) { cleanup { yield 1 } finally { continue } } }",
+            "cannot transfer to an enclosing loop",
+        ),
     ],
 )
 def test_invalid_generator_forms_fail_the_checker(source, diagnostic):

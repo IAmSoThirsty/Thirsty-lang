@@ -623,20 +623,29 @@ The next request resumes the body with its local variables intact. Reaching
 the end or using `return;` finishes the traversal.
 
 ```thirsty
+drink mut closed = 0
 glass* squares(count: Int = 4) -> Unfold[Int] effects [] {
     drink mut n = 0
-    refill (n < count) {
-        yield n * n
-        n = n + 1
+    cleanup {
+        refill (n < count) {
+            yield n * n
+            n = n + 1
+        }
+    } finally {
+        closed = closed + 1
     }
 }
 
 drink values = squares()
+for value in values { break }
+pour closed
 pour [value for value in values thirsty value > 0]
+pour closed
 ```
 
-With `write stdout` allowed, this prints `[1, 4, 9]` on the reference and
-governed Node hosts. A new traversal starts with fresh body locals and the
+With `write stdout` allowed, this prints `1`, `[1, 4, 9]`, and `2` on
+separate lines on both hosts. Each traversal runs the finalizer once.
+A new traversal starts with fresh body locals and the
 same bound arguments and lexical references. Breaking a loop discards that
 traversal. The body runs only as far as needed for the items requested.
 An `Unfold[T]` annotation checks every delivered item, including dynamic
@@ -645,12 +654,23 @@ values, and the checker carries `T` into the consumer.
 Each resumption uses the current run's limits and the combined restrictions
 of the defining scope, the call that created the producer and the consumer.
 Ordinary `spillage` handlers can continue after a recoverable failure.
-A denial or execution stop ends the traversal. A `cleanup` block may finish
-between yields. A yield within the body or finalizer of a `cleanup` block
-is rejected, so every admitted cleanup finishes within one resumption.
-Generator declarations support named functions, regular parameters and
-defaults, and effect bounds. An anonymous generator, a fountain generator
-method, and suspended cleanup remain future work.
+A `cleanup` body can suspend across yields. Reaching the end of the body,
+leaving the traversal with `break` or `return`, and ordinary errors all
+run entered finalizers from the inside out. `continue` in the consuming loop
+keeps the traversal open. A finalizer runs under the same live limits and
+effect restrictions as a pull. During close, ordinary finalizer failures
+unwind through the entered finalizers and reach the consumer. Recovery
+handlers inside an active finalizer still work. If the consumer and finalizer
+both raise ordinary errors during close, the consumer's error reaches its
+handler.
+
+A policy denial or execution stop ends the traversal and skips remaining
+guest finalizers. A terminal failure during close also takes precedence over
+an ordinary error that was already being handled. A finalizer cannot yield.
+A finalizer entered across suspension can use its own loops and cannot
+transfer control to an enclosing loop. Generator declarations support
+named functions, regular parameters and defaults, and effect bounds.
+Anonymous generators and fountain generator methods remain future work.
 
 ## Leaving or skipping a loop
 

@@ -1526,6 +1526,8 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             lines.append(STDIN_RUNTIME)
             reads = True
         lines.extend(["try {", "  __broker('bind');", "  const value = __executeGuest();"])
+        if GeneratorDecl in runtime_features:
+            lines.append("  if (__terminalError) throw __terminalError;")
         if main_expr:
             lines.extend(
                 [
@@ -1533,9 +1535,11 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
                     "  __broker('write', {text: __display(value)});",
                 ]
             )
+        lines.append("} catch (error) {")
+        if GeneratorDecl in runtime_features:
+            lines.append("  error = __terminalError ?? error;")
         lines.extend(
             [
-                "} catch (error) {",
                 (
                     "  console.error(error.executionStop ? error.message : "
                     "error.status === 2 ? 'Governance denied' : 'Governed Node execution failed');"
@@ -2240,7 +2244,9 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     generator = isinstance(stmt, GeneratorDecl)
     body_indent = indent + 1
     if generator:
-        lines.append(f"{prefix}  const __returned = __makeGenerator(function*() {{")
+        lines.append(
+            f"{prefix}  const __returned = __makeGenerator(function*(__cursor) {{"
+        )
         body_indent += 1
     elif result_contract is not None:
         # Complete the body and its finalizers before validating a return.
@@ -2258,6 +2264,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         contract_for=contract_for,
         pure=pure,
         in_function=True,
+        in_generator=generator,
         completion="__result" if guarded else None,
     )
     fallback = "__result" if guarded else "null"
@@ -2293,6 +2300,7 @@ def _js_stmt(
     contract_for=None,
     pure=False,
     in_function=False,
+    in_generator=False,
     completion=None,
     loop_result=None,
 ):
@@ -2316,6 +2324,7 @@ def _js_stmt(
     def scoped(
         body, name=None, binding=None, *, result_slot=completion, level=indent + 1,
         transfer_slot=loop_result,
+        generator_body=in_generator,
     ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
@@ -2331,6 +2340,7 @@ def _js_stmt(
             contract_for=contract_for,
             pure=pure,
             in_function=in_function,
+            in_generator=generator_body,
             completion=result_slot,
             loop_result=transfer_slot,
         )
@@ -2462,6 +2472,7 @@ def _js_stmt(
             "contract_for": contract_for,
             "pure": pure,
             "in_function": in_function,
+            "in_generator": in_generator,
         }
         lines.append(f"{prefix}{{")
         _js_stmt(stmt.initializer, lines, indent + 1, **context)
@@ -2506,7 +2517,8 @@ def _js_stmt(
             # all ordinary failures, and its binding is local to that block.
             name, handler = stmt.handlers[0]
             lines.append(f"{prefix}}} catch (__caught) {{")
-            lines.append(f"{prefix}  if (__isTerminal(__caught)) throw __caught;")
+            closing = " || __cursor.closing" if in_generator else ""
+            lines.append(f"{prefix}  if (__isTerminal(__caught){closing}) throw __caught;")
             if completion is not None:
                 lines.append(f"{prefix}  {remember}null;")
             binding = f"__error_{stmt.span[0]}_{stmt.span[1]}"
@@ -2529,7 +2541,7 @@ def _js_stmt(
             ]
         )
         # Finalizer expressions do not replace the body's implicit result.
-        scoped(stmt.finalizer, result_slot=None, level=indent + 2)
+        scoped(stmt.finalizer, result_slot=None, level=indent + 2, generator_body=False)
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ThrowStmt):
         lines.append(f"{prefix}__raiseGuest({emit(stmt.value)});")

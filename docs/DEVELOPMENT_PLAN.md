@@ -550,8 +550,10 @@ aliases without prefetching or weakening pre-existing mutable constraints.
 Named [generator functions](GENERAL_PURPOSE_LANGUAGE.md#suspended-generator-functions)
 now supply suspended bodies with `glass*` and `yield` on both hosts. They
 reuse `Unfold[T]` delivery checks and run each resumption under the active
-limits and effect restrictions. A general iterator protocol and disposal of
-suspended cleanup frames remain open.
+limits and effect restrictions. Both hosts close entered generator cleanup
+frames on ordinary traversal exit. A terminal denial or stop prevents the
+remaining guest finalizers from running. A general iterator protocol and
+anonymous and fountain generator forms remain open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause
