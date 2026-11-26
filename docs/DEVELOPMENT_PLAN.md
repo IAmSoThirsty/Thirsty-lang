@@ -456,8 +456,10 @@ payload and shape contracts at annotation boundaries and through aliases.
 Reads can produce the payload or none. [Recoverable results](GENERAL_PURPOSE_LANGUAGE.md#recoverable-results)
 carry an immutable success or failure variant on both hosts. Typed bindings
 validate the active payload and keep constraints on mutable aliases. Reference
-governed function proofs include the result projection. Flow-sensitive
-narrowing and definite assignment remain open.
+governed function proofs include the result projection. The shared checker
+[refines branch types](GENERAL_PURPOSE_LANGUAGE.md#type-narrowing-in-branches)
+for immutable optional and Result values, including short-circuit conditions.
+Type refinement beyond branches and definite assignment remain open.
 
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)

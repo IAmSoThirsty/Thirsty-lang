@@ -835,6 +835,54 @@ host, the native value projection records the intrinsic result kind, variant,
 and bounded payload.
 
 
+### Type narrowing in branches
+
+A check against `none` can narrow a known optional value held by an
+immutable binding. The checker uses the narrower type in the corresponding
+`thirsty` branch, `hydrated` branch, or `refill` loop body. It also uses the
+facts established by the left side of `and` or `or` while checking the
+right side.
+
+```thirsty
+glass score(input: Quenched[Int]) -> Int {
+    drink amount = condense input
+    thirsty (amount != none and amount > 0) {
+        return amount + 1
+    }
+    return 0
+}
+
+pour score(quenched(7))
+```
+
+Checking `is_ok` or `is_err` on a known Result held by an immutable binding
+narrows the payload reads. A successful Result can expose its declared
+`value` type in the success branch. A failed Result can expose its declared
+`error` type in the failure branch. `not` and comparisons of these flags
+with Boolean literals select the corresponding branch facts.
+
+A compound condition carries only the facts guaranteed on every route to
+the selected branch. A local declaration that shadows the checked name
+has its own type. Mutable variables, `Any`, and repeated reads such as
+`condense cell` keep their existing types. Use an immutable local to capture
+a value from a mutable container before checking it.
+
+Guard facts stay in the current execution scope. A function or initializer
+can run later, when a captured name resolves to a different binding. The
+checker reports `E013` if a later declaration in an enclosing scope could
+change such a capture. A governed function's implicit exit-time `result`
+binding counts as a later declaration. The same check applies to type names
+resolved when a callable runs or a field contract is enforced. Pass the
+narrowed value as an explicit, typed argument when a nested function needs
+it. Fountain code uses `this.field` for fields and ordinary lexical lookup
+for bare names.
+
+The reference and governed Node hosts share these checker rules. Runtime
+evaluation order, short-circuit behavior, and effect authorization follow
+their existing rules. Assignment analysis and narrowing after a branch
+rejoins the surrounding block remain separate work.
+
+
 ### Function effect bounds
 
 In local development, declare the effects a function may request with
