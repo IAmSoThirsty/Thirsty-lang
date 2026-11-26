@@ -22,6 +22,7 @@ from utf.thirsty_lang.ast import (
     CombineExpr,
     CondenseExpr,
     DefendStrat,
+    DictComprehension,
     DictLiteral,
     DripExpr,
     EnumDecl,
@@ -873,7 +874,7 @@ class Checker:
                 expr,
                 (
                     ArrayLiteral,
-                    ReservoirComprehension,
+                    DictComprehension,
                     DictLiteral,
                     QuenchedLiteral,
                     ReservoirComprehension,
@@ -922,6 +923,15 @@ class Checker:
             return is_assignable(actual.inner_type, expected.inner_type)
         elif isinstance(expr, ArrayLiteral) and isinstance(expected, ReservoirType):
             pairs = [(element, expected.inner_type) for element in expr.elements]
+        elif (
+            isinstance(expr, DictComprehension)
+            and isinstance(actual, DictType)
+            and isinstance(expected, DictType)
+        ):
+            # The map is fresh, but any collection key or value may still be shared.
+            return is_assignable(actual.key_type, expected.key_type) and is_assignable(
+                actual.value_type, expected.value_type
+            )
         elif isinstance(expr, DictLiteral) and isinstance(expected, DictType):
             pairs = [(key, expected.key_type) for key, _ in expr.items]
             pairs += [(value, expected.value_type) for _, value in expr.items]
@@ -1151,7 +1161,9 @@ class Checker:
             ]
         )
 
-    def _check_comprehension(self, expr: ReservoirComprehension) -> ReservoirType:
+    def _check_comprehension(
+        self, expr: ReservoirComprehension | DictComprehension
+    ) -> ReservoirType | DictType:
         element_type = self._check_iteration(expr.iterable)
         self.enter_scope()
         try:
@@ -1165,7 +1177,11 @@ class Checker:
                     self._check_condition(expr.condition)
                     facts, _ = guard_facts(expr.condition)
                 with self._under_guard(facts):
-                    return ReservoirType(self._check_expr(expr.projection))
+                    if isinstance(expr, ReservoirComprehension):
+                        return ReservoirType(self._check_expr(expr.projection))
+                    return DictType(
+                        self._check_expr(expr.key), self._check_expr(expr.value)
+                    )
         finally:
             self.exit_scope()
 
@@ -1955,7 +1971,7 @@ class Checker:
             for element_type in element_types[1:]:
                 elem = unify(elem, element_type)
             return ReservoirType(elem)
-        elif isinstance(expr, ReservoirComprehension):
+        elif isinstance(expr, (ReservoirComprehension, DictComprehension)):
             return self._check_comprehension(expr)
         elif isinstance(expr, DictLiteral):
             key_types = []

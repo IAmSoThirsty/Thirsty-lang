@@ -145,6 +145,17 @@ class DictLiteral(Expr):
 
 
 @dataclass
+class DictComprehension(Expr):
+    """Build an ordered dictionary from a scoped iteration."""
+
+    key: Expr
+    value: Expr
+    variable: str
+    iterable: Expr
+    condition: Expr | None = None
+
+
+@dataclass
 class NewExpr(Expr):
     class_name: str
     args: list

@@ -46,14 +46,19 @@ def validate_defaults(
             raise ValueError(
                 "Receiver is unavailable to a constructor parameter default"
             )
-        if type(node) is ast.ReservoirComprehension:
+        if (
+            type(node) is ast.ReservoirComprehension
+            or type(node) is ast.DictComprehension
+        ):
             inner = blocked.difference((node.variable,))
+            projections = (
+                (node.projection,)
+                if isinstance(node, ast.ReservoirComprehension)
+                else (node.key, node.value)
+            )
+            pending.append((node.iterable, depth + 1, blocked))
             pending.extend(
-                [
-                    (node.iterable, depth + 1, blocked),
-                    (node.condition, depth + 1, inner),
-                    (node.projection, depth + 1, inner),
-                ]
+                (part, depth + 1, inner) for part in (node.condition, *projections)
             )
         elif is_dataclass(node):
             if type(node) not in _DEFAULT_NODES:

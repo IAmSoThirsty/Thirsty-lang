@@ -4,6 +4,7 @@ Evaluates Thirsty-Lang AST programs with full environment scoping,
 governance enforcement, tail-call optimization, and async support.
 """
 
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -28,6 +29,7 @@ from utf.thirsty_lang.ast import (
     CombineExpr,
     CondenseExpr,
     DefendStrat,
+    DictComprehension,
     DictLiteral,
     DripExpr,
     EnumDecl,
@@ -953,9 +955,12 @@ class Interpreter:
                 self.env = old_env
         return result
 
-    def _evaluate_comprehension(self, expr: ReservoirComprehension) -> list:
+    def _evaluate_comprehension(
+        self,
+        expr: ReservoirComprehension | DictComprehension,
+        collect: Callable[[], None],
+    ) -> None:
         iterable = self._evaluate(expr.iterable)
-        values = []
         for item in iterable:
             self._execution_domain.checkpoint(step=True)
             outer = self.env
@@ -963,10 +968,17 @@ class Interpreter:
             self.env.define(expr.variable, item, is_mut=False)
             try:
                 if expr.condition is None or self._evaluate(expr.condition):
-                    values.append(self._evaluate(expr.projection))
+                    collect()
             finally:
                 self.env = outer
-        return values
+
+    def _add_dictionary_entry(
+        self, result: dict, key_expr: Expr, value_expr: Expr
+    ) -> None:
+        key = self._evaluate(key_expr)
+        if key in result:
+            raise ValueError(f"duplicate dictionary key: {key!r}")
+        result[key] = self._evaluate(value_expr)
 
     def _execute_times(self, stmt: TimesStmt) -> object:
         count = self._evaluate(stmt.count)
@@ -2638,16 +2650,26 @@ class Interpreter:
         elif isinstance(expr, CondenseExpr):
             return self._evaluate_condense(expr)
         elif isinstance(expr, ReservoirComprehension):
-            return self._evaluate_comprehension(expr)
+            reservoir_result: list[Any] = []
+            self._evaluate_comprehension(
+                expr, lambda: reservoir_result.append(self._evaluate(expr.projection))
+            )
+            return reservoir_result
+        elif isinstance(expr, DictComprehension):
+            dictionary_result: dict[Any, Any] = {}
+            self._evaluate_comprehension(
+                expr,
+                lambda: self._add_dictionary_entry(
+                    dictionary_result, expr.key, expr.value
+                ),
+            )
+            return dictionary_result
         elif isinstance(expr, ArrayLiteral):
             return [self._evaluate_impl(e) for e in expr.elements]
         elif isinstance(expr, DictLiteral):
-            result = {}
+            result: dict[Any, Any] = {}
             for key_expr, value_expr in expr.items:
-                key = self._evaluate(key_expr)
-                if key in result:
-                    raise ValueError(f"duplicate dictionary key: {key!r}")
-                result[key] = self._evaluate(value_expr)
+                self._add_dictionary_entry(result, key_expr, value_expr)
             return result
         elif isinstance(expr, MemberAccess):
             return self._evaluate_member(expr)

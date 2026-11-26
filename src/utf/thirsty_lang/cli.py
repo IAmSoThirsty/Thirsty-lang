@@ -20,6 +20,7 @@ from utf.thirsty_lang.ast import (
     CallExpr,
     CleanupStmt,
     CondenseExpr,
+    DictComprehension,
     DictLiteral,
     EnumDecl,
     ExprStmt,
@@ -1556,6 +1557,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             {
                 CleanupStmt,
                 CondenseExpr,
+                DictComprehension,
                 DictLiteral,
                 EnumDecl,
                 ForStmt,
@@ -1980,7 +1982,7 @@ def _js_expression_value(
         return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
-    elif guarded and isinstance(expr, ReservoirComprehension):
+    elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
         local_names = {**(names or {}), expr.variable: binding}
@@ -2001,10 +2003,20 @@ def _js_expression_value(
             if expr.condition is not None
             else ""
         )
+        loop = (
+            f"for (const {binding} of __iterate({emit(expr.iterable)}, '{loc}')) {{ "
+            f"__step('{loc}'); {condition}"
+        )
+        if isinstance(expr, DictComprehension):
+            key = emit_iteration(expr.key)
+            value = emit_iteration(expr.value)
+            return (
+                f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
+                f"}} }})(), '{loc}')"
+            )
         return (
             "(() => { const __items = []; "
-            f"for (const {binding} of __iterate({emit(expr.iterable)}, '{loc}')) {{ "
-            f"__step('{loc}'); {condition}__items.push({emit_iteration(expr.projection)}); "
+            f"{loop}__items.push({emit_iteration(expr.projection)}); "
             "} return __items; })()"
         )
     elif guarded and isinstance(expr, LambdaExpr):

@@ -20,6 +20,7 @@ from utf.thirsty_lang.ast import (
     CombineExpr,
     CondenseExpr,
     DefendStrat,
+    DictComprehension,
     DictLiteral,
     DripExpr,
     EnumDecl,
@@ -1295,20 +1296,7 @@ class Parser:
         if not self._check(TokenType.RBRACKET):
             first = self._parse_expr()
             if self._match(TokenType.FOR):
-                variable = self._expect(
-                    TokenType.IDENTIFIER,
-                    "E901",
-                    detail="Expected comprehension variable after 'for'",
-                )
-                self._expect(
-                    TokenType.IN,
-                    "E901",
-                    detail="Expected 'in' after comprehension variable",
-                )
-                iterable = self._parse_expr()
-                condition = (
-                    self._parse_expr() if self._match(TokenType.THIRSTY) else None
-                )
+                variable, iterable, condition = self._parse_comprehension_clauses()
                 self._expect(
                     TokenType.RBRACKET,
                     "E901",
@@ -1316,7 +1304,7 @@ class Parser:
                 )
                 return ReservoirComprehension(
                     projection=first,
-                    variable=variable.lexeme,
+                    variable=variable,
                     iterable=iterable,
                     condition=condition,
                     span=self._span(start),
@@ -1329,16 +1317,42 @@ class Parser:
         )
         return ArrayLiteral(elements=elements, span=self._span(start))
 
-    def _parse_dictionary_literal(self) -> DictLiteral:
-        """Parse a dictionary in expression position; bare statement braces are blocks."""
+    def _parse_comprehension_clauses(self) -> tuple[str, Expr, Expr | None]:
+        variable = self._expect(
+            TokenType.IDENTIFIER,
+            "E901",
+            detail="Expected comprehension variable after 'for'",
+        )
+        self._expect(
+            TokenType.IN, "E901", detail="Expected 'in' after comprehension variable"
+        )
+        iterable = self._parse_expr()
+        condition = self._parse_expr() if self._match(TokenType.THIRSTY) else None
+        return variable.lexeme, iterable, condition
+
+    def _parse_dictionary_literal(self) -> Expr:
+        """Parse dictionary construction in expression position."""
         start = self._advance()
-        entries = []
+        entries: list[tuple[Expr, Expr]] = []
         while not self._check(TokenType.RBRACE) and not self._is_at_end():
             key = self._parse_expr()
             self._expect(
                 TokenType.COLON, "E901", detail="Expected ':' after dictionary key"
             )
             value = self._parse_expr()
+            if not entries and self._match(TokenType.FOR):
+                variable, iterable, condition = self._parse_comprehension_clauses()
+                self._expect(
+                    TokenType.RBRACE, "E901", detail="Expected '}' after comprehension"
+                )
+                return DictComprehension(
+                    key=key,
+                    value=value,
+                    variable=variable,
+                    iterable=iterable,
+                    condition=condition,
+                    span=self._span(start),
+                )
             entries.append((key, value))
             if not self._match(TokenType.COMMA):
                 break

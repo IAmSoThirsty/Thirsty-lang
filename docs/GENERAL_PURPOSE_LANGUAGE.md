@@ -512,6 +512,27 @@ host already admitted retain their own outcomes. Standalone JavaScript
 compilation and Shadow equivalence reject the new syntax until those
 targets model its iteration and result.
 
+## Dictionary comprehensions
+
+A dictionary comprehension uses `key: value` to build ordered entries.
+
+```thirsty
+drink prices = {"apple": 2, "pear": 4, "plum": 6}
+drink selected = {name: prices[name] * 2 for name in prices thirsty prices[name] > 2}
+pour selected["pear"]
+```
+
+This prints `8`. Each selected iteration evaluates its key first. An invalid
+or duplicate key raises an error before that entry's value runs.
+The completed dictionary preserves insertion order. It becomes available
+to the caller when construction succeeds.
+
+Both hosts use their existing dictionary key rules. Governed Node requires
+string keys. The reference host uses its native hashable keys and equality
+rules, including the collision between `1` and `true`. Filters, binding
+scope, effect admission and execution budgets work as in reservoir
+comprehensions.
+
 ## A complete report application
 
 From the repository root:

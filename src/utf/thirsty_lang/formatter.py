@@ -17,6 +17,7 @@ from utf.thirsty_lang.ast import (
     CombineExpr,
     CondenseExpr,
     DefendStrat,
+    DictComprehension,
     DictLiteral,
     DripExpr,
     EnumDecl,
@@ -215,7 +216,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}sip{target}"
 
     elif isinstance(node, AssignStmt):
-        target = format_expr(node.target, 0)
+        target = _format_expression_at_statement_start(node.target)
         value = format_expr(node.value, 0)
         return f"{prefix}{target} = {value}"
 
@@ -224,10 +225,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}import '{node.module_path}'{alias}"
 
     elif isinstance(node, ExprStmt):
-        expression = format_expr(node.expr, 0)
-        if isinstance(node.expr, (CascadeCall, DictLiteral)):
-            expression = f"({expression})"
-        return f"{prefix}{expression}"
+        return f"{prefix}{_format_expression_at_statement_start(node.expr)}"
 
     elif isinstance(node, SecurityBlock):
         body = (
@@ -401,6 +399,14 @@ def _format_arguments(args: list[Expr], names: tuple[str, ...]) -> str:
     return ", ".join(rendered)
 
 
+def _format_expression_at_statement_start(node: Expr) -> str:
+    expression = format_expr(node)
+    # A leading brace starts a block in statement position.
+    if expression.startswith("{") or isinstance(node, CascadeCall):
+        return f"({expression})"
+    return expression
+
+
 def format_expr(node: Expr, precedence: int = 0) -> str:
     """Format an expression node with optional parenthesization."""
     if isinstance(node, LambdaExpr):
@@ -531,13 +537,15 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
     elif isinstance(node, ArrayLiteral):
         return "[" + ", ".join(format_expr(e, 0) for e in node.elements) + "]"
 
-    elif isinstance(node, ReservoirComprehension):
-        projection = format_expr(node.projection, 0)
+    elif isinstance(node, (ReservoirComprehension, DictComprehension)):
         iterable = format_expr(node.iterable, 0)
         condition = (
             f" thirsty {format_expr(node.condition, 0)}" if node.condition else ""
         )
-        return f"[{projection} for {node.variable} in {iterable}{condition}]"
+        clauses = f"for {node.variable} in {iterable}{condition}"
+        if isinstance(node, ReservoirComprehension):
+            return f"[{format_expr(node.projection, 0)} {clauses}]"
+        return f"{{{format_expr(node.key, 0)}: {format_expr(node.value, 0)} {clauses}}}"
 
     elif isinstance(node, DictLiteral):
         return (
