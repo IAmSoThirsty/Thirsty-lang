@@ -688,6 +688,48 @@ Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
 
+### Function effect bounds
+
+In local development, declare the effects a function may request with
+`effects [...]`. The clause comes after the return type or parameter list and
+before any contract predicates.
+
+```thirsty
+glass publish(message: String) effects [write "stdout"] {
+    pour message
+}
+
+glass render(value) effects [] {
+    return "report ready"
+}
+
+publish(render(1))
+```
+
+Each entry names an action and an exact logical target. Supported action
+names are import, read, write, execute, and network. For example,
+`"thirst::fs.write_file_atomic:reports/daily.txt"` names a single file output
+target. A bound accepts at most 32 distinct pairs. An empty list permits
+computation with no governed effects. Omitting the clause adds no bound
+of its own.
+
+A call applies the intersection of the active caller bounds and the
+callable's bound. Aliases, recursion, module exports, and callbacks keep
+the restriction. The reference host also retains it on nested closures
+and applies it to contract predicates. Governed Node enforces the clause
+on functions in its supported compiler subset.
+Imports inside functions are available on the reference host. An effect
+bound for a bundled import uses its exact namespace. For local source
+imports the reference host uses the resolved absolute file path as the
+target, as it does for import policy checks.
+
+The checker rejects directly visible effects such as `write stdout`
+outside the function's bound. Both hosts check actual effect requests,
+including those made through a callback. A denied request terminates the
+run. An effect inside the bound must still pass the applicable TARL and
+authority checks. Build proof manifests record the declared pairs in
+`effect_bound`. Standalone JavaScript and LLVM builds reject this clause.
+
 ### Calendar dates and UTC timestamps
 
 On the reference and governed Node hosts, `thirst::time` provides

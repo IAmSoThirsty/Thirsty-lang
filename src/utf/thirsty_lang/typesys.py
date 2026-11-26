@@ -6,6 +6,8 @@ Base types, generic types, unification, and assignability checking.
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from utf.thirsty_lang.effect_bounds import EffectBound, format_effects
+
 
 class Type:
     """Base class for all types."""
@@ -158,6 +160,7 @@ class TypeVariable(Type):
 class FunctionType(Type):
     param_types: list[Type] = field(default_factory=list)
     return_type: Type = field(default_factory=VoidType)
+    effects: EffectBound | None = None
 
 
 @dataclass(eq=False)
@@ -419,7 +422,8 @@ def _same_type(left: Type, right: Type) -> bool:
         )
     if isinstance(left, FunctionType) and isinstance(right, FunctionType):
         return (
-            len(left.param_types) == len(right.param_types)
+            left.effects == right.effects
+            and len(left.param_types) == len(right.param_types)
             and all(
                 _same_type(a, b)
                 for a, b in zip(left.param_types, right.param_types, strict=True)
@@ -520,6 +524,10 @@ def is_assignable(source: Type, target: Type) -> bool:
                 )
             )
         if isinstance(source, FunctionType) and isinstance(target, FunctionType):
+            if target.effects is not None and (
+                source.effects is None or not source.effects <= target.effects
+            ):
+                return False
             if len(source.param_types) != len(target.param_types):
                 return False
             for sp, tp in zip(source.param_types, target.param_types, strict=True):
@@ -580,7 +588,8 @@ def type_to_string(t: Type) -> str:
     elif isinstance(t, FunctionType):
         params = ", ".join(type_to_string(p) for p in t.param_types)
         ret = type_to_string(t.return_type)
-        return f"({params}) -> {ret}"
+        rendered = format_effects(sorted(t.effects)) if t.effects is not None else ""
+        return f"({params}) -> {ret}{rendered}"
     elif isinstance(t, ConstructorType):
         return f"Constructor[{type_to_string(t.instance_type)}]"
     elif isinstance(t, FunctionUnionType):

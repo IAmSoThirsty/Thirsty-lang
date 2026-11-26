@@ -150,7 +150,7 @@ function __call(fn, args, loc) {
   __callDepth++;
   try {
     const mode = __moduleModes.get(fn);
-    return mode ? __inMode(mode[0], mode[1], () => fn(...args)) : fn(...args);
+    return mode ? __inMode(mode[0], mode[1], () => fn(...args), mode[2]) : fn(...args);
   } finally {
     __callDepth--;
   }

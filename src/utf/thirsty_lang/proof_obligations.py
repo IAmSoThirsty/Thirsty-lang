@@ -801,6 +801,11 @@ def _function_info(stmt: FunctionDecl | GovernedFunctionDecl) -> dict[str, Any]:
         "return_type": stmt.return_type,
         "governed": isinstance(stmt, GovernedFunctionDecl),
     }
+    if stmt.effects is not None:
+        info["effect_bound"] = [
+            {"action": action, "target": target}
+            for action, target in sorted(stmt.effects)
+        ]
     if isinstance(stmt, GovernedFunctionDecl):
         info["contracts"] = {
             "requires": stmt.requires_annotation,

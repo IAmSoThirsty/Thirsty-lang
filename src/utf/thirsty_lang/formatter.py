@@ -64,6 +64,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.effect_bounds import format_effects
 from utf.thirsty_lang.token import TokenType
 
 INDENT = "    "
@@ -129,7 +130,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
             if isinstance(node.body, BlockStmt)
             else format_stmt(node.body, indent + 1)
         )
-        return f"{prefix}glass {node.name}({params}){ret} {{\n{body}\n{prefix}}}"
+        return f"{prefix}glass {node.name}({params}){ret}{format_effects(node.effects)} {{\n{body}\n{prefix}}}"
 
     elif isinstance(node, ClassDecl):
         methods = "\n".join(format_stmt(m, indent + 1) for m in node.methods)
@@ -274,7 +275,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
     elif isinstance(node, GovernedFunctionDecl):
         params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
         ret = f" -> {node.return_type}" if node.return_type else ""
-        clauses = ""
+        clauses = format_effects(node.effects)
         if node.requires_annotation:
             clauses += f" requires {node.requires_annotation}"
         if node.ensures_annotation:

@@ -67,6 +67,7 @@ from utf.thirsty_lang.ast import (
     WhileStmt,
 )
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
+from utf.thirsty_lang.effect_bounds import MAX_EFFECTS, Effect, checked_effects
 from utf.thirsty_lang.token import KEYWORDS, Token, TokenType
 
 
@@ -544,6 +545,41 @@ class Parser:
             module_path=path_token.lexeme, alias=alias, span=self._span(start)
         )
 
+    def _parse_effects(self) -> tuple[Effect, ...] | None:
+        """Parse the contextual clause between a function signature and body."""
+        if not self._check(TokenType.IDENTIFIER) or self._peek().lexeme != "effects":
+            return None
+        start = self._advance()
+        self._expect(TokenType.LBRACKET, detail="Expected '[' after effects")
+        entries: list[Effect] = []
+        if not self._check(TokenType.RBRACKET):
+            while True:
+                if len(entries) >= MAX_EFFECTS:
+                    raise ValueError(
+                        f"An effects clause accepts at most {MAX_EFFECTS} entries"
+                    )
+                action = (
+                    self._advance()
+                    if self._check(TokenType.IMPORT)
+                    else self._expect(
+                        TokenType.IDENTIFIER, detail="Expected effect action"
+                    )
+                )
+                target = self._expect(
+                    TokenType.STRING, detail="Expected quoted effect target"
+                )
+                entries.append((action.lexeme, target.lexeme))
+                if not self._match(TokenType.COMMA):
+                    break
+        self._expect(TokenType.RBRACKET, detail="Expected ']' after effects clause")
+        try:
+            checked_effects(entries)
+        except ValueError as error:
+            self.errors.append(
+                make_error("E901", span=self._span(start), detail=str(error))
+            )
+        return tuple(entries)
+
     def _parse_function_decl(self) -> FunctionDecl | GovernedFunctionDecl:
         start = self._advance()  # glass
         name_token = self._expect(
@@ -553,6 +589,7 @@ class Parser:
         return_type = None
         if self._match(TokenType.ARROW):
             return_type = self._parse_type_name()
+        effects = self._parse_effects()
         # Governance clauses (any order): requires / ensures / invariant.
         clauses = {}
         while self._check(TokenType.REQUIRES, TokenType.ENSURES, TokenType.INVARIANT):
@@ -577,6 +614,7 @@ class Parser:
                 ensures_expr=ens[0],
                 invariant_annotation=inv[1],
                 invariant_expr=inv[0],
+                effects=effects,
                 span=self._span(start),
             )
         return FunctionDecl(
@@ -584,6 +622,7 @@ class Parser:
             params=params,
             return_type=return_type,
             body=body,
+            effects=effects,
             span=self._span(start),
         )
 

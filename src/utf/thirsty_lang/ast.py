@@ -7,6 +7,7 @@ Every node carries a span tuple (line_start, col_start, line_end, col_end).
 from dataclasses import dataclass, field
 from typing import Any
 
+from utf.thirsty_lang.effect_bounds import Effect
 from utf.thirsty_lang.token import TokenType
 
 # === Expressions ===
@@ -381,6 +382,7 @@ class FunctionDecl(Stmt):
     params: list  # list of (name, type_str)
     return_type: str | None  # optional return type annotation
     body: Stmt
+    effects: tuple[Effect, ...] | None = None
 
 
 @dataclass
@@ -432,6 +434,7 @@ class GovernedFunctionDecl(Stmt):
     # Invariant: a predicate enforced at both call entry and exit.
     invariant_annotation: str | None = None
     invariant_expr: Expr | None = None
+    effects: tuple[Effect, ...] | None = None
 
 
 # === Module & Program ===

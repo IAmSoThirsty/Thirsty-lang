@@ -505,11 +505,13 @@ stdout grant ledger shared by both hosts across restarts and independent
 operator stop for new stdout dispatches. Run-generation invalidation,
 required audit under failure and OS isolation remain open.
 
-1. **Effect types and capability attenuation.** Build on implemented runtime
-   gates and pure-call propagation. A function declares read/write/network/execute
-   effects; callbacks and imported closures carry a checked upper bound. Delegation
-   may narrow targets, time, and budgets but cannot manufacture authority. Test
-   higher-order functions, aliases, recursion, and inference failures.
+1. **Effect types and capability attenuation.** Local development implements
+   [exact function effect bounds](GENERAL_PURPOSE_LANGUAGE.md#function-effect-bounds)
+   on the reference and governed Node hosts. A caller and its callees, including
+   callbacks and module exports, operate within the intersection of their bounds.
+   The checker catches directly visible violations, and the hosts enforce the
+   same limit at dispatch. General effect inference, effect parameters for
+   higher-order signatures, and delegation of time and budget limits remain open.
 2. **Authority lifetime as a value property.** Current effects revalidate signed
    identity windows and live issuer trust. Extend this to single-use or affine
    capability handles with explicit transfer/revocation and request-bound receipts.

@@ -69,6 +69,11 @@ from utf.thirsty_lang.ast import (
     WhileStmt,
 )
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
+from utf.thirsty_lang.effect_bounds import (
+    EffectBound,
+    checked_effects,
+    intersect_effects,
+)
 from utf.thirsty_lang.execution import resolve_execution_mode
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -192,6 +197,7 @@ class Checker:
         self._annotation_leaves = annotation_leaves
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
+        self._effect_bound: EffectBound | None = None
         self._requested_mode = mode
         self._allow_ungoverned = allow_ungoverned
         _, self.in_governed_mode = resolve_execution_mode(
@@ -316,7 +322,9 @@ class Checker:
                 if not self.scope.declare(
                     stmt.name,
                     {
-                        "type": FunctionType(param_types, ret_type),
+                        "type": FunctionType(
+                            param_types, ret_type, checked_effects(stmt.effects)
+                        ),
                         "is_mut": False,
                         "kind": "function",
                     },
@@ -432,14 +440,18 @@ class Checker:
         elif isinstance(stmt, ReturnStmt):
             self._check_return_stmt(stmt)
         elif isinstance(stmt, PourStmt):
+            self._check_effect(stmt, "write", "stdout")
             self._check_expr(stmt.value)
         elif isinstance(stmt, SipStmt):
+            self._check_effect(stmt, "read", "stdin")
             self._check_expr(stmt.target)
         elif isinstance(stmt, AssignStmt):
             self._check_assign_stmt(stmt)
         elif isinstance(stmt, SymbolStmt):
             self._check_symbol_stmt(stmt)
         elif isinstance(stmt, ImportStmt):
+            if stmt.module_path.startswith("thirst::"):
+                self._check_effect(stmt, "import", stmt.module_path)
             self._check_import_stmt(stmt)
         elif isinstance(stmt, ExprStmt):
             self._check_expr(stmt.expr)
@@ -501,6 +513,15 @@ class Checker:
                 self._check_block(stmt.canonical_block)
         else:
             self._unsupported(stmt, f"unsupported statement: {type(stmt).__name__}")
+
+    def _check_effect(self, stmt: Stmt, action: str, target: str) -> None:
+        if (
+            self._effect_bound is not None
+            and (action, target) not in self._effect_bound
+        ):
+            self._unsupported(
+                stmt, f"Effect {action} {target} is outside the declared bound"
+            )
 
     def _resolve_type(self, name: str, node: Stmt | Expr | None = None) -> Type:
         primitive = {
@@ -639,13 +660,19 @@ class Checker:
         # returns are unconstrained rather than forced to Void. (review F2)
         old_return_type = self.current_function_return_type
         self.current_function_return_type = ret_type
-        # Check body
-        self._check_block(stmt.body)
-        self.current_function_return_type = old_return_type
-        self.exit_scope()
+        previous_bound = self._effect_bound
+        self._effect_bound = intersect_effects(
+            previous_bound, checked_effects(stmt.effects)
+        )
+        try:
+            self._check_block(stmt.body)
+        finally:
+            self._effect_bound = previous_bound
+            self.current_function_return_type = old_return_type
+            self.exit_scope()
         # Update binding with proper function type
         self.scope.bindings[stmt.name] = {
-            "type": FunctionType(param_types, ret_type),
+            "type": FunctionType(param_types, ret_type, checked_effects(stmt.effects)),
             "is_mut": False,
             "kind": "function",
         }
@@ -1001,6 +1028,7 @@ class Checker:
                 params=stmt.params,
                 return_type=stmt.return_type,
                 body=stmt.body,
+                effects=stmt.effects,
                 span=stmt.span,
             )
         )

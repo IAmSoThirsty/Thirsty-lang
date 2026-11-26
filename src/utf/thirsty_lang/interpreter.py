@@ -74,6 +74,11 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.effect_bounds import (
+    EffectBound,
+    checked_effects,
+    intersect_effects,
+)
 from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
@@ -105,6 +110,7 @@ class _ExecutionFrame:
     governed: bool
     pure: bool
     strict: bool
+    effects: EffectBound | None = None
 
 
 _EXECUTION_FRAMES: ContextVar[tuple[_ExecutionFrame, ...]] = ContextVar(
@@ -125,6 +131,7 @@ def _merge_execution_frames(frames):
                 previous.governed or frame.governed,
                 previous.pure or frame.pure,
                 previous.strict or frame.strict,
+                intersect_effects(previous.effects, frame.effects),
             )
         )
     return tuple(merged.values())
@@ -367,13 +374,14 @@ class Interpreter:
             )
         )
 
-    def _execution_frame(self) -> _ExecutionFrame:
+    def _execution_frame(self, effects: EffectBound | None = None) -> _ExecutionFrame:
         return _ExecutionFrame(
             self,
             self._governance_is_required(),
             self.mode == "pure" or _PURE_EXECUTION.get(),
             self.mode == "strict"
             or any(frame.strict for frame in _EXECUTION_FRAMES.get()),
+            effects,
         )
 
     def _policy_binding_key(self):
@@ -395,10 +403,12 @@ class Interpreter:
             id(self.path_guard),
         )
 
-    def _bind_callable(self, function, frames=None):
+    def _bind_callable(
+        self, function, frames=None, *, effects: EffectBound | None = None
+    ):
         """Retain defining restrictions while adding those of every caller."""
         captured = _merge_execution_frames(
-            (*_EXECUTION_FRAMES.get(), self._execution_frame())
+            (*_EXECUTION_FRAMES.get(), self._execution_frame(effects))
             if frames is None
             else frames
         )
@@ -994,6 +1004,22 @@ class Interpreter:
         frames = _merge_execution_frames(
             (*_EXECUTION_FRAMES.get(), self._execution_frame())
         )
+        if any(
+            frame.effects is not None and (action, target) not in frame.effects
+            for frame in frames
+        ):
+            from utf.tarl.spec import TarlVerdict
+
+            reason = "effect outside declared bound"
+            proof = self._make_decision_proof(
+                source="<fail-closed: effect bound>",
+                context={"action": action, "target": target},
+                verdict=TarlVerdict.DENY,
+                matched_condition="",
+                trace=[{"kind": "effect-bound", "matched": False, "reason": reason}],
+            )
+            self._last_proof = proof
+            raise GovernanceViolation(f"{action} {target}", reason, proof)
         if action != "import" and (
             _PURE_EXECUTION.get() or any(frame.pure for frame in frames)
         ):
@@ -1358,7 +1384,9 @@ class Interpreter:
                 bindings, labels=labels if record_fields else None
             )
 
-    def _make_closure(self, params, body, name="<lambda>", return_type=None):
+    def _make_closure(
+        self, params, body, name="<lambda>", return_type=None, *, effects=None
+    ):
         # Capture the defining environment so the function closes over its
         # lexical scope (enclosing locals), rather than over whatever scope
         # happens to be active at call time.
@@ -1381,10 +1409,12 @@ class Interpreter:
                 self.env = old_env
             return self._accept_container(result, return_type, def_env)
 
-        return self._bind_callable(fn)
+        return self._bind_callable(fn, effects=checked_effects(effects))
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
-        fn = self._make_closure(stmt.params, stmt.body, stmt.name, stmt.return_type)
+        fn = self._make_closure(
+            stmt.params, stmt.body, stmt.name, stmt.return_type, effects=stmt.effects
+        )
         self.env.define(stmt.name, fn, is_mut=False)
         return fn
 
@@ -1790,7 +1820,7 @@ class Interpreter:
             finally:
                 self.env = old_env
 
-        bound = self._bind_callable(fn)
+        bound = self._bind_callable(fn, effects=checked_effects(stmt.effects))
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -2327,17 +2357,20 @@ class Interpreter:
             self.env.define(pname, val, is_mut=False)
             context[pname] = val
         try:
-            if isinstance(func_decl, GovernedFunctionDecl):
-                # Method contracts: DBC enforcement, no cross-mode guard.
-                return self._run_governed(func_decl, context, top_level=False)
-            result = None
-            try:
-                result = self._execute(func_decl.body)
-            except ReturnException as e:
-                result = e.value
-            return self._accept_container(
-                result, func_decl.return_type, declaration_env
-            )
+            with _execution_scope(
+                (self._execution_frame(checked_effects(func_decl.effects)),)
+            ):
+                if isinstance(func_decl, GovernedFunctionDecl):
+                    # Method contracts: DBC enforcement, no cross-mode guard.
+                    return self._run_governed(func_decl, context, top_level=False)
+                result = None
+                try:
+                    result = self._execute(func_decl.body)
+                except ReturnException as e:
+                    result = e.value
+                return self._accept_container(
+                    result, func_decl.return_type, declaration_env
+                )
         finally:
             self.env = old_env
 

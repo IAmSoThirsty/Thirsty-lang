@@ -20,6 +20,7 @@ from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
+from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     WRITE_MODULE,
     WRITE_TARGET_PREFIX,
@@ -188,6 +189,12 @@ def _serve(
         if type(op) is not str:
             raise ValueError("expected an operation name")
         keys = {"op", "policy", "authority"}
+        bound = None
+        if "effects" in request:
+            keys.add("effects")
+            if type(request["effects"]) is not list:
+                raise ValueError("expected an effect bound array")
+            bound = checked_effects(request["effects"])
         if op == "write":
             keys.add("text")
         elif op in ("import", "source-import"):
@@ -268,6 +275,18 @@ def _serve(
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
         return 1
+
+    if (
+        bound is not None
+        and op != "bind"
+        and op not in _JSON_OPS
+        and (action, target) not in bound
+    ):
+        print(
+            f"Governance denied: {action} {target} (effect outside declared bound)",
+            file=stderr,
+        )
+        return 2
 
     runtime = TarlRuntime(policy)
     try:

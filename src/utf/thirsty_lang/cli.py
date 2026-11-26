@@ -1512,6 +1512,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
 
 def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     """Emit declarations and effects into the entry or a fresh module scope."""
+    from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.js_host import bind_expression, collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
 
@@ -1590,6 +1591,12 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             )
         if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
             raise ValueError("Governed JS requires module-scope enum and struct declarations")
+        if isinstance(node, FunctionDecl) and node.effects is not None:
+            if not guarded:
+                raise ValueError(
+                    "An effects clause requires a policy-bound JavaScript host"
+                )
+            checked_effects(node.effects)
         if not guarded and isinstance(node, CallExpr):
             callee = node.callee
             if not isinstance(callee, Identifier) or callee.name not in functions:
@@ -1723,7 +1730,11 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 lines.append("  })();")
                 checked = bind_expression("__returned", result_contract, stmt.span)
                 lines.append(f"  return {checked};")
-            lines.append("});" if guarded else "};")
+            if stmt.effects is not None:
+                bounds = json.dumps(sorted(checked_effects(stmt.effects) or ()))
+                lines.append(f"}}, {bounds});")
+            else:
+                lines.append("});" if guarded else "};")
             lines.append("")
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
             index = local_imports[id(stmt)]
@@ -2414,6 +2425,10 @@ def _transpile_to_llvm_ir(ast) -> str:
             if isinstance(node, IntLiteral) and node.value.bit_length() > 32:
                 raise ValueError("LLVM target requires signed-i32 values")
             if isinstance(node, FunctionDecl):
+                if node.effects is not None:
+                    raise ValueError(
+                        "LLVM target does not support function effect bounds"
+                    )
                 names = [p[0] for p in node.params]
                 if len(names) != len(set(names)):
                     raise ValueError("LLVM target rejects duplicate parameter names")

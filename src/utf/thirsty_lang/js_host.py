@@ -242,21 +242,30 @@ function __raiseGuest(value) {
 function __caughtValue(error) {
   return __thrownValues.has(error) ? __thrownValues.get(error) : error;
 }
-let __pure = false, __strict = false;
+let __pure = false, __strict = false, __effectBound = null;
 const __moduleModes = new WeakMap();
-function __captureMode(fn) {
-  if (__pure || __strict) __moduleModes.set(fn, [__pure, __strict]);
+function __intersectEffects(first, second) {
+  if (first === null) return second;
+  if (second === null || first === second) return first;
+  return new Set(Array.from(first).filter(effect => second.has(effect)));
+}
+function __captureMode(fn, declared = null) {
+  const explicit = declared === null ? null : new Set(declared.map(effect => JSON.stringify(effect)));
+  const bound = __intersectEffects(__effectBound, explicit);
+  if (__pure || __strict || bound !== null) __moduleModes.set(fn, [__pure, __strict, bound]);
   return fn;
 }
-function __inMode(pure, strict, evaluate) {
-  const previousPure = __pure, previousStrict = __strict;
+function __inMode(pure, strict, evaluate, bound = null) {
+  const previousPure = __pure, previousStrict = __strict, previousBound = __effectBound;
   __pure ||= pure;
   __strict ||= strict;
+  __effectBound = __intersectEffects(__effectBound, bound);
   try {
     return evaluate();
   } finally {
     __pure = previousPure;
     __strict = previousStrict;
+    __effectBound = previousBound;
   }
 }
 function __importSource(module, evaluate) {
@@ -268,6 +277,9 @@ function __broker(op, fields = {}) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
+  if (__effectBound !== null) {
+    request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
+  }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
     op === 'read-env' || op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms';
