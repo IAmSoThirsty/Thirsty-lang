@@ -40,8 +40,8 @@ def runner():
 def test_reviewed_inventory_covers_the_shipped_registry():
     assert set(NO_AMBIENT_STDLIB_EXPORTS) == set(STDLIB_MODULES)
     assert set(SENSITIVE_STDLIB_CAPABILITIES) <= set(STDLIB_MODULES)
-    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 58
-    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 43
+    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 78
+    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 44
     assert all(
         isinstance(names, frozenset) for names in NO_AMBIENT_STDLIB_EXPORTS.values()
     )

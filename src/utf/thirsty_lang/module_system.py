@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from utf.thirsty_lang import decimal_value, time_tools
+from utf.thirsty_lang import decimal_value, text_tools, time_tools
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
@@ -103,6 +103,9 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     decimal_value.MODULE: frozenset(
         {"parse", "from_int", "to_int", "divide", "quantize", "format"}
+    ),
+    text_tools.TEXT_MODULE: frozenset(
+        {"split", "join", "replace", "find", "starts_with", "ends_with", "trim"}
     ),
     time_tools.TIME_MODULE: frozenset(
         {
@@ -216,6 +219,18 @@ def validate_stdlib_exports(module_path: str, module: object) -> None:
 # ============================================================
 # Stdlib Namespace Implementations
 # ============================================================
+
+
+def _make_text_module() -> dict:
+    return {
+        "split": text_tools.split,
+        "join": text_tools.join,
+        "replace": text_tools.replace,
+        "find": text_tools.find,
+        "starts_with": text_tools.starts_with,
+        "ends_with": text_tools.ends_with,
+        "trim": text_tools.trim,
+    }
 
 
 def _make_time_module() -> dict:
@@ -1596,6 +1611,7 @@ def _make_toml_module() -> dict:
 
 STDLIB_MODULES = {
     decimal_value.MODULE: decimal_value.exports,
+    text_tools.TEXT_MODULE: _make_text_module,
     "thirst::time": _make_time_module,
     "thirst::crypto": _make_crypto_module,
     "thirst::reservoir": _make_reservoir_module,

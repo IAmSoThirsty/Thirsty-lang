@@ -7,11 +7,18 @@ import re
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
 from utf.thirsty_lang.js_time import TIME_RUNTIME
+from utf.thirsty_lang.text_tools import (
+    MAX_PARTS,
+    MAX_TEXT_BYTES,
+    TEXT_MODULE,
+    WHITE_SPACE,
+)
 from utf.thirsty_lang.time_tools import TIME_MODULE
 
 NODE_MODULES = (
     DECIMAL_MODULE,
     TIME_MODULE,
+    TEXT_MODULE,
     "thirst::collections",
     "thirst::json",
     *(module for module, _ in READ_TARGETS.values()),
@@ -128,7 +135,11 @@ def json_response(operation: str, value: object) -> bytes:
     return response
 
 
-NODE_STDLIB = TIME_RUNTIME + r"""
+NODE_STDLIB = (
+    TIME_RUNTIME
+    + f"const __textMaxBytes = {MAX_TEXT_BYTES}, __textMaxParts = {MAX_PARTS};\n"
+    + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
+    + r"""
 function __member(value, name, loc) {
   if (value instanceof Map) return value.has(name) ? value.get(name) : null;
   const declared = __enumMembers.get(value);
@@ -438,9 +449,105 @@ function __environment() {
     return __readInput('read-env', {value: key, fallback});
   }, 1, 2)]]);
 }
+function __checkTextSize(size) {
+  if (size > __textMaxBytes) throw new RangeError('Text exceeds the UTF-8 byte limit');
+  return size;
+}
+function __textSize(value) {
+  if (typeof value !== 'string') throw new TypeError('Expected a String');
+  __checkTextSize(value.length);
+  // Test well-formedness and charge bounded chunks of input to the host.
+  let size = 0, scanned = 0;
+  for (const point of value) {
+    if ((scanned++ & 255) === 0) __step('text input');
+    const code = point.codePointAt(0);
+    if (code >= 0xd800 && code <= 0xdfff) throw new TypeError('Text contains an invalid Unicode scalar');
+    size = __checkTextSize(size + (code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4));
+  }
+  return size;
+}
+function __splitText(value, separator, count) {
+  if (separator.length === 0) throw new TypeError('Expected a nonempty text separator');
+  if (typeof count !== 'bigint' || count < 0n || count > BigInt(__textMaxBytes)) {
+    throw new RangeError('Expected a text count from 0 to 1048576');
+  }
+  const parts = [], limit = Number(count);
+  let start = 0;
+  while (parts.length < limit) {
+    const next = value.indexOf(separator, start);
+    if (next === -1) break;
+    if (parts.length === __textMaxParts - 1) throw new RangeError('Text exceeds the part limit');
+    __step('text split');
+    parts.push(value.slice(start, next));
+    start = next + separator.length;
+  }
+  parts.push(value.slice(start));
+  return parts;
+}
+function __joinText(parts, separator) {
+  if (!Array.isArray(parts)) throw new TypeError('Expected a list of Strings');
+  if (parts.length > __textMaxParts) throw new RangeError('Text exceeds the part limit');
+  let size = __checkTextSize(__textSize(separator) * Math.max(parts.length - 1, 0));
+  for (const part of parts) {
+    __step('text join');
+    size = __checkTextSize(size + __textSize(part));
+  }
+  return parts.join(separator);
+}
+function __findText(value, needle) {
+  __textSize(value);
+  __textSize(needle);
+  const offset = value.indexOf(needle);
+  if (offset === -1) return -1n;
+  // The public index counts Unicode scalars. indexOf counts UTF-16 units.
+  let index = 0, units = 0;
+  for (const point of value) {
+    if (units === offset) break;
+    units += point.length;
+    index++;
+  }
+  return BigInt(index);
+}
+function __trimText(value) {
+  __textSize(value);
+  let start = 0, end = value.length;
+  while (start < end && __textWhitespace.has(value[start])) start++;
+  while (end > start && __textWhitespace.has(value[end - 1])) end--;
+  return value.slice(start, end);
+}
+function __textModule() {
+  return new Map([
+    ['split', __stdlibFunction((value, separator, count = BigInt(__textMaxBytes)) => {
+      __textSize(value);
+      __textSize(separator);
+      return __splitText(value, separator, count);
+    }, 2, 3)],
+    ['join', __stdlibFunction(__joinText, 2)],
+    ['replace', __stdlibFunction((value, needle, replacement, count = BigInt(__textMaxBytes)) => {
+      const size = __textSize(value), before = __textSize(needle), after = __textSize(replacement);
+      const parts = __splitText(value, needle, count);
+      __checkTextSize(size + (parts.length - 1) * (after - before));
+      return parts.join(replacement);
+    }, 3, 4)],
+    ['find', __stdlibFunction(__findText, 2)],
+    ['starts_with', __stdlibFunction((value, prefix) => {
+      __textSize(value);
+      __textSize(prefix);
+      return value.startsWith(prefix);
+    }, 2)],
+    ['ends_with', __stdlibFunction((value, suffix) => {
+      __textSize(value);
+      __textSize(suffix);
+      return value.endsWith(suffix);
+    }, 2)],
+    ['trim', __stdlibFunction(__trimText, 1)],
+  ]);
+}
+
 const __stdlib = new Map([
   ['thirst::decimal', __decimalModule],
   ['thirst::time', __timeModule],
+  ['thirst::text', __textModule],
   ['thirst::collections', __collections], ['thirst::json', __json],
   ['thirst::fs', __files], ['thirst::env', __environment],
 ]);
@@ -450,3 +557,4 @@ function __importStdlib(module) {
   return __stdlib.get(module)();
 }
 """
+)

@@ -730,6 +730,44 @@ run. An effect inside the bound must still pass the applicable TARL and
 authority checks. Build proof manifests record the declared pairs in
 `effect_bound`. Standalone JavaScript and LLVM builds reject this clause.
 
+### Literal Unicode text tools
+
+On the reference and governed Node hosts, import `"thirst::text"` for
+portable operations on strings. These functions compare exact Unicode
+scalar sequences. Case, normalization, and grapheme cluster segmentation
+remain separate concerns.
+
+```thirsty
+import "thirst::text" as text
+
+glass display_row(raw: String) -> String effects [] {
+    drink fields = text.split(text.trim(raw), "|")
+    return text.join(fields, " / ")
+}
+
+pour display_row("　alpha|🙂|beta　")
+```
+
+| Function | Behavior |
+|---|---|
+| `split(value, separator[, count])` | Split on a nonempty literal separator. Preserve empty fields, including trailing ones. A count limits the number of splits. |
+| `join(parts, separator)` | Join a list of strings with the separator. The separator may be empty. |
+| `replace(value, needle, replacement[, count])` | Replace non-overlapping occurrences of a nonempty literal needle from left to right. Replacement text is copied literally. |
+| `find(value, needle)` | Return the first zero-based Unicode scalar index, or `-1` if absent. The empty needle matches at index zero. |
+| `starts_with(value, prefix)` and `ends_with(value, suffix)` | Return a Boolean for an exact prefix or suffix. An empty prefix or suffix always matches. |
+| `trim(value)` | Remove Unicode 17.0 White_Space scalars from the two ends of a string. Preserve internal spacing and the byte order mark (U+FEFF). |
+
+A supplied count must be an Int from 0 to 1,048,576. Omit it to request all
+matches within the resource limits. Each text argument and result is limited
+to 1 MiB of UTF-8 and must consist of valid Unicode scalars. Split, join, and
+replace process at most 65,536 pieces. Node also charges text validation and
+piece processing against its execution step budget.
+
+Importing the namespace requires TARL admission for `import thirst::text`.
+Subsequent text operations use no ambient resources and can run inside
+`effects []`. A text result sent to stdout still requires `write stdout`.
+
+
 ### Calendar dates and UTC timestamps
 
 On the reference and governed Node hosts, `thirst::time` provides
