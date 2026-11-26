@@ -6,7 +6,7 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from uuid import uuid4
 
@@ -66,6 +66,61 @@ def _existing_file(target: Path, expected: Path, dir_fd: int | None) -> bool:
         if str(target.resolve(strict=True)) != str(expected):
             raise ValueError("Output must use the exact file name")
     return True
+
+
+if sys.platform == "linux":
+
+    @contextmanager
+    def _open_linux_output(parts: tuple[str, ...], expected: Path) -> Iterator[int]:
+        with (
+            js_input._open_linux_directory(parts[:-1], expected.anchor) as parent,
+            ExitStack() as handles,
+        ):
+            js_input._check_input_spelling(parent, expected.parent)
+            try:
+                leaf = os.open(parts[-1], os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+            except FileNotFoundError:
+                fd = os.open(
+                    parts[-1],
+                    os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                    0o666,
+                    dir_fd=parent,
+                )
+                handles.callback(os.close, fd)
+            else:
+                handles.callback(os.close, leaf)
+                identity = os.fstat(leaf)
+                if not stat.S_ISREG(identity.st_mode):
+                    raise ValueError("File output must name a regular file")
+                fd = os.open(f"/proc/self/fd/{leaf}", os.O_WRONLY | os.O_NONBLOCK)
+                handles.callback(os.close, fd)
+                if not os.path.samestat(identity, os.fstat(fd)):
+                    raise ValueError("Output file identity changed")
+            yield fd
+
+
+def write_canonical_file(
+    path: str, data: str, *, before_write: Callable[[], None] | None = None
+) -> int:
+    """Write to the authorized regular file in place using host text encoding."""
+    if not isinstance(data, str):
+        raise TypeError("File output requires text")
+    expected, parts = js_input._canonical_parts(path)
+    if not parts:
+        raise ValueError("File output must name a regular file")
+    if sys.platform == "win32":
+        output = js_input._open_windows(parts, expected.anchor, write=True)
+    elif sys.platform == "linux":
+        output = _open_linux_output(parts, expected)
+    else:
+        raise ValueError("Held file output is unavailable on this host")
+    with output as fd:
+        js_input._check_input_spelling(fd, expected)
+        with os.fdopen(fd, "w", closefd=False) as stream:
+            if before_write is not None:
+                before_write()
+            stream.truncate(0)
+            return stream.write(data)
 
 
 def write_file_atomic(

@@ -359,7 +359,7 @@ def _make_reservoir_module() -> dict:
 
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
-    from utf.thirsty_lang.file_output import write_file_atomic
+    from utf.thirsty_lang.file_output import write_canonical_file, write_file_atomic
     from utf.thirsty_lang.js_input import (
         canonical_exists,
         file_path_string,
@@ -387,7 +387,15 @@ def _make_fs_module() -> dict:
             raise ValueError("read_file input exceeds max_bytes")
         return data.decode("utf-8")
 
-    def write_file(path: str, data: str) -> int:
+    def write_file(
+        path: str,
+        data: str,
+        *,
+        confined_path: str | None = None,
+        before_write: Callable[[], None] | None = None,
+    ) -> int:
+        if confined_path is not None:
+            return write_canonical_file(confined_path, data, before_write=before_write)
         with open(path, "w") as f:
             return f.write(data)
 

@@ -104,11 +104,16 @@ if sys.platform == "win32":
 
     @contextmanager
     def _open_windows(
-        parts: tuple[str, ...], root: str, *, directory: bool | None = False
+        parts: tuple[str, ...],
+        root: str,
+        *,
+        directory: bool | None = False,
+        write: bool = False,
     ) -> Iterator[int]:
-        """Hold a readable file descriptor or a native directory/metadata handle.
+        """Hold a file descriptor or a native directory/metadata handle.
 
-        Passing None accepts either kind of entry and opens attributes only.
+        Directory None opens attributes only. Write mode opens or creates the
+        regular leaf without truncating it.
         """
         import ctypes as c
         import msvcrt
@@ -184,11 +189,13 @@ if sys.platform == "win32":
 
         read_attributes = 0x0080
         read_data_or_list = 0x0001
-        list_directories = read_data_or_list if directory is True else 0
+        write_data = 0x0002
+        list_directories = read_data_or_list if directory is True or write else 0
         synchronize = 0x00100000
         share_read_write = 0x0003
         open_reparse = 0x00200000
         synchronous = 0x0020
+        non_directory = 0x0040
 
         def check(handle: int, directory: bool | None) -> None:
             info = AttributeTag()
@@ -222,7 +229,13 @@ if sys.platform == "win32":
             check(root_handle, directory=True)
             parent = root_handle
             for index, part in enumerate(parts):
-                expected_kind = True if index < len(parts) - 1 else directory
+                leaf = index == len(parts) - 1
+                expected_kind = directory if leaf else True
+                writing = leaf and write
+                if writing and _windows_handle_path(parent) != str(
+                    Path(root).joinpath(*parts[:-1])
+                ):
+                    raise ValueError("Output must use the exact directory names")
                 encoded = part.encode("utf-16-le")
                 buffer = c.create_string_buffer(encoded + b"\x00\x00")
                 name = UnicodeString(
@@ -233,19 +246,21 @@ if sys.platform == "win32":
                 )
                 result = w.HANDLE()
                 status = IoStatusBlock()
-                read_access = read_data_or_list if expected_kind is False else 0
+                data_access = list_directories
+                if expected_kind is False:
+                    data_access = write_data if writing else read_data_or_list
                 code = open_relative(
                     c.byref(result),
-                    read_attributes | synchronize | list_directories | read_access,
+                    read_attributes | synchronize | data_access,
                     c.byref(obj),
                     c.byref(status),
                     None,
                     0,
                     share_read_write,
-                    1,
-                    open_reparse | synchronous,
+                    3 if writing else 1,  # FILE_OPEN_IF / FILE_OPEN
+                    open_reparse | synchronous | (non_directory if writing else 0),
                     None,
-                    0,  # FILE_OPEN
+                    0,
                 )
                 if code != 0 or result.value is None:
                     raise c.WinError(status_to_error(code))
@@ -257,8 +272,9 @@ if sys.platform == "win32":
                 else:
                     try:
                         check(handle, directory=False)
+                        access = os.O_WRONLY if writing else os.O_RDONLY
                         fd = msvcrt.open_osfhandle(
-                            handle, os.O_RDONLY | os.O_BINARY | os.O_NOINHERIT
+                            handle, access | os.O_BINARY | os.O_NOINHERIT
                         )
                     except BaseException:
                         close(handle)

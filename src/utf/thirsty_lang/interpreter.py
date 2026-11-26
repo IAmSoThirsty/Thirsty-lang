@@ -1365,15 +1365,19 @@ class Interpreter:
                     and target_detail != ""
                     else None
                 )
-                if __is_fs and __name in {"read_file", "exists", "list_dir"}:
+                if __is_fs and __name in {"read_file", "exists", "list_dir", "write_file"}:
                     selected = self._gate_capability(
                         __action, target, path=path, freeze_path=True
                     )
-                    return (
-                        __fn(*args, confined_path=selected)
-                        if selected is not None
-                        else __fn(*args)
-                    )
+                    if selected is None:
+                        return __fn(*args)
+                    if __name == "write_file":
+                        return __fn(
+                            *args,
+                            confined_path=selected,
+                            before_write=self._execution_domain.checkpoint,
+                        )
+                    return __fn(*args, confined_path=selected)
 
                 if __is_fs and __name == "write_file_atomic":
 
@@ -2040,7 +2044,7 @@ class Interpreter:
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
         brokered on the canonical path. Guarded reads, existence checks,
-        directory listings, atomic writes and local source imports use held
+        directory listings, file writes and local source imports use held
         handles for the authorized name. Other filesystem adapters retain
         the canonical check before dispatch. With no guard, file operation
         targets keep their operation-prefixed form."""

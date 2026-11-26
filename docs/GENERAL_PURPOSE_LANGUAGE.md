@@ -837,8 +837,8 @@ all guarded frames. On Linux and Windows, `read_file` then opens that name
 through held directory handles, refuses links during the open, and reads the
 regular file through its held handle. The example caps the input at 1 MiB.
 Concurrent writers can still change the file's contents. Atomic output uses a
-held parent directory. The remaining legacy writer and directory mutations
-use the path guard's canonical check before dispatch.
+held parent directory. Directory mutations use the path guard's canonical
+check before dispatch.
 
 For a mixed-action policy with an automatically derived context schema,
 use the canonical `target` condition above. Referencing `within_root` makes
@@ -1551,6 +1551,30 @@ arguments and returns as well as typed collection members and struct fields.
 Format decimals as text before writing JSON or passing a decimal value to a
 TARL context. The import requires an `import thirst::decimal` policy grant.
 Arithmetic has no ambient effects, so pure modules can perform it.
+
+### Guarded in-place text output
+
+This reference-host program writes a report in an existing `outputs` directory.
+
+```thirsty
+import "thirst::fs" as fs
+fs.write_file("outputs/report.txt", "verified report")
+```
+
+With `thirsty run save.thirsty --policy save.tarl --path-guard-root outputs`,
+allow the `thirst::fs` import and `write` on the destination's canonical
+absolute path. The guarded writer opens that name through held handles on
+Linux and Windows. It checks the opened file before truncating it, refuses
+links encountered during the open, and creates a new regular file when the
+destination is missing. Windows needs OS list access on the containing
+directory and its ancestors.
+
+`write_file` uses the host's text encoding and newline translation, returns
+the character count, and rewrites an existing regular file in place. A
+cancellation observed before truncation preserves existing bytes. Opening
+a missing destination creates a file, so a later cancellation can leave it
+empty. A write already in progress can finish or leave partial output. Use
+`write_file_atomic` when readers need to see a complete publication.
 
 ### Atomic file output
 
