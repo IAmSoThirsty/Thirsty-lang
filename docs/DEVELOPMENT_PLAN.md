@@ -488,6 +488,12 @@ The parity fixture calculates a report in a pure imported module, uses the
 same V2 project lock on both hosts, and publishes the result through a
 separately authorized file target.
 
+Both hosts support proleptic Gregorian dates and exact Unix-microsecond
+conversion for explicit UTC and fixed-offset timestamps. Pure calendar
+calculations require import permission. Live clock adapters use distinct
+TARL read targets for UTC text and epoch milliseconds. Time zone database
+support and deterministic replay of live inputs remain separate work.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

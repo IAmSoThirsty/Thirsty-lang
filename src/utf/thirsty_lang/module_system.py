@@ -11,11 +11,11 @@ import secrets
 import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from utf.thirsty_lang import decimal_value
+from utf.thirsty_lang import decimal_value, time_tools
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
@@ -104,7 +104,17 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     decimal_value.MODULE: frozenset(
         {"parse", "from_int", "to_int", "divide", "quantize", "format"}
     ),
-    "thirst::time": frozenset(),
+    time_tools.TIME_MODULE: frozenset(
+        {
+            "add_days",
+            "add_months",
+            "days_between",
+            "weekday",
+            "parse_instant",
+            "format_instant",
+            "utc_date",
+        }
+    ),
     "thirst::crypto": frozenset(
         {
             "sha256",
@@ -209,20 +219,15 @@ def validate_stdlib_exports(module_path: str, module: object) -> None:
 
 
 def _make_time_module() -> dict:
-    """thirst::time — Time utilities."""
-
-    def now() -> str:
-        return datetime.now(UTC).isoformat()
-
-    def epoch_ms() -> int:
-        return int(time.time() * 1000)
+    """thirst::time — Calendar operations and governed host-clock effects."""
 
     def sleep(seconds: float) -> None:
         time.sleep(seconds)
 
     return {
-        "now": now,
-        "epoch_ms": epoch_ms,
+        **time_tools.CALENDAR_EXPORTS,
+        "now": time_tools.now,
+        "epoch_ms": time_tools.epoch_ms,
         "sleep": sleep,
     }
 

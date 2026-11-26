@@ -6,9 +6,12 @@ import re
 
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
+from utf.thirsty_lang.js_time import TIME_RUNTIME
+from utf.thirsty_lang.time_tools import TIME_MODULE
 
 NODE_MODULES = (
     DECIMAL_MODULE,
+    TIME_MODULE,
     "thirst::collections",
     "thirst::json",
     *(module for module, _ in READ_TARGETS.values()),
@@ -125,7 +128,7 @@ def json_response(operation: str, value: object) -> bytes:
     return response
 
 
-NODE_STDLIB = r"""
+NODE_STDLIB = TIME_RUNTIME + r"""
 function __member(value, name, loc) {
   if (value instanceof Map) return value.has(name) ? value.get(name) : null;
   const declared = __enumMembers.get(value);
@@ -437,6 +440,7 @@ function __environment() {
 }
 const __stdlib = new Map([
   ['thirst::decimal', __decimalModule],
+  ['thirst::time', __timeModule],
   ['thirst::collections', __collections], ['thirst::json', __json],
   ['thirst::fs', __files], ['thirst::env', __environment],
 ]);

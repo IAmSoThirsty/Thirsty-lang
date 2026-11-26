@@ -270,7 +270,7 @@ function __broker(op, fields = {}) {
   const request = {op, authority: __authority, policy: __policy, ...fields};
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
-    op === 'read-env' || op === 'write-file';
+    op === 'read-env' || op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms';
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');
@@ -311,6 +311,12 @@ function __brokerResult(op, reply, result) {
         return BigInt(value);
       }
       if (typeof value !== 'string') throw new Error('Expected a text reply');
+      if (op === 'clock-epoch-ms') {
+        if (!/^-?(?:0|[1-9][0-9]{0,18})$/.test(value) || value.trim() !== value) {
+          throw new Error('Invalid epoch milliseconds reply');
+        }
+        return BigInt(value);
+      }
       return value;
     } catch {
       __failTerminal('Invalid private broker response');

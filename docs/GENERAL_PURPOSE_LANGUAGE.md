@@ -688,6 +688,32 @@ Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
 
+### Calendar dates and UTC timestamps
+
+On the reference and governed Node hosts, `thirst::time` provides
+Gregorian calendar arithmetic for years 0001 through 9999.
+`add_days(date, count)` shifts by days. `add_months(date, count)` shifts by
+months and clamps the day to the last valid day of the result month.
+`days_between(first, last)` returns the signed day difference, and
+`weekday(date)` returns 1 for Monday through 7 for Sunday.
+Dates use the exact `YYYY-MM-DD` spelling.
+
+`parse_instant(text)` converts a timestamp into an `Int` count of Unix
+microseconds. The format is `YYYY-MM-DDTHH:MM:SS` with up to six
+fractional digits and an explicit `Z` or numeric offset such as `+01:30`.
+Use `format_instant(micros)` for UTC text with six fractional digits and
+`utc_date(micros)` for the UTC calendar date. The supported timeline uses
+ordinary seconds 00 through 59 and fixed offsets, and the resulting UTC
+instant must fall within the supported years.
+
+Calendar calculations require the module import grant. They use their
+arguments as inputs and can run in pure modules. `now()` reads the live
+UTC clock as text, and `epoch_ms()` reads it as an integer count of Unix
+milliseconds. These operations require separate TARL `read` permissions
+for `thirst::time.now` and `thirst::time.epoch_ms`. Passing a clock
+function through an alias or an imported module retains its pure-scope
+restrictions. The reference host retains its existing `sleep` operation.
+
 ### Exact decimal arithmetic
 
 Import `thirst::decimal` to work with immutable `Decimal` values on the
