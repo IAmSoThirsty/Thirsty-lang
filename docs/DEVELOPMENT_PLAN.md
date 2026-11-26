@@ -457,7 +457,10 @@ checks compare both hosts for signed strides, Unicode, shallow aliases and
 policy denial during a bound. The binary-record fixture exercises immutable
 tuples, byte ranges, strict UTF-8 conversions, tuple serialization and a
 denied collections import. The Node runtime charges sequence copying and
-encoding to the same step budget as the surrounding code.
+encoding to the same step budget as the surrounding code. The nominal
+record fixtures use module-scope structs, enums and constructor aliases
+with the same checked fields on both hosts. They exercise writes through
+`Any`, declaration identity in shared collections, and stdout denial.
 
 ## Distinctive security features worth pursuing
 

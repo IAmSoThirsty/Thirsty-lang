@@ -220,6 +220,44 @@ assert.equal(__brokerResult('json-parse', true, outcome(0, '["int","123"]')), 12
     )
 
 
+def test_nominals_are_private_and_compound_record_checks_are_atomic(tmp_path):
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const State = __defineEnum('State', 'State@1:1', ['Ready', 'Queued'], '1:1');
+const Peer = __defineEnum('State', 'State@2:1', ['Ready'], '2:1');
+const ready = __member(State, 'Ready', '3:1');
+const peer = __member(Peer, 'Ready', '4:1');
+const stateType = ['Nominal', 'State@1:1'];
+assert.equal(State('Ready'), ready);
+assert.equal(State(ready), ready);
+assert.equal(__display(ready), 'State.Ready');
+assert.equal(__equal(ready, peer), false);
+assert.throws(() => State(peer), /valid State/);
+assert.throws(() => __member(State, 'variants', '4:2'), /no variant/);
+const Record = __defineStruct('Record', 'Record@5:1', [
+  ['states', ['Reservoir', stateType]], ['count', 'Int']
+], '5:1');
+const a = [ready];
+assert.throws(() => Record(a, 'wrong'), /requires Int/);
+__set(peer, a, 0n, '6:1');  // Failure attached no check to the alias.
+assert.throws(() => Record(a, 2n), /requires State/);
+__set(ready, a, 0n, '7:1');
+const record = Record(a, 2n);
+assert.equal(__member(record, 'states', '8:1'), a);
+assert.equal(__equal(record, Record([ready], 2n)), true);
+assert.throws(() => __set(peer, a, 0n, '9:1'), /requires State/);
+assert.throws(() => __setMember('bad', record, 'count', '10:1'), /requires Int/);
+assert.throws(() => __setMember(1n, record, 'unknown', '11:1'), /no field/);
+assert.throws(() => __setMember(1n, ready, 'count', '12:1'), /requires a struct/);
+assert.equal(__setMember(3n, record, 'count', '13:1'), 3n);
+assert.equal(__member(record, 'count', '14:1'), 3n);
+assert.throws(() => __member(record, 'schema', '15:1'), /no field/);
+""",
+    )
+
+
 def test_failed_write_preserves_alias_and_writable_type(tmp_path):
     run_node_probe(
         tmp_path,

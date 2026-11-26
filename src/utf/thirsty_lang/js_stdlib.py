@@ -125,8 +125,18 @@ def json_response(operation: str, value: object) -> bytes:
 
 NODE_STDLIB = r"""
 function __member(value, name, loc) {
-  if (!(value instanceof Map)) throw new TypeError(loc + ': member access requires a dictionary');
-  return value.has(name) ? value.get(name) : null;
+  if (value instanceof Map) return value.has(name) ? value.get(name) : null;
+  const declared = __enumMembers.get(value);
+  if (declared) {
+    if (!declared.variants.has(name)) throw new Error(loc + ': ' + declared.name + ' has no variant ' + name);
+    return declared.variants.get(name);
+  }
+  const nominal = __nominalValues.get(value);
+  if (nominal?.record) {
+    if (!nominal.record.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
+    return nominal.record.get(name);
+  }
+  throw new TypeError(loc + ': member access requires a dictionary, struct, or enum constructor');
 }
 function __call(fn, args, loc) {
   if (typeof fn !== 'function') throw new TypeError(loc + ': expected a callable');

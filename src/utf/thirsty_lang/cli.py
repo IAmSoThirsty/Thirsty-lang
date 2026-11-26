@@ -20,6 +20,7 @@ from utf.thirsty_lang.ast import (
     CallExpr,
     CleanupStmt,
     DictLiteral,
+    EnumDecl,
     ExprStmt,
     FloatLiteral,
     ForStmt,
@@ -29,12 +30,14 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     IntLiteral,
     MemberAccess,
+    NewExpr,
     NoneLiteral,
     PourStmt,
     ReturnStmt,
     SliceExpr,
     SpillageStmt,
     StringLiteral,
+    StructDecl,
     Subscript,
     ThrowStmt,
     UnaryOp,
@@ -1406,13 +1409,16 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             {
                 CleanupStmt,
                 DictLiteral,
+                EnumDecl,
                 ForStmt,
                 IfStmt,
                 ImportStmt,
                 MemberAccess,
+                NewExpr,
                 PourStmt,
                 SliceExpr,
                 SpillageStmt,
+                StructDecl,
                 Subscript,
                 ThrowStmt,
                 WhileStmt,
@@ -1425,9 +1431,12 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         )
         lines.append("function __executeGuest() {")
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
-    if guarded:
-        functions.update(NODE_BUILTINS)
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
+    nominal_tags = {
+        id(stmt): f"{stmt.name}@{stmt.span[0]}:{stmt.span[1]}"
+        for stmt in ast.stmts
+        if guarded and isinstance(stmt, (EnumDecl, StructDecl))
+    }
 
     visited = 0
 
@@ -1444,12 +1453,11 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             raise ValueError(
                 f"Governed JS does not support import {node.module_path!r} at this location"
             )
-        if isinstance(node, CallExpr):
+        if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
+            raise ValueError("Governed JS requires module-scope enum and struct declarations")
+        if not guarded and isinstance(node, CallExpr):
             callee = node.callee
-            if not (
-                (isinstance(callee, Identifier) and callee.name in functions)
-                or (guarded and isinstance(callee, MemberAccess))
-            ):
+            if not isinstance(callee, Identifier) or callee.name not in functions:
                 raise ValueError("JS target only supports calls to modeled functions")
         if dataclasses.is_dataclass(node):
             for field in dataclasses.fields(node):
@@ -1464,7 +1472,9 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     def validate_scope(statements, names=()):
         seen = set(names)
         for stmt in statements:
-            if isinstance(stmt, (VariableDecl, FunctionDecl, ImportStmt)):
+            if isinstance(
+                stmt, (VariableDecl, FunctionDecl, ImportStmt, EnumDecl, StructDecl)
+            ):
                 name = (
                     (stmt.alias or stmt.module_path)
                     if isinstance(stmt, ImportStmt)
@@ -1482,6 +1492,20 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
+    resolved = {}
+    if nominal_tags:
+        from utf.thirsty_lang.checker import Checker
+
+        if Checker(annotation_leaves=resolved).check_all(ast):
+            raise ValueError("Governed JS nominal declarations must pass type checking")
+
+    def contract_for(stmt, annotation, *, field=False):
+        return collection_contract(
+            annotation,
+            leaves=resolved.get((id(stmt), annotation)),
+            nominal_tags=nominal_tags,
+            field=field,
+        )
 
     # Track main expression
     main_expr = None
@@ -1493,7 +1517,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
 
     def bindings(statements):
         return {
-            s.name: collection_contract(s.var_type)
+            s.name: contract_for(s, s.var_type)
             for s in statements
             if isinstance(s, VariableDecl)
         }
@@ -1501,7 +1525,23 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     globals_ = bindings(ast.stmts) if guarded else None
     # Generate main execution
     for stmt in ast.stmts:
-        if type(stmt) is FunctionDecl:
+        if isinstance(stmt, (EnumDecl, StructDecl)):
+            loc = f"{stmt.span[0]}:{stmt.span[1]}"
+            if isinstance(stmt, EnumDecl):
+                definition = "__defineEnum"
+                entries = stmt.variants
+            else:
+                definition = "__defineStruct"
+                entries = [
+                    (name, contract_for(stmt, annotation, field=True))
+                    for name, annotation in stmt.fields
+                ]
+            lines.append(f"__step('{loc}');")
+            args = ", ".join(
+                json.dumps(item) for item in (stmt.name, nominal_tags[id(stmt)], entries, loc)
+            )
+            lines.append(f"const {_js_name(stmt.name)} = {definition}({args});")
+        elif type(stmt) is FunctionDecl:
             # Source-order initialization matches interpreter closure binding;
             # JS function declarations would incorrectly hoist availability.
             params = ", ".join(_js_name(p[0]) for p in stmt.params)
@@ -1519,14 +1559,14 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 local = dict(globals_)
                 arguments = []
                 for name, annotation in stmt.params:
-                    contract = collection_contract(annotation)
+                    contract = contract_for(stmt, annotation)
                     local[name] = contract
                     if contract is not None:
                         arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
                 if arguments:
                     loc = f"{stmt.span[0]}:{stmt.span[1]}"
                     lines.append(f"  __bindValues([{', '.join(arguments)}], '{loc}');")
-                result_contract = collection_contract(stmt.return_type)
+                result_contract = contract_for(stmt, stmt.return_type)
             body_indent = 1
             if result_contract is not None:
                 # Validate the return at the call boundary. The body can no
@@ -1542,6 +1582,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 indent=body_indent,
                 contracts=local,
                 names={} if guarded else None,
+                contract_for=contract_for,
                 pure=pure,
                 in_function=True,
                 completion="__result" if guarded else None,
@@ -1555,7 +1596,9 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             lines.append("};")
             lines.append("")
         else:
-            _js_stmt(stmt, lines, indent=0, contracts=globals_, pure=pure)
+            _js_stmt(
+                stmt, lines, indent=0, contracts=globals_, contract_for=contract_for, pure=pure
+            )
             lines.append("")
 
     if guarded:
@@ -1591,6 +1634,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
 
 _JS_PRIMITIVES = """'use strict';
 const __immutableSequences = new WeakMap();
+const __nominalValues = new WeakMap();
 function __display(v, active = new Set(), quoted = false) {
   if (v === null) return 'None';
   if (v instanceof Error) return v.message;
@@ -1598,6 +1642,8 @@ function __display(v, active = new Set(), quoted = false) {
   if (v === false) return 'False';
   if (Object.is(v, -0)) return '-0.0';
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
+  const nominal = __nominalValues.get(v);
+  if (nominal) return __displayNominal(v, nominal, active);
   const immutable = __immutableSequences.get(v);
   if (immutable) return __displayImmutable(v, immutable, active);
   const list = Array.isArray(v);
@@ -1615,6 +1661,8 @@ function __display(v, active = new Set(), quoted = false) {
   return String(v);
 }
 function __equal(a, b) {
+  const nominalA = __nominalValues.get(a), nominalB = __nominalValues.get(b);
+  if (nominalA || nominalB) return __equalNominal(nominalA, nominalB);
   const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
   if (left || right) return __equalImmutable(left, right);
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => __equal(v, b[i]));
@@ -1840,8 +1888,11 @@ def _js_expression_value(expr, names, *, guarded):
         if expr.op == TokenType.NOT:
             return f"(!__truth({emit(expr.operand)}))"
         raise ValueError(f"JS target does not support unary operator {expr.op.name}")
-    elif isinstance(expr, CallExpr):
-        callee = emit(expr.callee)
+    elif isinstance(expr, (CallExpr, NewExpr)):
+        if isinstance(expr, NewExpr):
+            callee = (names or {}).get(expr.class_name, _js_name(expr.class_name))
+        else:
+            callee = emit(expr.callee)
         args = ", ".join(emit(a) for a in expr.args)
         if guarded:
             loc = f"{expr.span[0]}:{expr.span[1]}"
@@ -1857,12 +1908,13 @@ def _js_stmt(
     *,
     contracts=None,
     names=None,
+    contract_for=None,
     pure=False,
     in_function=False,
     completion=None,
 ):
     """Convert a Thirsty-Lang statement to JS."""
-    from utf.thirsty_lang.js_host import bind_expression, collection_contract
+    from utf.thirsty_lang.js_host import bind_expression
 
     prefix = "  " * indent
     loc = f"{stmt.span[0]}:{stmt.span[1]}"
@@ -1885,6 +1937,7 @@ def _js_stmt(
             level,
             contracts=child_contracts,
             names=child_names,
+            contract_for=contract_for,
             pure=pure,
             in_function=in_function,
             completion=result_slot,
@@ -1917,7 +1970,7 @@ def _js_stmt(
         if names is not None:
             binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
             names[stmt.name] = binding
-            contracts[stmt.name] = collection_contract(stmt.var_type)
+            contracts[stmt.name] = contract_for(stmt, stmt.var_type)
         if contracts is not None and stmt.init_expr is not None:
             value = bind_expression(value, contracts.get(stmt.name), stmt.span)
         kind = "let" if stmt.is_mut else "const"
@@ -1928,6 +1981,16 @@ def _js_stmt(
             value = bind_expression(value, contracts.get(stmt.target.name), stmt.span)
         target = _js_expression(stmt.target, names)
         lines.append(f"{prefix}{remember}{target} = {value};")
+    elif (
+        contracts is not None
+        and isinstance(stmt, AssignStmt)
+        and isinstance(stmt.target, MemberAccess)
+    ):
+        target = stmt.target
+        name = json.dumps(target.member)
+        lines.append(
+            f"{prefix}{remember}__setMember({emit(stmt.value)}, {emit(target.obj)}, {name}, '{loc}');"
+        )
     elif (
         contracts is not None
         and isinstance(stmt, AssignStmt)

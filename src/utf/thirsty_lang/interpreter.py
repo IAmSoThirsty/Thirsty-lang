@@ -1476,6 +1476,7 @@ class Interpreter:
             "float": lambda v: type(v) in (int, float),
             "bool": lambda v: type(v) is bool,
             "string": lambda v: isinstance(v, str),
+            "void": lambda v: v is None,
             "any": lambda v: True,
         }
         primitive = primitive_types.get(annotation.lower())

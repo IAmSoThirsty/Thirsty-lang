@@ -18,8 +18,10 @@ from utf.thirsty_lang.js_stdlib import (
 )
 from utf.thirsty_lang.typesys import (
     DictType,
+    EnumType,
     ReservoirType,
     StringType,
+    StructType,
     Type,
     type_from_name,
 )
@@ -28,17 +30,32 @@ _SCALARS = {"Any", "Int", "Float", "Bool", "String", "Void"}
 _CollectionContract = tuple[str, "str | _CollectionContract"]
 
 
-def collection_contract(annotation: str | None) -> _CollectionContract | None:
-    """Encode a writable type for the governed Node runtime."""
-    if annotation is None or annotation in _SCALARS:
-        return None
+def collection_contract(
+    annotation: str | None,
+    *,
+    leaves: dict[str, Type] | None = None,
+    nominal_tags: dict[int, str] | None = None,
+    field: bool = False,
+) -> _CollectionContract | str | None:
+    """Encode a writable type or a checked struct field for governed Node."""
+    if annotation is None:
+        return "Any" if field else None
     unsupported = f"Governed JS does not support annotation {annotation!r}"
 
-    def require_known_leaf(name: str) -> None:
+    def require_known_leaf(name: str) -> Type | None:
+        descriptor = (leaves or {}).get(name)
+        if descriptor is not None:
+            return descriptor
         if name not in _SCALARS:
             raise ValueError(unsupported)
+        return None
 
     def encode(descriptor: Type) -> _CollectionContract | str:
+        if isinstance(descriptor, (EnumType, StructType)):
+            tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
+            if tag is None:
+                raise ValueError(unsupported)
+            return ("Nominal", tag)
         if isinstance(descriptor, ReservoirType):
             return ("Reservoir", encode(descriptor.inner_type))
         if isinstance(descriptor, DictType) and isinstance(
@@ -53,11 +70,17 @@ def collection_contract(annotation: str | None) -> _CollectionContract | None:
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
     contract = encode(type_from_name(annotation, require_known_leaf))
-    return None if isinstance(contract, str) else contract
+    if field:
+        return contract
+    # The reference runtime checks ordinary collection bindings. Scalar
+    # field checks are performed at construction and mutation instead.
+    return (
+        contract if isinstance(contract, tuple) and contract[0] != "Nominal" else None
+    )
 
 
 def bind_expression(
-    value: str, contract: _CollectionContract | None, span: tuple
+    value: str, contract: _CollectionContract | str | None, span: tuple
 ) -> str:
     if contract is None:
         return value
@@ -263,6 +286,7 @@ function __matches(value, type) {
 function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
+  if (kind === 'Nominal') return member.split('@', 1)[0];
   const prefix = kind === 'Dict' ? 'Dict[String, ' : 'Reservoir[';
   return prefix + __contractName(member) + ']';
 }
@@ -282,6 +306,12 @@ function __bindValues(bindings, loc, mutate) {
     if (++visits > 100000 || depth > 64) throw new RangeError(loc + ': mutable contract validation limit exceeded');
     if (!Array.isArray(expected)) {
       if (!__matches(value, expected)) throw new TypeError(loc + ': typed value requires ' + expected);
+      return;
+    }
+    if (expected[0] === 'Nominal') {
+      if (__nominalValues.get(value)?.tag !== expected[1]) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
       return;
     }
     const list = expected[0] === 'Reservoir';
@@ -307,6 +337,66 @@ function __bindValues(bindings, loc, mutate) {
 function __bindCollection(value, contract, loc) {
   __bindValues([[value, contract]], loc);
   return value;
+}
+const __enumMembers = new WeakMap();
+function __defineEnum(name, tag, names, loc) {
+  const variants = new Map();
+  for (const variant of names) {
+    __step(loc);
+    const value = Object.freeze(Object.create(null));
+    __nominalValues.set(value, {name, tag, variant});
+    variants.set(variant, value);
+  }
+  const constructor = __stdlibFunction(value => {
+    if (__nominalValues.get(value)?.tag === tag) return value;
+    if (!variants.has(value)) throw new TypeError('Not a valid ' + name + ' value');
+    return variants.get(value);
+  }, 1);
+  __enumMembers.set(constructor, {name, variants});
+  return constructor;
+}
+function __defineStruct(name, tag, fields, loc) {
+  const schema = new Map(fields);
+  return __stdlibFunction((...args) => {
+    const bindings = fields.map(([, type], index) => [args[index], type]);
+    __bindValues(bindings, loc);
+    const value = Object.freeze(Object.create(null));
+    const record = new Map(fields.map(([field], index) => [field, args[index]]));
+    __nominalValues.set(value, {name, tag, schema, record});
+    return value;
+  }, fields.length);
+}
+function __setMember(value, target, name, loc) {
+  if (target instanceof Map) return __set(value, target, name, loc);
+  const nominal = __nominalValues.get(target);
+  if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
+  if (!nominal.schema.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
+  __bindValues([[value, nominal.schema.get(name)]], loc, () => nominal.record.set(name, value));
+  return value;
+}
+function __displayNominal(value, nominal, active) {
+  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+  if (active.has(value)) return nominal.name + '(...)';
+  active.add(value);
+  const parts = [];
+  for (const [name, item] of nominal.record) {
+    __step('struct display');
+    const text = typeof item === 'string' ? __quotedSequence(item) : __display(item, active, true);
+    parts.push(name + '=' + text);
+  }
+  active.delete(value);
+  return nominal.name + '(' + parts.join(', ') + ')';
+}
+function __equalNominal(left, right) {
+  if (!left || !right || left.tag !== right.tag) return false;
+  if (left === right) return true;
+  if (!left.record || !right.record) return false;
+  for (const [name, value] of left.record) {
+    __step('struct equality');
+    const other = right.record.get(name);
+    if (value !== other && !__equal(value, other)) return false;
+  }
+  return true;
 }
 function __stringKey(key, loc) {
   if (typeof key !== 'string') throw new TypeError(loc + ': dictionary key requires String');

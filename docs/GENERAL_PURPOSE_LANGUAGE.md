@@ -688,6 +688,19 @@ Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
 
+Governed Node supports module-scope `struct` and `enum` declarations.
+Constructors can be called directly, through a callable alias, or with
+`new`. An enum variant belongs to its declaration even if another enum
+uses the same variant name. Enum names reserved by the reference
+representation are rejected. A struct checks every field before construction
+and checks later writes, including through `Any` aliases. Writable
+collections preserve the checked declaration identity of their elements.
+An immutable, checked constructor alias can appear in a field or
+collection type. Mutable constructor variables remain callable.
+Struct fields support scalar types, nominal types, and the governed Node
+list and string-keyed dictionary contracts. Select individual fields
+for portable output or JSON.
+
 Other statements, namespaces and host calls require support before a build can
 emit them. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed
 expressions/local functions at build time, requires signed-i32 intermediates,

@@ -459,6 +459,92 @@ def verify(work: Path) -> None:
     reference_run(stopped_recovery, **limited)
     launch(build(stopped_recovery), **limited)
 
+    record_work = work / "nominal-records.thirsty"
+    record_work.write_text(
+        "module nominal_records: governed\n"
+        "enum State { Pending, Ready }\n"
+        "enum OtherState { Pending, Ready }\n"
+        "struct Row { value: Int; state: State }\n"
+        "struct OtherRow { value: Int; state: State }\n"
+        "drink Alias = Row\n"
+        "drink Status = State\n"
+        "struct Batch { rows: Reservoir[Alias]; phase: Status; note: Void }\n"
+        "glass forward(input: Reservoir[Alias]) -> Reservoir[Row] { return input }\n"
+        'drink row = new Alias(2, Status("Ready"))\n'
+        "drink batch = Batch(forward([row]), Status.Ready, none)\n"
+        'drink projects: Dict[String, Row] = {"primary": row}\n'
+        'projects["primary"].value = 7\n'
+        "drink foreign: Any = OtherRow(7, State.Ready)\n"
+        "drink foreign_state: Any = OtherState.Ready\n"
+        'spillage { batch.rows[0] = foreign } error { pour "different record rejected" }\n'
+        'spillage { batch.phase = foreign_state } error { pour "different state rejected" }\n'
+        "pour row.state\n"
+        "pour batch.rows[0].value\n"
+        "pour row == Alias(7, State.Ready)\n"
+        "pour batch.note\n",
+        encoding="utf-8",
+    )
+    nominal_output = "different record rejected\ndifferent state rejected\nState.Ready\n7\nTrue\nNone\n"
+    reference_run(record_work, stdout=nominal_output)
+    artifact = build(record_work)
+    launch(artifact, stdout=nominal_output)
+    reference_run(record_work, "visitor", code=2, errors=("denied",))
+    launch(artifact, "visitor", code=2, errors=("denied",))
+
+    for name, body, error in (
+        (
+            "bad_field",
+            'drink wrong: Any = "bad"\npour Row(wrong).value\n',
+            "requires Int",
+        ),
+        (
+            "unknown_field",
+            "drink row: Any = Row(1)\nrow.missing = 2\n",
+            "no field",
+        ),
+        (
+            "bad_variant",
+            'enum State { Ready }\ndrink wrong: Any = "Unknown"\npour State(wrong)\n',
+            "valid State",
+        ),
+    ):
+        sample = work / (name + ".thirsty")
+        sample.write_text(
+            f"module {name}: governed\nstruct Row {{ value: Int }}\n" + body,
+            encoding="utf-8",
+        )
+        reference_run(sample, code=1, errors=(error,))
+        launch(build(sample), code=1, errors=(error,))
+
+    unstable = work / "unstable-nominal-alias.thirsty"
+    unstable.write_text(
+        "module unstable_nominal_alias: governed\n"
+        "struct Row { value: Int }\n"
+        "struct Other { value: Int }\n"
+        "drink mut Alias = Row\n"
+        "drink replacement: Any = Other\n"
+        "Alias = replacement\n"
+        "struct Batch { item: Alias }\n"
+        "drink item: Any = Other(1)\n"
+        "pour Batch(item).item.value\n",
+        encoding="utf-8",
+    )
+    reference_run(unstable, code=1, errors=("immutable constructor alias",))
+    check(
+        "build",
+        unstable.name,
+        "--target",
+        "js",
+        "--policy",
+        policy.name,
+        code=1,
+        errors=("immutable constructor alias",),
+    )
+    if unstable.with_suffix(".js").exists():
+        raise AssertionError(
+            "An unstable constructor alias produced a runnable artifact"
+        )
+
     infinite = work / "iteration-limit.thirsty"
     infinite.write_text(
         'module iteration_limit: governed\nrefill (true) {}\npour "unreachable"\n',
@@ -700,7 +786,7 @@ def verify(work: Path) -> None:
 
     print(
         f"PASS {cli}: six collection fixtures, six dual-host control-flow fixtures, "
-        "portable slices, immutable sequences, structured recovery, bound policy, "
+        "portable slices, immutable sequences, checked nominal records, structured recovery, bound policy, "
         "Node execution limits, report computation, "
         "private JSON, import and stdout policy, "
         "missing bindings, mismatched policy and changed artifact"
