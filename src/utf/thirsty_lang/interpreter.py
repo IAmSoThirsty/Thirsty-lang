@@ -1467,7 +1467,6 @@ class Interpreter:
         *,
         effects=None,
         defaults=(),
-        check_scalars=False,
     ):
         # Capture the defining environment so the function closes over its
         # lexical scope (enclosing locals), rather than over whatever scope
@@ -1477,7 +1476,7 @@ class Interpreter:
         def fn(*args):
             self._require_parameter_bindings(name, params)
             args = self._complete_arguments(name, params, defaults, args, def_env)
-            self._accept_arguments(params, args, def_env, check_scalars=check_scalars)
+            self._accept_arguments(params, args, def_env, check_scalars=True)
             old_env = self.env
             self.env = def_env.enter_scope()
             for (pname, _), val in zip(params, args, strict=True):
@@ -1490,7 +1489,7 @@ class Interpreter:
             finally:
                 self.env = old_env
             return self._accept_container(
-                result, return_type, def_env, check_scalars=check_scalars
+                result, return_type, def_env, check_scalars=True
             )
 
         return self._bind_callable(
@@ -1532,16 +1531,22 @@ class Interpreter:
                 if params and params[0][0] in ("self", "this"):
                     unavailable += (params[0][0],)
                     params = params[1:]
-                completed.append(
-                    self._complete_arguments(
-                        stmt.name,
-                        params,
-                        method.defaults,
-                        args,
-                        declaration_env,
-                        unavailable=unavailable,
-                    )
+                actual = self._complete_arguments(
+                    stmt.name,
+                    params,
+                    method.defaults,
+                    args,
+                    declaration_env,
+                    unavailable=unavailable,
                 )
+                completed.append((method, params, actual))
+            # Validate the whole constructor call before field initializers run.
+            self._accept_arguments(
+                (param for _, params, _ in completed for param in params),
+                (value for _, _, actual in completed for value in actual),
+                declaration_env,
+                check_scalars=True,
+            )
             instance = FountainInstance(stmt, declaration_env)
             instance.native_identity = native_identity
             instance.execution_frames = _merge_execution_frames(
@@ -1557,7 +1562,7 @@ class Interpreter:
                     default_expr = field_spec[2] if len(field_spec) > 2 else None
                     if default_expr is not None:
                         instance.set_field(field_spec[0], self._evaluate(default_expr))
-                for method, actual in zip(initializers, completed, strict=True):
+                for method, _, actual in completed:
                     self._call_user_fn(method, list(actual), this_obj=instance)
             finally:
                 self.env = old_env
@@ -1747,7 +1752,9 @@ class Interpreter:
             args = self._complete_arguments(
                 stmt.name, stmt.params, stmt.defaults, args, declaration_env
             )
-            self._accept_arguments(stmt.params, args, declaration_env)
+            self._accept_arguments(
+                stmt.params, args, declaration_env, check_scalars=True
+            )
             old_env = self.env
             self.env = declaration_env.enter_scope()
             for (pname, _), val in zip(stmt.params, args, strict=True):
@@ -1933,7 +1940,9 @@ class Interpreter:
             args = self._complete_arguments(
                 stmt.name, stmt.params, stmt.defaults, args, declaration_env
             )
-            self._accept_arguments(stmt.params, args, declaration_env)
+            self._accept_arguments(
+                stmt.params, args, declaration_env, check_scalars=True
+            )
             old_env = self.env
             self.env = declaration_env.enter_scope()
             context = {}
@@ -1978,7 +1987,9 @@ class Interpreter:
             result = e.value
 
         # Validate the return before exit predicates can observe and mutate it.
-        self._accept_container(result, decl.return_type, self.env.parent or self.env)
+        self._accept_container(
+            result, decl.return_type, self.env.parent or self.env, check_scalars=True
+        )
         # Exit contracts: bind `result` so ensures/invariant can reference it.
         self.env.define("result", result, is_mut=False)
         exit_ctx = dict(context)
@@ -2476,7 +2487,7 @@ class Interpreter:
             declaration_env,
             (receiver_name, this_obj) if this_obj is not None else None,
         )
-        self._accept_arguments(params, args, declaration_env)
+        self._accept_arguments(params, args, declaration_env, check_scalars=True)
         self.env = declaration_env.enter_scope()
         # Bind the receiver for fountain methods. Two conventions are supported:
         #   * the `this` keyword (no receiver parameter declared), and
@@ -2506,7 +2517,7 @@ class Interpreter:
                 except ReturnException as e:
                     result = e.value
                 return self._accept_container(
-                    result, func_decl.return_type, declaration_env
+                    result, func_decl.return_type, declaration_env, check_scalars=True
                 )
         finally:
             self.env = old_env
@@ -2565,7 +2576,6 @@ class Interpreter:
                 expr.body,
                 return_type=expr.return_type,
                 defaults=expr.defaults,
-                check_scalars=True,
             )
         elif isinstance(expr, CallExpr):
             return self._evaluate_call(expr)

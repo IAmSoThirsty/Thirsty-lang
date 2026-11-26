@@ -2114,7 +2114,6 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     body_names = None
     result_contract = None
     if guarded:
-        check_scalars = isinstance(stmt, LambdaExpr)
         local = dict(contracts)
         body_names = {
             **(names or {}),
@@ -2123,9 +2122,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         arguments = []
         for name, annotation in stmt.params:
             contract = (
-                contract_for(stmt, annotation, field=check_scalars)
-                if annotation
-                else None
+                contract_for(stmt, annotation, field=True) if annotation else None
             )
             local[name] = contract
             if contract is not None:
@@ -2134,7 +2131,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
             lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
         if stmt.return_type:
-            result_contract = contract_for(stmt, stmt.return_type, field=check_scalars)
+            result_contract = contract_for(stmt, stmt.return_type, field=True)
 
     body_indent = indent + 1
     if result_contract is not None:

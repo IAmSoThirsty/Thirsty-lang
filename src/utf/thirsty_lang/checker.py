@@ -1212,9 +1212,7 @@ class Checker:
     def _check_return_stmt(self, stmt: ReturnStmt):
         if stmt.value:
             val_type = self._check_expr(stmt.value)
-            if self.current_function_return_type and not isinstance(
-                self.current_function_return_type, VoidType
-            ):
+            if self.current_function_return_type:
                 if not self._is_expr_assignable(
                     stmt.value, val_type, self.current_function_return_type
                 ):

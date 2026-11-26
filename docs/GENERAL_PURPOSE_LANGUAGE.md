@@ -627,7 +627,7 @@ Ordinary host exceptions remain opaque error values with host-specific text.
 The handler runs under the same authority as the body. A `cleanup` block
 runs its `finally` body after normal completion, a return, or an ordinary
 fault. The finalizer's expression value leaves the body's implicit result
-intact. Collection return contracts are checked after finalizers, so a
+intact. Declared return contracts are checked after finalizers, so a
 return contract failure is visible to the caller's handler. Policy denials
 and execution stops bypass handlers and guest
 finalizers. Node broker setup and protocol failures also terminate the run.
@@ -998,6 +998,41 @@ dynamic values. In strict mode, each
 declaration requires an initializer. On the reference host, a successful
 `sip` into a mutable String binding establishes its assignment after the
 host admits the stdin read.
+
+### Function type contracts
+
+The reference interpreter and governed Node check declared parameter and
+return types on named and anonymous functions, including calls through
+`Any`. Supported annotations include scalar types, resolved struct and enum
+types, and the hosts' supported collection types. Omitted annotations keep
+their gradual behavior.
+
+```thirsty
+glass add(value: Int, step: Int = 1) -> Int {
+    return value + step
+}
+
+drink calculate: Any = add
+pour calculate(value: 2, step: 3)
+spillage {
+    calculate(value: "two")
+} error {
+    pour "invalid value"
+}
+```
+
+Named and default arguments are assembled before entry checks. If a type
+check fails, the body is skipped and no collection contracts from that
+argument batch take effect. Explicit and implicit results are checked after
+finalizers. A `Void` return type requires `none`; a bare `return` supplies it.
+An ordinary type error can be caught with `spillage`.
+
+The reference interpreter also checks typed morph arguments, fountain method
+and initializer arguments, and fountain method returns. Constructor arguments
+are checked as a batch before any field initializers run. Governed functions
+on the reference host check arguments before entry predicates and results
+before exit predicates. Rebuild existing governed JavaScript artifacts with
+the current compiler when using these checks.
 
 ### Function effect bounds
 
