@@ -118,7 +118,14 @@ function __member(value, name, loc) {
 }
 function __call(fn, args, loc) {
   if (typeof fn !== 'function') throw new TypeError(loc + ': expected a callable');
-  return fn(...args);
+  __step(loc);
+  if (__callDepth >= __maxCallDepth) __stop('call depth limit exceeded', loc);
+  __callDepth++;
+  try {
+    return fn(...args);
+  } finally {
+    __callDepth--;
+  }
 }
 function __stdlibFunction(fn, minimum, maximum = minimum) {
   return (...args) => {
@@ -168,8 +175,7 @@ const __push = __stdlibFunction((list, value) => {
 function __transform(fn, values, collect) {
   if (typeof fn !== 'function') throw new TypeError('Expected a callable');
   for (const item of __sequence(values)) {
-    __loopStep('collection callback');
-    collect(fn(item), item);
+    collect(__call(fn, [item], 'collection callback'), item);
   }
 }
 function __collections() {
@@ -180,7 +186,7 @@ function __collections() {
     ['dict', __stdlibFunction((pairs = []) => {
       const result = new Map();
       for (const pair of __sequence(pairs)) {
-        __loopStep('dict');
+        __step('dict');
         if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
         const key = __stringKey(pair[0], 'dict');
         if (result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
@@ -191,7 +197,7 @@ function __collections() {
     ['set', __stdlibFunction((values = []) => {
       const first = new Map();
       for (const item of __sequence(values)) {
-        __loopStep('set');
+        __step('set');
         const key = __setKey(item);
         if (!first.has(key)) first.set(key, item);
       }
@@ -214,7 +220,7 @@ function __collections() {
     ['sum', __stdlibFunction(values => {
       let total = 0n;
       for (const value of __sequence(values)) {
-        __loopStep('sum');
+        __step('sum');
         if (typeof value !== 'bigint' && !(typeof value === 'number' && Number.isFinite(value))) {
           throw new TypeError('sum requires finite Int or Float values');
         }
@@ -228,16 +234,15 @@ function __collections() {
       if (key !== null && typeof key !== 'function') throw new TypeError('Expected a callable');
       const snapshot = [];
       for (const value of __sequence(values)) {
-        __loopStep('sort');
+        __step('sort');
         snapshot.push(value);
       }
       const pairs = snapshot.map(value => {
         if (key === null) return [value, value];
-        __loopStep('sort key');
-        return [key(value), value];
+        return [__call(key, [value], 'sort key'), value];
       });
       pairs.sort(([a], [b]) => {
-        __loopStep('sort');
+        __step('sort');
         a = typeof a === 'boolean' ? BigInt(a) : a;
         b = typeof b === 'boolean' ? BigInt(b) : b;
         const [first, second] = reverse ? [b, a] : [a, b];

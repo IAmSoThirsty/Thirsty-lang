@@ -3,11 +3,12 @@
 import json
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
+from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_input import INPUT_LIMIT
+from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_stdlib import (
     JSON_INTEGER_DIGITS,
     JSON_TEXT_LIMIT,
@@ -76,15 +77,27 @@ def host_prelude(policy: str, *, pure: bool = False) -> str:
     )
 
 
-def launch_verified(artifact: Path, expected: str, authority: str) -> int:
+def launch_verified(
+    artifact: Path,
+    expected: str,
+    authority: str,
+    *,
+    limits: ExecutionLimits | None = None,
+) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
         raise ValueError("Governance denied: a nonempty host authority is required")
     node, code, env = _verified_node(artifact, expected)
-    env.update(THIRSTY_JS_PYTHON=sys.executable, THIRSTY_JS_AUTHORITY=authority)
-    return subprocess.run(
-        [node, "--input-type=commonjs", "-"], input=code, env=env, check=False
-    ).returncode
+    limits = limits if limits is not None else ExecutionLimits()
+    env.update(
+        THIRSTY_JS_PYTHON=sys.executable,
+        THIRSTY_JS_AUTHORITY=authority,
+        THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
+        THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
+    )
+    return run_with_deadline(
+        [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
+    )
 
 
 def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str, str]]:
@@ -180,6 +193,7 @@ function __broker(op, fields = {}) {
     maxBuffer: __jsonWireLimit,
     windowsHide: true,
   });
+  if (result.status === 124) __stop('Node deadline exceeded');
   if (result.status !== 0 || result.error) {
     const message = result.stderr && result.stderr.toString('utf8').trim();
     throw Object.assign(new Error(message || 'Governance broker unavailable'), {status: result.status === 2 ? 2 : 1});
@@ -292,9 +306,14 @@ function __set(value, target, index, loc) {
   return value;
 }
 
-let __loopSteps = 0;
-function __loopStep(loc) {
-  if (++__loopSteps > 1000000) throw new RangeError(loc + ': JS loop iteration limit exceeded');
+const __maxSteps = BigInt(process.env.THIRSTY_JS_MAX_STEPS ?? __defaultMaxSteps);
+const __maxCallDepth = BigInt(process.env.THIRSTY_JS_MAX_CALL_DEPTH ?? __defaultMaxCallDepth);
+let __steps = 0n, __callDepth = 0n;
+function __stop(reason, loc) {
+  throw Object.assign(new Error('execution stopped: ' + reason + (loc ? ' at ' + loc : '')), {executionStop: true});
+}
+function __step(loc) {
+  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
@@ -312,3 +331,9 @@ function* __iterate(value, loc) {
   }
 }
 """
+
+_DEFAULT_LIMITS = ExecutionLimits()
+_NODE_HOST = (
+    f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
+    f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n" + _NODE_HOST
+)

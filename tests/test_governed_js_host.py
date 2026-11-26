@@ -24,6 +24,22 @@ def run_node_probe(tmp_path, probe):
     assert result.returncode == 0, result.stderr
 
 
+def test_collection_callbacks_share_the_call_depth_limit(tmp_path, monkeypatch):
+    monkeypatch.setenv("THIRSTY_JS_MAX_CALL_DEPTH", "1")
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const collections = __collections();
+const identity = value => value;
+const map = collections.get('map'), sort = collections.get('sort');
+assert.throws(() => __call(map, [identity, [1n]], '1:1'), /call depth limit exceeded at collection callback/);
+assert.throws(() => __call(sort, [[1n], false, identity], '2:1'), /call depth limit exceeded at sort key/);
+assert.equal(__call(identity, [2n], '3:1'), 2n);
+""",
+    )
+
+
 def test_failed_write_preserves_alias_and_writable_type(tmp_path):
     run_node_probe(
         tmp_path,

@@ -620,10 +620,12 @@ and a shadowing initializer reads the enclosing binding. Without an explicit
 `return`, a function yields the value of its final statement. A branch with
 no selected body and a loop with no iterations yield `none`.
 
-The Node host allows up to 1,000,000 total loop iterations per launch, shared
-by nested loops and function calls. At the limit it refuses to enter the next
-loop body. Each `pour` checks the host policy before evaluating the output
-expression. An uncaught `throw` becomes a diagnostic on stderr.
+Ordinary governed Node runs share a step budget, call-depth limit, and
+elapsed-time deadline across the program and its policy subprocesses. The
+defaults are 1,000,000 steps, 64 nested calls, and 30 seconds. The host can
+override them at launch. Each `pour` checks policy before evaluating the
+output expression. See [Node execution limits](EXECUTION_CONTROL.md#governed-node-execution-limits)
+for the units and the effect boundary.
 
 Governed Node accepts top-level imports of `thirst::json`,
 `thirst::collections`, `thirst::fs` and `thirst::env`. Each import requires

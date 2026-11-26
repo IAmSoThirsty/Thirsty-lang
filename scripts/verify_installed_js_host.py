@@ -92,6 +92,7 @@ def verify(work: Path) -> None:
         authority: str = "reader",
         selected: Path = policy,
         *,
+        limits: tuple[str, ...] = (),
         code: int = 0,
         stdout: str | None = None,
         errors: tuple[str, ...] = (),
@@ -103,6 +104,7 @@ def verify(work: Path) -> None:
             selected.name,
             "--authority",
             authority,
+            *limits,
             code=code,
             stdout=stdout,
             errors=errors,
@@ -173,7 +175,33 @@ def verify(work: Path) -> None:
         'module iteration_limit: governed\nrefill (true) {}\npour "unreachable"\n',
         encoding="utf-8",
     )
-    launch(build(infinite), code=1, errors=("2:1", "loop iteration limit exceeded"))
+    loop = build(infinite)
+    launch(loop, limits=("--max-steps", "25"), code=1, errors=("step limit exceeded",))
+    launch(
+        loop,
+        limits=("--max-steps", "1000000000000", "--timeout-seconds", "0.5"),
+        code=1,
+        errors=("Node deadline exceeded",),
+    )
+
+    recursive = work / "call-depth.thirsty"
+    recursive.write_text(
+        "module call_depth: governed\n"
+        "glass count(n: Int) -> Int {\n"
+        "    thirsty (n == 0) { return 0 }\n"
+        "    return 1 + count(n - 1)\n"
+        "}\n"
+        "pour count(5)\n",
+        encoding="utf-8",
+    )
+    artifact = build(recursive)
+    launch(artifact, limits=("--max-call-depth", "6"), stdout="5\n")
+    launch(
+        artifact,
+        limits=("--max-call-depth", "5"),
+        code=1,
+        errors=("call depth limit exceeded",),
+    )
 
     report_path = "src/utf/examples/data_report/orders.json"
     report_imports = IMPORT_POLICY + (
@@ -383,7 +411,7 @@ def verify(work: Path) -> None:
 
     print(
         f"PASS {cli}: six collection fixtures, six dual-host control-flow fixtures, "
-        "Node loop limit, report computation, private JSON, import and stdout policy, "
+        "Node step, depth and elapsed-time limits, report computation, private JSON, import and stdout policy, "
         "missing bindings, mismatched policy and changed artifact"
     )
 

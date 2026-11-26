@@ -43,18 +43,18 @@ from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_
 from utf.thirsty_lang.token import TokenType
 
 
-def _add_execution_limit_options(parser):
-    parser.add_argument(
-        "--max-steps", type=int, help="Maximum cooperative execution steps"
-    )
+def _add_execution_limit_options(parser, *, node=False):
+    parser.add_argument("--max-steps", type=int, help="Maximum execution steps")
     parser.add_argument(
         "--timeout-seconds",
         type=float,
-        help="Cooperative elapsed-time limit; cannot interrupt blocking host calls",
+        help=(
+            "Wall-clock limit for the Node program and its policy subprocesses"
+            if node
+            else "Cooperative elapsed-time limit; cannot interrupt blocking host calls"
+        ),
     )
-    parser.add_argument(
-        "--max-call-depth", type=int, help="Maximum nested native call depth"
-    )
+    parser.add_argument("--max-call-depth", type=int, help="Maximum nested call depth")
 
 
 def _execution_limits(args):
@@ -296,6 +296,8 @@ def main():
     js_runner.add_argument(
         "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
     )
+
+    _add_execution_limit_options(js_runner, node=True)
 
     shield_stop = subparsers.add_parser(
         "shield-stop", help="Stop new dispatches for a shield run"
@@ -1225,6 +1227,13 @@ def cmd_run_js(args):
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
     if block is not None:
+        if any(
+            getattr(args, option, None) is not None
+            for option in ("max_steps", "max_call_depth", "timeout_seconds")
+        ):
+            raise ValueError(
+                "run-js execution limit options require a non-shield module"
+            )
         signed = _read_signed_authority(args)
         try:
             _check_shield_subject(args.authority, signed)
@@ -1251,7 +1260,9 @@ def cmd_run_js(args):
         if not args.authority:
             print("Governance denied: run-js requires --authority", file=sys.stderr)
             sys.exit(2)
-        status = launch_verified(artifact, expected, args.authority)
+        status = launch_verified(
+            artifact, expected, args.authority, limits=_execution_limits(args)
+        )
     if status:
         sys.exit(status)
 
@@ -1490,6 +1501,8 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             params = ", ".join(_js_name(p[0]) for p in stmt.params)
             if len(stmt.params) != len({p[0] for p in stmt.params}):
                 raise ValueError("JS target rejects duplicate parameter names")
+            if guarded:
+                lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
             lines.append(f"const {_js_name(stmt.name)} = function({params}) {{")
             lines.append(
                 f"  if (arguments.length !== {len(stmt.params)}) throw new Error('Argument count mismatch');"
@@ -1547,7 +1560,8 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             [
                 "} catch (error) {",
                 (
-                    "  console.error(error.status === 2 ? 'Governance denied' : 'Governed Node execution failed');"
+                    "  console.error(error.executionStop ? error.message : "
+                    "error.status === 2 ? 'Governance denied' : 'Governed Node execution failed');"
                     if reads
                     else "  console.error(error.message);"
                 ),
@@ -1722,7 +1736,13 @@ def _js_name(name: str) -> str:
 
 def _js_expression(expr, names: dict[str, str] | None = None, *, guarded=False) -> str:
     """Convert a Thirsty-Lang expression to JS."""
+    code = _js_expression_value(expr, names, guarded=guarded)
+    if guarded:
+        return f"(__step('{expr.span[0]}:{expr.span[1]}'), {code})"
+    return code
 
+
+def _js_expression_value(expr, names, *, guarded):
     def emit(child):
         return _js_expression(child, names, guarded=guarded)
 
@@ -1837,6 +1857,8 @@ def _js_stmt(
             completion=completion,
         )
 
+    if contracts is not None:
+        lines.append(f"{prefix}__step('{loc}');")
     if completion is not None and isinstance(
         stmt, (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt)
     ):
@@ -1870,7 +1892,8 @@ def _js_stmt(
         value = emit(stmt.value)
         if contracts is not None:
             value = bind_expression(value, contracts.get(stmt.target.name), stmt.span)
-        lines.append(f"{prefix}{remember}{emit(stmt.target)} = {value};")
+        target = _js_expression(stmt.target, names)
+        lines.append(f"{prefix}{remember}{target} = {value};")
     elif (
         contracts is not None
         and isinstance(stmt, AssignStmt)
@@ -1889,7 +1912,7 @@ def _js_stmt(
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, WhileStmt):
         lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
-        lines.append(f"{prefix}  __loopStep('{loc}');")
+        lines.append(f"{prefix}  __step('{loc}');")
         scoped(stmt.body)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, ForStmt):
@@ -1897,7 +1920,7 @@ def _js_stmt(
         lines.append(
             f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
         )
-        lines.append(f"{prefix}  __loopStep('{loc}');")
+        lines.append(f"{prefix}  __step('{loc}');")
         scoped(stmt.body, stmt.variable.name, binding)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):

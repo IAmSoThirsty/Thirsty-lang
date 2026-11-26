@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+from time import monotonic_ns
 from typing import BinaryIO, TextIO
 
 from utf.tarl.broker import CapabilityBroker, CapabilityDenied
@@ -148,6 +149,16 @@ def validate_js_policy(policy_text: str) -> None:
 def _serve(
     stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, *, private_json: bool = False
 ) -> int:
+    deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
+
+    def expired() -> bool:
+        if deadline and monotonic_ns() >= deadline:
+            print("execution stopped: Node deadline exceeded", file=stderr)
+            return True
+        return False
+
+    if expired():
+        return 124
     try:
         raw = stdin.read(JSON_WIRE_LIMIT + 1) if private_json else stdin.read()
         if private_json and len(raw) > JSON_WIRE_LIMIT:
@@ -231,6 +242,8 @@ def _serve(
         except Exception:
             print(f"Governance denied: {action} policy evaluation failed", file=stderr)
             return 2
+        if expired():
+            return 124
         if op in _JSON_OPS:
             try:
                 output = json_response(op, request["value"])
@@ -249,6 +262,8 @@ def _serve(
                 print("Governed Node input read failed", file=stderr)
                 return 1
         if op == "write" or private_json:
+            if expired():
+                return 124
             stdout.write(output)
             stdout.flush()
         return 0
