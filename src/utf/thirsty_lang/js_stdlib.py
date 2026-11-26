@@ -174,10 +174,11 @@ function __member(value, name, loc) {
 }
 const __callParameters = new WeakMap();
 function __orderCall(fn, args, names) {
-  const parameters = __callParameters.get(fn);
-  if (!parameters) throw new TypeError('This callable does not support named arguments');
-  if (args.length !== parameters.length || names.length > args.length) {
-    throw new TypeError('Argument count mismatch: expected ' + parameters.length + ', got ' + args.length);
+  const signature = __callParameters.get(fn);
+  if (!signature) throw new TypeError('This callable does not support named arguments');
+  const [parameters, required] = signature;
+  if (args.length > parameters.length || names.length > args.length) {
+    throw new TypeError('Argument count mismatch: expected at most ' + parameters.length + ', got ' + args.length);
   }
   const positional = args.length - names.length;
   const order = Array.from(parameters, (_, index) => index < positional ? index : -1);
@@ -188,7 +189,10 @@ function __orderCall(fn, args, names) {
     if (order[target] !== -1) throw new TypeError("Multiple values for parameter '" + name + "'");
     order[target] = positional + source;
   }
-  return order.map(index => args[index]);
+  for (let index = 0; index < required; index++) {
+    if (order[index] === -1) throw new TypeError("Missing required argument '" + parameters[index] + "'");
+  }
+  return order.map(index => index === -1 ? undefined : args[index]);
 }
 function __call(fn, args, loc, names) {
   if (typeof fn !== 'function') throw new TypeError(loc + ': expected a callable');

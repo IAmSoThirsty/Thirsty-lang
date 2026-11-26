@@ -3,6 +3,7 @@ Thirsty-Lang Type Checker / Semantic Analyzer
 Lexical scoping, type checking, governance validation, and error reporting.
 """
 
+from collections.abc import Iterable
 from enum import Enum
 from typing import cast
 
@@ -69,7 +70,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
-from utf.thirsty_lang.call_arguments import named_order
+from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
@@ -330,6 +331,11 @@ class Checker:
                             ret_type,
                             checked_effects(stmt.effects),
                             tuple(name for name, _ in stmt.params),
+                            (
+                                len(stmt.params) - len(stmt.defaults)
+                                if stmt.defaults
+                                else None
+                            ),
                         ),
                         "is_mut": False,
                         "kind": "function",
@@ -497,6 +503,7 @@ class Checker:
                     params=stmt.params,
                     return_type=None,
                     body=stmt.body,
+                    defaults=stmt.defaults,
                 )
             )
         elif isinstance(stmt, DefendStrat):
@@ -627,7 +634,9 @@ class Checker:
             ):
                 self._literal_shapes[stmt.name] = stmt.init_expr
 
-    def _check_function_decl(self, stmt: FunctionDecl):
+    def _check_function_decl(
+        self, stmt: FunctionDecl, *, default_parent: Scope | None = None
+    ):
         # Top-level names are pre-declared by the hoist pass; only declare (and
         # duplicate-check) names that weren't hoisted (e.g. class methods).
         already_hoisted = (
@@ -657,11 +666,29 @@ class Checker:
             else AnyType()
         )
         self.enter_scope()
-        for (pname, _), parameter_type in zip(stmt.params, param_types, strict=True):
-            if not self.scope.declare(
-                pname, {"type": parameter_type, "is_mut": False, "kind": "param"}
-            ):
+        body_scope = self.scope
+        default_scope = (
+            Scope(parent=default_parent)
+            if stmt.defaults and default_parent is not None
+            else body_scope
+        )
+        first_default = len(stmt.params) - len(stmt.defaults)
+        for index, ((pname, _), parameter_type) in enumerate(
+            zip(stmt.params, param_types, strict=True)
+        ):
+            if index >= first_default:
+                self.scope = default_scope
+                try:
+                    self._check_parameter_default(
+                        stmt.defaults[index - first_default], parameter_type
+                    )
+                finally:
+                    self.scope = body_scope
+            binding = {"type": parameter_type, "is_mut": False, "kind": "param"}
+            if not body_scope.declare(pname, binding):
                 self.errors.append(make_error("E010", span=stmt.span, name=pname))
+            if default_scope is not body_scope:
+                default_scope.declare(pname, binding)
         # Set return type context. No annotation → Any (gradual default), so
         # returns are unconstrained rather than forced to Void. (review F2)
         old_return_type = self.current_function_return_type
@@ -683,10 +710,23 @@ class Checker:
                 ret_type,
                 checked_effects(stmt.effects),
                 tuple(name for name, _ in stmt.params),
+                len(stmt.params) - len(stmt.defaults) if stmt.defaults else None,
             ),
             "is_mut": False,
             "kind": "function",
         }
+
+    def _check_parameter_default(self, default: Expr, expected: Type) -> None:
+        actual = self._check_expr(default)
+        if not self._is_expr_assignable(default, actual, expected):
+            self.errors.append(
+                make_error(
+                    "E021",
+                    span=default.span,
+                    found=type_to_string(actual),
+                    expected=type_to_string(expected),
+                )
+            )
 
     def _is_expr_assignable(self, expr: Expr, actual: Type, expected: Type) -> bool:
         """Contextual construction may widen fresh values, never shared children."""
@@ -772,6 +812,7 @@ class Checker:
                 stmt.name, {"type": AnyType(), "is_mut": False, "kind": "class"}
             ):
                 self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+        defining_scope = self.scope
         self.enter_scope()
         for field_spec in stmt.fields:
             fname, ftype = field_spec[0], field_spec[1]
@@ -791,6 +832,12 @@ class Checker:
                     )
         for method in stmt.methods:
             params = method.params
+            if (
+                method.defaults
+                and len(method.defaults) == len(params)
+                and params[0][0] in ("self", "this")
+            ):
+                self._unsupported(method, "A receiver cannot have a parameter default")
             positional = (
                 params[1:] if params and params[0][0] in ("self", "this") else params
             )
@@ -798,7 +845,17 @@ class Checker:
                 self._unsupported(
                     method, "Method parameter 'this' conflicts with the bound receiver"
                 )
-            self._check_function_decl(method)
+            if method.name == "init" and method.defaults:
+                unavailable: tuple[str, ...] = ("this",)
+                if positional is not params:
+                    unavailable += (params[0][0],)
+                try:
+                    validate_defaults(
+                        method.defaults, len(params), unavailable=unavailable
+                    )
+                except ValueError as error:
+                    self._unsupported(method, str(error))
+            self._check_function_decl(method, default_parent=defining_scope)
         self.exit_scope()
 
     def _check_if_stmt(self, stmt: IfStmt):
@@ -1050,6 +1107,7 @@ class Checker:
                 return_type=stmt.return_type,
                 body=stmt.body,
                 effects=stmt.effects,
+                defaults=stmt.defaults,
                 span=stmt.span,
             )
         )
@@ -1139,36 +1197,47 @@ class Checker:
                 make_error("E031", span=call.span, found=type_to_string(callee_type))
             )
             return ErrorType()
-        for expected in sorted({len(item.param_types) for item in signatures}):
-            if expected != len(args):
-                self.errors.append(
-                    make_error(
-                        "E030",
-                        span=call.span,
-                        name=str(callee),
-                        expected=expected,
-                        got=len(args),
-                    )
-                )
         result = signatures[0].return_type
         names = call.arg_names if isinstance(call, (CallExpr, NewExpr)) else ()
+        reported_arity = set()
         for signature in signatures:
             result = unify(result, signature.return_type)
-            checked_args = args
-            checked_types = arg_types
+            minimum, maximum = signature.minimum_arity, len(signature.param_types)
+            if not minimum <= len(args) <= maximum:
+                bounds = (minimum, maximum)
+                if bounds not in reported_arity:
+                    self.errors.append(
+                        make_error(
+                            "E030",
+                            span=call.span,
+                            name=str(callee),
+                            expected=(
+                                maximum
+                                if minimum == maximum
+                                else f"{minimum} to {maximum}"
+                            ),
+                            got=len(args),
+                        )
+                    )
+                    reported_arity.add(bounds)
+                continue
+            bindings: Iterable[tuple[Expr, Type, Type]]
             if names:
-                if len(args) != len(signature.param_types):
-                    continue  # The arity diagnostic was emitted above.
                 try:
-                    order = named_order(signature.param_names, len(args), names)
+                    order = argument_order(
+                        signature.param_names, len(args), names, minimum
+                    )
                 except TypeError as error:
                     self._unsupported(call, str(error))
                     continue
-                checked_args = [args[index] for index in order]
-                checked_types = [arg_types[index] for index in order]
-            for arg, actual, expected_type in zip(
-                checked_args, checked_types, signature.param_types, strict=False
-            ):
+                bindings = (
+                    (args[source], arg_types[source], signature.param_types[slot])
+                    for slot, source in enumerate(order)
+                    if source is not None
+                )
+            else:
+                bindings = zip(args, arg_types, signature.param_types, strict=False)
+            for arg, actual, expected_type in bindings:
                 if not self._is_expr_assignable(arg, actual, expected_type):
                     self.errors.append(
                         make_error(
@@ -1427,8 +1496,13 @@ class Checker:
             )
         elif isinstance(expr, LambdaExpr):
             self.enter_scope()
-            for pname, ptype in expr.params:
+            first_default = len(expr.params) - len(expr.defaults)
+            for index, (pname, ptype) in enumerate(expr.params):
                 t = self._resolve_type(ptype, expr) if ptype else AnyType()
+                if index >= first_default:
+                    self._check_parameter_default(
+                        expr.defaults[index - first_default], t
+                    )
                 if not self.scope.declare(
                     pname, {"type": t, "is_mut": False, "kind": "param"}
                 ):

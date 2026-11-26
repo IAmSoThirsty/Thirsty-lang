@@ -116,6 +116,7 @@ class LambdaExpr(Expr):
     params: list  # list of (name, type_str)
     body: Any
     return_type: str | None = None
+    defaults: tuple[Expr, ...] = ()
 
 
 @dataclass
@@ -370,6 +371,7 @@ class MorphDef(Stmt):
     name: str
     params: list
     body: Stmt
+    defaults: tuple[Expr, ...] = ()
 
 
 @dataclass
@@ -393,6 +395,7 @@ class FunctionDecl(Stmt):
     return_type: str | None  # optional return type annotation
     body: Stmt
     effects: tuple[Effect, ...] | None = None
+    defaults: tuple[Expr, ...] = ()
 
 
 @dataclass
@@ -445,6 +448,7 @@ class GovernedFunctionDecl(Stmt):
     invariant_annotation: str | None = None
     invariant_expr: Expr | None = None
     effects: tuple[Effect, ...] | None = None
+    defaults: tuple[Expr, ...] = ()
 
 
 # === Module & Program ===

@@ -47,6 +47,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
@@ -1597,6 +1598,12 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             )
         if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
             raise ValueError("Governed JS requires module-scope enum and struct declarations")
+        if isinstance(node, FunctionDecl) and node.defaults:
+            if not guarded:
+                raise ValueError(
+                    "Standalone JavaScript does not support parameter defaults"
+                )
+            validate_defaults(node.defaults, len(node.params))
         if isinstance(node, FunctionDecl) and node.effects is not None:
             if not guarded:
                 raise ValueError(
@@ -1686,18 +1693,41 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         elif type(stmt) is FunctionDecl:
             # Source-order initialization matches interpreter closure binding;
             # JS function declarations would incorrectly hoist availability.
-            params = ", ".join(_js_name(p[0]) for p in stmt.params)
-            if len(stmt.params) != len({p[0] for p in stmt.params}):
+            parameter_names = [name for name, _ in stmt.params]
+            param_bindings = [_js_name(name) for name in parameter_names]
+            params = ", ".join(param_bindings)
+            required = len(param_bindings) - len(stmt.defaults)
+            if len(parameter_names) != len(set(parameter_names)):
                 raise ValueError("JS target rejects duplicate parameter names")
             if guarded:
                 lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
+            # Define thunks outside the formal parameter scope so later
+            # parameters cannot mask names in the declaration environment.
+            defaults = []
+            for index, default in enumerate(stmt.defaults, required):
+                thunk = f"__default_{_js_name(stmt.name)}_{index}"
+                previous = ", ".join(param_bindings[:index])
+                lines.append(
+                    f"const {thunk} = ({previous}) => {_js_expression(default, guarded=True)};"
+                )
+                defaults.append((param_bindings[index], thunk, previous))
             capture = "__captureMode(" if guarded else ""
             lines.append(
                 f"const {_js_name(stmt.name)} = {capture}function({params}) {{"
             )
-            lines.append(
-                f"  if (arguments.length !== {len(stmt.params)}) throw new Error('Argument count mismatch');"
-            )
+            if defaults:
+                lines.append(
+                    f"  if (arguments.length < {required} || arguments.length > {len(param_bindings)}) "
+                    "throw new Error('Argument count mismatch');"
+                )
+            else:
+                lines.append(
+                    f"  if (arguments.length !== {len(param_bindings)}) throw new Error('Argument count mismatch');"
+                )
+            for binding, thunk, previous in defaults:
+                lines.append(
+                    f"  if ({binding} === undefined) {binding} = {thunk}({previous});"
+                )
             local = None
             result_contract = None
             if globals_ is not None:
@@ -1744,9 +1774,9 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             else:
                 lines.append("});" if guarded else "};")
             if guarded:
-                parameters = json.dumps([name for name, _ in stmt.params])
+                parameters = json.dumps(parameter_names)
                 lines.append(
-                    f"__callParameters.set({_js_name(stmt.name)}, {parameters});"
+                    f"__callParameters.set({_js_name(stmt.name)}, [{parameters}, {required}]);"
                 )
             lines.append("")
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
@@ -2466,6 +2496,8 @@ def _transpile_to_llvm_ir(ast) -> str:
             if isinstance(node, IntLiteral) and node.value.bit_length() > 32:
                 raise ValueError("LLVM target requires signed-i32 values")
             if isinstance(node, FunctionDecl):
+                if node.defaults:
+                    raise ValueError("LLVM target does not support parameter defaults")
                 if node.effects is not None:
                     raise ValueError(
                         "LLVM target does not support function effect bounds"

@@ -124,7 +124,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}drink {mut}{node.name}{var_type}{init}"
 
     elif isinstance(node, FunctionDecl):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         ret = f" -> {node.return_type}" if node.return_type else ""
         body = (
             format_block(node.body, indent + 1)
@@ -274,7 +274,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}cascade {format_expr(node.expr, 0)}"
 
     elif isinstance(node, GovernedFunctionDecl):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         ret = f" -> {node.return_type}" if node.return_type else ""
         clauses = format_effects(node.effects)
         if node.requires_annotation:
@@ -293,7 +293,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         )
 
     elif isinstance(node, MorphDef):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         body = (
             format_block(node.body, indent + 1)
             if isinstance(node.body, BlockStmt)
@@ -383,6 +383,15 @@ def format_else_if(node: IfStmt, indent: int = 0) -> str:
     return result
 
 
+def _format_parameters(params: list, defaults: tuple[Expr, ...]) -> str:
+    rendered = [
+        f"{name}: {annotation}" if annotation else name for name, annotation in params
+    ]
+    for index, default in enumerate(defaults, len(params) - len(defaults)):
+        rendered[index] += f" = {format_expr(default, 0)}"
+    return ", ".join(rendered)
+
+
 def _format_arguments(args: list[Expr], names: tuple[str, ...]) -> str:
     rendered = [format_expr(arg, 0) for arg in args]
     first_named = len(args) - len(names)
@@ -394,7 +403,7 @@ def _format_arguments(args: list[Expr], names: tuple[str, ...]) -> str:
 def format_expr(node: Expr, precedence: int = 0) -> str:
     """Format an expression node with optional parenthesization."""
     if isinstance(node, LambdaExpr):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         ret = f" -> {node.return_type}" if node.return_type else ""
         body = (
             format_block(node.body, 1)

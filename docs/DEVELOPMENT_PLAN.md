@@ -116,7 +116,7 @@ verification record determines whether integration passed.
 | A declaration without an initializer lost its annotation in the checker | Fixed in current M3.2 implementation: retain the declared static type. Core execution still initializes the value to none; definite-assignment analysis remains open. |
 | Z3 could equate Boolean true with integer 1 and admit stale assurance | Fixed in current M3.2 implementation: preserve Boolean/numeric result distinctions and reject invalid Boolean operations in modeled paths. Advance Shadow engine to 0.4.0 and convergence methods v4; older engines require explicit historical integrity verification and reanalysis for current assurance. |
 | Callable common-type joining could conceal different arities or erase a narrower known alternative through Any compatibility | Fixed in M3.4: flatten known alternatives and deduplicate exact descriptors; require every possible signature at direct and known pipe/pipeline calls. Keep mixed callable/noncallable heterogeneous joins explicitly gradual. |
-| Runtime call binding used zip, silently dropping excess arguments or leaving missing parameters unbound | Fixed in M3.4: exact positional arity before parameter binding, body/contract evaluation, and fountain defaults. Caller argument expressions retain their existing evaluation order. `test_callable_arity.py` covers the repair; named arguments now have explicit binding on both hosts. Defaults remain open. |
+| Runtime call binding used zip, silently dropping excess arguments or leaving missing parameters unbound | Fixed in M3.4: exact positional arity before parameter binding, body/contract evaluation, and fountain defaults. Caller argument expressions retain their existing evaluation order. `test_callable_arity.py` covers the repair; named arguments and trailing data-expression defaults now have explicit binding on both hosts. |
 | TypeVariable descriptors with different names could assign or join as the same type | Fixed in M3.4: compare names consistently; different names do not assign and join to Any. This does not implement quantified generic functions. |
 | Pipe fallback typing treated nominal constructors as noncallable, rejecting valid calls and accepting incorrect result annotations | Fixed in M3.4: direct struct/enum constructor names retain nominal return types; struct fields supply argument checks. Explicit instances keep fallback behavior. Ambiguous nominal aliases remain Any until constructor identity has its own descriptor. |
 
@@ -444,7 +444,11 @@ this register before their milestone can close.
 [Named arguments](GENERAL_PURPOSE_LANGUAGE.md#named-arguments) bind values by
 declared names while preserving source-order evaluation on both hosts.
 Known callable descriptors carry names and both hosts verify dynamic binding
-before running the body. Parameter defaults remain open.
+before running the body. [Parameter defaults](GENERAL_PURPOSE_LANGUAGE.md#parameter-defaults)
+fill omitted trailing slots on both hosts after validating the call shape.
+Read-only data expressions can use earlier values and the declaration
+environment. The assembled typed arguments participate in normal contract
+and governance checks.
 
 [Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
 through Quenched[T] and condense. Reference and governed Node enforce the same

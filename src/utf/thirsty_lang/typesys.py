@@ -162,6 +162,11 @@ class FunctionType(Type):
     return_type: Type = field(default_factory=VoidType)
     effects: EffectBound | None = None
     param_names: tuple[str, ...] | None = None
+    required: int | None = None
+
+    @property
+    def minimum_arity(self) -> int:
+        return len(self.param_types) if self.required is None else self.required
 
 
 @dataclass(eq=False)
@@ -430,6 +435,7 @@ def _same_type(left: Type, right: Type) -> bool:
         return (
             left.effects == right.effects
             and left.param_names == right.param_names
+            and left.minimum_arity == right.minimum_arity
             and len(left.param_types) == len(right.param_types)
             and all(
                 _same_type(a, b)
@@ -531,6 +537,8 @@ def is_assignable(source: Type, target: Type) -> bool:
                 )
             )
         if isinstance(source, FunctionType) and isinstance(target, FunctionType):
+            if source.minimum_arity > target.minimum_arity:
+                return False
             if (
                 target.param_names is not None
                 and source.param_names != target.param_names

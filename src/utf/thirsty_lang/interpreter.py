@@ -76,7 +76,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
-from utf.thirsty_lang.call_arguments import named_order
+from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
     checked_effects,
@@ -104,6 +104,8 @@ from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import EnumType, StructType, Type, type_from_name
+
+_OMITTED_ARGUMENT = object()
 
 _PURE_EXECUTION: ContextVar[bool] = ContextVar("thirsty_pure_execution", default=False)
 
@@ -414,6 +416,7 @@ class Interpreter:
         *,
         effects: EffectBound | None = None,
         parameters: tuple[str, ...] | None = None,
+        required: int | None = None,
     ):
         """Retain defining restrictions while adding those of every caller."""
         captured = _merge_execution_frames(
@@ -434,7 +437,10 @@ class Interpreter:
                     return function(*args, **kwargs)
 
         if parameters is not None:
-            bound.__dict__["_thirsty_parameters"] = parameters
+            bound.__dict__["_thirsty_parameters"] = (
+                parameters,
+                len(parameters) if required is None else required,
+            )
         return bound
 
     def _active_import_locks(self):
@@ -1396,8 +1402,62 @@ class Interpreter:
                 bindings, labels=labels if record_fields else None
             )
 
+    def _complete_arguments(
+        self,
+        name,
+        params,
+        defaults,
+        args,
+        defining_env,
+        receiver=None,
+        *,
+        unavailable=(),
+    ):
+        if not defaults:
+            self._require_call_arity(name, len(params), len(args))
+            return args
+        required = len(params) - len(defaults)
+        if required < 0:
+            raise TypeError("A receiver cannot have a parameter default")
+        if not required <= len(args) <= len(params):
+            raise TypeError(
+                f"'{name}' expects {required} to {len(params)} arguments, got {len(args)}"
+            )
+        values = list(args) + [_OMITTED_ARGUMENT] * (len(params) - len(args))
+        for name, value in zip(
+            (param[0] for param in params[:required]), values[:required], strict=True
+        ):
+            if value is _OMITTED_ARGUMENT:
+                raise TypeError(f"Missing required argument '{name}'")
+        if all(value is not _OMITTED_ARGUMENT for value in values):
+            return values
+        validate_defaults(defaults, len(params), unavailable=unavailable)
+        previous = self.env
+        self.env = defining_env.enter_scope()
+        try:
+            if receiver is not None:
+                receiver_name, instance = receiver
+                self.env.define("this", instance, is_mut=False)
+                if receiver_name and receiver_name != "this":
+                    self.env.define(receiver_name, instance, is_mut=False)
+            with _execution_scope((self._execution_frame(frozenset()),)):
+                for index, (parameter, _) in enumerate(params):
+                    if values[index] is _OMITTED_ARGUMENT:
+                        values[index] = self._evaluate(defaults[index - required])
+                    self.env.define(parameter, values[index], is_mut=False)
+        finally:
+            self.env = previous
+        return values
+
     def _make_closure(
-        self, params, body, name="<lambda>", return_type=None, *, effects=None
+        self,
+        params,
+        body,
+        name="<lambda>",
+        return_type=None,
+        *,
+        effects=None,
+        defaults=(),
     ):
         # Capture the defining environment so the function closes over its
         # lexical scope (enclosing locals), rather than over whatever scope
@@ -1406,7 +1466,7 @@ class Interpreter:
 
         def fn(*args):
             self._require_parameter_bindings(name, params)
-            self._require_call_arity(name, len(params), len(args))
+            args = self._complete_arguments(name, params, defaults, args, def_env)
             self._accept_arguments(params, args, def_env)
             old_env = self.env
             self.env = def_env.enter_scope()
@@ -1425,11 +1485,17 @@ class Interpreter:
             fn,
             effects=checked_effects(effects),
             parameters=tuple(name for name, _ in params),
+            required=len(params) - len(defaults),
         )
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
         fn = self._make_closure(
-            stmt.params, stmt.body, stmt.name, stmt.return_type, effects=stmt.effects
+            stmt.params,
+            stmt.body,
+            stmt.name,
+            stmt.return_type,
+            effects=stmt.effects,
+            defaults=stmt.defaults,
         )
         self.env.define(stmt.name, fn, is_mut=False)
         return fn
@@ -1444,14 +1510,26 @@ class Interpreter:
         def constructor(*args):
             if not initializers:
                 self._require_call_arity(stmt.name, 0, len(args))
+            completed = []
             for method in initializers:
                 self._require_parameter_bindings(
                     method.name, method.params, bound_receiver=True
                 )
-                expected = len(method.params)
-                if method.params and method.params[0][0] in ("self", "this"):
-                    expected -= 1
-                self._require_call_arity(stmt.name, expected, len(args))
+                params = method.params
+                unavailable: tuple[str, ...] = ("this",)
+                if params and params[0][0] in ("self", "this"):
+                    unavailable += (params[0][0],)
+                    params = params[1:]
+                completed.append(
+                    self._complete_arguments(
+                        stmt.name,
+                        params,
+                        method.defaults,
+                        args,
+                        declaration_env,
+                        unavailable=unavailable,
+                    )
+                )
             instance = FountainInstance(stmt, declaration_env)
             instance.native_identity = native_identity
             instance.execution_frames = _merge_execution_frames(
@@ -1467,17 +1545,23 @@ class Interpreter:
                     default_expr = field_spec[2] if len(field_spec) > 2 else None
                     if default_expr is not None:
                         instance.set_field(field_spec[0], self._evaluate(default_expr))
-                for method in initializers:
-                    self._call_user_fn(method, list(args), this_obj=instance)
+                for method, actual in zip(initializers, completed, strict=True):
+                    self._call_user_fn(method, list(actual), this_obj=instance)
             finally:
                 self.env = old_env
             return instance
 
         parameters = None
+        required = None
         if len(initializers) <= 1:
             params = initializers[0].params if initializers else []
             parameters = self._receiver_parameters(params)
-        bound = self._bind_callable(constructor, parameters=parameters)
+            required = len(parameters) - (
+                len(initializers[0].defaults) if initializers else 0
+            )
+        bound = self._bind_callable(
+            constructor, parameters=parameters, required=required
+        )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -1648,7 +1732,9 @@ class Interpreter:
 
         def transform(*args):
             self._require_parameter_bindings(stmt.name, stmt.params)
-            self._require_call_arity(stmt.name, len(stmt.params), len(args))
+            args = self._complete_arguments(
+                stmt.name, stmt.params, stmt.defaults, args, declaration_env
+            )
             self._accept_arguments(stmt.params, args, declaration_env)
             old_env = self.env
             self.env = declaration_env.enter_scope()
@@ -1664,7 +1750,9 @@ class Interpreter:
             return result
 
         bound = self._bind_callable(
-            transform, parameters=tuple(name for name, _ in stmt.params)
+            transform,
+            parameters=tuple(name for name, _ in stmt.params),
+            required=len(stmt.params) - len(stmt.defaults),
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
@@ -1830,7 +1918,9 @@ class Interpreter:
 
         def fn(*args):
             self._require_parameter_bindings(stmt.name, stmt.params)
-            self._require_call_arity(stmt.name, len(stmt.params), len(args))
+            args = self._complete_arguments(
+                stmt.name, stmt.params, stmt.defaults, args, declaration_env
+            )
             self._accept_arguments(stmt.params, args, declaration_env)
             old_env = self.env
             self.env = declaration_env.enter_scope()
@@ -1847,6 +1937,7 @@ class Interpreter:
             fn,
             effects=checked_effects(stmt.effects),
             parameters=tuple(name for name, _ in stmt.params),
+            required=len(stmt.params) - len(stmt.defaults),
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
@@ -2359,12 +2450,19 @@ class Interpreter:
         receiver_name = None
         if this_obj is not None and params and params[0][0] in ("self", "this"):
             receiver_name = params.pop(0)[0]
-        self._require_call_arity(func_decl.name, len(params), len(args))
         old_env = self.env
         declaration_env = (
             this_obj.declaration_env
             if isinstance(this_obj, FountainInstance)
             else self.env
+        )
+        args = self._complete_arguments(
+            func_decl.name,
+            params,
+            func_decl.defaults,
+            args,
+            declaration_env,
+            (receiver_name, this_obj) if this_obj is not None else None,
         )
         self._accept_arguments(params, args, declaration_env)
         self.env = declaration_env.enter_scope()
@@ -2451,7 +2549,10 @@ class Interpreter:
             return self._evaluate_unary(expr)
         elif isinstance(expr, LambdaExpr):
             return self._make_closure(
-                expr.params, expr.body, return_type=expr.return_type
+                expr.params,
+                expr.body,
+                return_type=expr.return_type,
+                defaults=expr.defaults,
             )
         elif isinstance(expr, CallExpr):
             return self._evaluate_call(expr)
@@ -2570,12 +2671,16 @@ class Interpreter:
     def _order_call(callee, args, names):
         if not names:
             return args
-        parameters = (
+        signature = (
             callee.__dict__.get("_thirsty_parameters")
             if type(callee) is PythonFunction
             else None
         )
-        return [args[index] for index in named_order(parameters, len(args), names)]
+        parameters, required = signature if signature is not None else (None, 0)
+        return [
+            _OMITTED_ARGUMENT if index is None else args[index]
+            for index in argument_order(parameters, len(args), names, required)
+        ]
 
     @staticmethod
     def _receiver_parameters(params) -> tuple[str, ...]:
@@ -2665,10 +2770,12 @@ class Interpreter:
                 # Bound method: the instance is bound as `this`, and the call
                 # arguments map to the method's declared params.
                 owner = obj.interpreter or self
+                parameters = owner._receiver_parameters(method.params)
                 return owner._bind_callable(
                     lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
                     frames=obj.execution_frames or (owner._execution_frame(),),
-                    parameters=owner._receiver_parameters(method.params),
+                    parameters=parameters,
+                    required=len(parameters) - len(method.defaults),
                 )
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
         if isinstance(obj, dict):

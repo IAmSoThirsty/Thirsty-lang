@@ -465,7 +465,7 @@ function __defineStruct(name, tag, fields, loc) {
     __nominalValues.set(value, {name, tag, schema, record});
     return value;
   }, fields.length);
-  __callParameters.set(construct, fields.map(([name]) => name));
+  __callParameters.set(construct, [fields.map(([name]) => name), fields.length]);
   return construct;
 }
 function __setMember(value, target, name, loc) {

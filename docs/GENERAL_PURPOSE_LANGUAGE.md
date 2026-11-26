@@ -692,8 +692,8 @@ without guest-supplied diagnostic text. Reads fail in a pure module.
 ### Named arguments
 
 Supply a named argument as `parameter: expression`. Positional arguments
-come first. Named arguments can then appear in any order. Supply exactly
-one value for each parameter.
+come first. Named arguments can then appear in any order. Supply a value
+for each required parameter and at most one value for any parameter.
 
 ```thirsty
 glass label(prefix: String, item: String) -> String {
@@ -719,7 +719,44 @@ host. It takes no argument name. Reference `cascade` calls apply the same
 binding rules before submitting the call.
 
 Built-in and foreign functions keep positional signatures. Standalone JS
-and LLVM builds reject named calls. Parameter defaults remain separate work.
+and LLVM builds reject named calls.
+
+
+### Parameter defaults
+
+A trailing parameter can declare a default with `= expression`. Required
+parameters come first. A call can omit trailing positional parameters or use
+named arguments to skip a parameter with a default.
+
+```thirsty
+drink bonus = 4
+
+glass total(units: Int, adjustment: Int = units + bonus,
+            factor: Int = 2) -> Int {
+    return adjustment * factor
+}
+
+pour total(3)
+pour total(units: 3, factor: 5)
+```
+
+The callee and supplied expressions evaluate once in source order. After
+checking the argument bindings, the host evaluates each omitted default
+once in declaration order. A default can read earlier parameters and names
+from the defining scope. An explicit `none` is supplied data. A list or
+dictionary literal used as a default creates a fresh outer value for each
+omission. References to existing values retain their identities.
+
+Defaults are data expressions such as literals, reads, arithmetic, and
+collection construction. Calls and assignments are rejected inside a default.
+The host checks the assembled arguments before entering the body or contract
+predicates. On the reference host, anonymous functions, morph functions,
+and fountain methods also support defaults. Constructor parameter defaults
+are resolved before the receiver and field initializers are available.
+
+Reference and governed Node support these rules. Standalone JavaScript and
+LLVM reject parameter defaults during build validation. Governed build
+manifests list parameters that have defaults.
 
 
 ### Optional values

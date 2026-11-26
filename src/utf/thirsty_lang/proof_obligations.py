@@ -801,6 +801,10 @@ def _function_info(stmt: FunctionDecl | GovernedFunctionDecl) -> dict[str, Any]:
         "return_type": stmt.return_type,
         "governed": isinstance(stmt, GovernedFunctionDecl),
     }
+    if stmt.defaults:
+        info["defaulted_parameters"] = [
+            name for name, _ in stmt.params[-len(stmt.defaults) :]
+        ]
     if stmt.effects is not None:
         info["effect_bound"] = [
             {"action": action, "target": target}
