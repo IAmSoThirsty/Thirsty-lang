@@ -1,6 +1,6 @@
 """
 Thirsty-Lang Module System
-Import resolution, 17 stdlib namespaces, and 16 global builtins.
+Import resolution, standard-library namespaces, and global builtins.
 """
 
 import hashlib
@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+from utf.thirsty_lang import decimal_value
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
@@ -100,6 +101,9 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 # guest containers, and collection/test helpers call their provided callbacks.
 # Runtime wrappers retain execution restrictions for those callback paths.
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
+    decimal_value.MODULE: frozenset(
+        {"parse", "from_int", "to_int", "divide", "quantize", "format"}
+    ),
     "thirst::time": frozenset(),
     "thirst::crypto": frozenset(
         {
@@ -997,6 +1001,7 @@ def _make_collections_module() -> dict:
             tuple: "tuple",
             bytes: "bytes",
             _OrderedSet: "set",
+            decimal_value.DecimalValue: "decimal",
         }
         return names.get(type(value), "function" if callable(value) else "object")
 
@@ -1585,6 +1590,7 @@ def _make_toml_module() -> dict:
 # ============================================================
 
 STDLIB_MODULES = {
+    decimal_value.MODULE: decimal_value.exports,
     "thirst::time": _make_time_module,
     "thirst::crypto": _make_crypto_module,
     "thirst::reservoir": _make_reservoir_module,

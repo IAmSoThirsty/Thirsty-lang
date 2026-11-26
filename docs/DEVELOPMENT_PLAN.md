@@ -483,6 +483,11 @@ The reference and Node hosts publish bounded UTF-8 output through
 Tests cover preserving an existing file on denial, cancellation and failed
 staging, and concurrent creation without overwriting a successful publisher.
 
+Both hosts support bounded exact `Decimal` values with explicit rounding.
+The parity fixture calculates a report in a pure imported module, uses the
+same V2 project lock on both hosts, and publishes the result through a
+separately authorized file target.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

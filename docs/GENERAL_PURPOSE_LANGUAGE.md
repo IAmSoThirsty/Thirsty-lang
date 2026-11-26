@@ -688,6 +688,38 @@ Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
 
+### Exact decimal arithmetic
+
+Import `thirst::decimal` to work with immutable `Decimal` values on the
+reference and governed Node hosts. Decimal construction accepts base-10
+text through `parse`, or an exact `Int` through `from_int`. Text accepts an
+optional sign and exponent, with an ASCII digit before any fractional point.
+Use `to_int` when the value is integral.
+
+```thirsty
+import "thirst::decimal" as decimal
+drink amount: Decimal = decimal.parse("0.1") + decimal.parse("0.2")
+drink share: Decimal = decimal.divide(amount, decimal.from_int(8), 3, "half_even")
+pour decimal.format(share, 3, "half_even")
+```
+
+Built-in `+`, `-`, `*`, `%`, unary negation and comparisons operate on
+decimals. Remainder uses the dividend's sign. Int and Float are separate
+domains. Arithmetic with one of those types requires an explicit conversion.
+Use `divide(a, b, scale, rounding)` for division, `quantize(value, scale,
+rounding)` for rounding, and `format(value, scale, rounding)` for fixed-scale
+text. Rounding modes are `half_even`, `half_up`, `down` (toward zero),
+`up` (away from zero), `floor` and `ceiling`.
+
+Each value has up to 128 coefficient digits and 38 fractional places
+after trailing fractional zeros are removed. Parse accepts up to 256
+characters and exponents from -128 through 128. Operations that exceed
+the representable range fail. `Decimal` annotations check scalar bindings,
+arguments and returns as well as typed collection members and struct fields.
+Format decimals as text before writing JSON or passing a decimal value to a
+TARL context. The import requires an `import thirst::decimal` policy grant.
+Arithmetic has no ambient effects, so pure modules can perform it.
+
 ### Atomic file output
 
 On the reference and Node hosts, `thirst::fs.write_file_atomic(path, text)`

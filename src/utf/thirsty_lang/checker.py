@@ -3,9 +3,8 @@ Thirsty-Lang Type Checker / Semantic Analyzer
 Lexical scoping, type checking, governance validation, and error reporting.
 """
 
-from typing import cast
-
 from enum import Enum
+from typing import cast
 
 from utf.thirsty_lang.ast import (
     ArmorExpr,
@@ -75,6 +74,7 @@ from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
     ConstructorType,
+    DecimalType,
     DictType,
     EnumType,
     ErrorType,
@@ -1182,6 +1182,13 @@ class Checker:
                     "Bool operands support only Boolean equality and logical operators",
                 )
                 return ErrorType()
+        if expr.op == TokenType.SLASH and any(
+            isinstance(operand, DecimalType) for operand in (left_type, right_type)
+        ):
+            self._unsupported(
+                expr, "Use decimal.divide with an explicit scale and rounding mode"
+            )
+            return ErrorType()
         # Comparison ops return Bool
         if expr.op in (
             TokenType.EQEQ,
@@ -1207,6 +1214,12 @@ class Checker:
                     )
                 )
             return BoolType()
+        if isinstance(left_type, DecimalType) and isinstance(
+            right_type, (DecimalType, AnyType)
+        ):
+            return DecimalType()
+        if isinstance(right_type, DecimalType) and isinstance(left_type, AnyType):
+            return DecimalType()
         # Concatenation allocates fresh outer slots; nested references stay shared.
         if (
             expr.op == TokenType.PLUS
@@ -1319,10 +1332,12 @@ class Checker:
             if expr.op == TokenType.NOT:
                 return BoolType()
             if expr.op == TokenType.MINUS and not all(
-                isinstance(item, (IntType, FloatType, AnyType, ErrorType))
+                isinstance(item, (IntType, FloatType, DecimalType, AnyType, ErrorType))
                 for item in _alternatives(operand_type)
             ):
-                self._unsupported(expr, "Arithmetic negation requires Int or Float")
+                self._unsupported(
+                    expr, "Arithmetic negation requires Int, Float, or Decimal"
+                )
                 return ErrorType()
             return operand_type
         elif isinstance(expr, CallExpr):

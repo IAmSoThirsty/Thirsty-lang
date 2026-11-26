@@ -1303,9 +1303,12 @@ class Interpreter:
     def _container_type(
         annotation: str | None, environment: Environment
     ) -> Type | None:
-        if not annotation or "[" not in annotation:
+        if not annotation:
             return None
-        if annotation.partition("[")[0].strip().lower() not in (
+        decimal = annotation.strip().lower() == "decimal"
+        if not decimal and "[" not in annotation:
+            return None
+        if not decimal and annotation.partition("[")[0].strip().lower() not in (
             "reservoir",
             "dict",
             "quenched",
@@ -1323,7 +1326,12 @@ class Interpreter:
                 return EnumType(binding.__name__, declaration_id=binding)
             return type_from_name(name.capitalize())
 
-        return type_from_name(annotation, resolve)
+        descriptor = type_from_name(annotation, resolve)
+        if decimal:
+            from utf.thirsty_lang.typesys import DecimalType
+
+            return descriptor if isinstance(descriptor, DecimalType) else None
+        return descriptor
 
     def _accept_container(self, value, annotation, environment):
         expected = self._container_type(annotation, environment)

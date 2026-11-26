@@ -15,6 +15,7 @@ from weakref import WeakSet
 from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
+    DecimalType,
     DictType,
     EnumType,
     ErrorType,
@@ -64,6 +65,10 @@ def _matches(value: Any, expected: Type) -> bool:
         return type(value) is int
     if isinstance(expected, FloatType):
         return type(value) in (int, float)
+    if isinstance(expected, DecimalType):
+        from utf.thirsty_lang.decimal_value import DecimalValue
+
+        return type(value) is DecimalValue
     if isinstance(expected, BoolType):
         return type(value) is bool
     if isinstance(expected, StringType):

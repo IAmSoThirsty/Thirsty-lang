@@ -26,7 +26,7 @@ from utf.thirsty_lang.typesys import (
     type_from_name,
 )
 
-_SCALARS = {"Any", "Int", "Float", "Bool", "String", "Void"}
+_SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Void"}
 _CollectionContract = tuple[str, "str | _CollectionContract"]
 
 
@@ -46,7 +46,7 @@ def collection_contract(
         descriptor = (leaves or {}).get(name)
         if descriptor is not None:
             return descriptor
-        if name not in _SCALARS:
+        if name not in _SCALARS and name.casefold() != "decimal":
             raise ValueError(unsupported)
         return None
 
@@ -70,10 +70,10 @@ def collection_contract(
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
     contract = encode(type_from_name(annotation, require_known_leaf))
-    if field:
+    if field or contract == "Decimal":
         return contract
-    # The reference runtime checks ordinary collection bindings. Scalar
-    # field checks are performed at construction and mutation instead.
+    # The reference runtime checks collection and Decimal bindings. Other
+    # scalar field checks are performed at construction and mutation.
     return (
         contract if isinstance(contract, tuple) and contract[0] != "Nominal" else None
     )
@@ -327,6 +327,7 @@ function __matches(value, type) {
     case 'Any': return true;
     case 'Int': return typeof value === 'bigint';
     case 'Float': return typeof value === 'number' || typeof value === 'bigint';
+    case 'Decimal': return __decimalValues.has(value);
     case 'String': return typeof value === 'string';
     case 'Bool': return typeof value === 'boolean';
     case 'Void': return value === null;

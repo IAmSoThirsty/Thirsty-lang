@@ -4,9 +4,11 @@ import json
 import math
 import re
 
+from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
 
 NODE_MODULES = (
+    DECIMAL_MODULE,
     "thirst::collections",
     "thirst::json",
     *(module for module, _ in READ_TARGETS.values()),
@@ -201,6 +203,7 @@ function __setKey(value) {
 }
 function __kind(value) {
   if (value === null) return 'none';
+  if (__decimalValues.has(value)) return 'decimal';
   if (Array.isArray(value)) return 'list';
   if (value instanceof Map) return 'dict';
   if (value instanceof Set) return 'set';
@@ -433,6 +436,7 @@ function __environment() {
   }, 1, 2)]]);
 }
 const __stdlib = new Map([
+  ['thirst::decimal', __decimalModule],
   ['thirst::collections', __collections], ['thirst::json', __json],
   ['thirst::fs', __files], ['thirst::env', __environment],
 ]);

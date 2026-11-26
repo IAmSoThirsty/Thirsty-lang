@@ -45,6 +45,7 @@ from utf.thirsty_lang.ast import (
     WhileStmt,
 )
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
+from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
 from utf.thirsty_lang.token import TokenType
 
@@ -1765,6 +1766,8 @@ function __display(v, active = new Set(), quoted = false) {
   if (v === false) return 'False';
   if (Object.is(v, -0)) return '-0.0';
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
+  const decimal = __decimalValues.get(v);
+  if (decimal) return __renderDecimal(decimal.coefficient, decimal.scale);
   const nominal = __nominalValues.get(v);
   if (nominal) return __displayNominal(v, nominal, active);
   const immutable = __immutableSequences.get(v);
@@ -1784,6 +1787,8 @@ function __display(v, active = new Set(), quoted = false) {
   return String(v);
 }
 function __equal(a, b) {
+  const da = __decimalValues.get(a), db = __decimalValues.get(b);
+  if (da || db) return Boolean(da && db && da.coefficient === db.coefficient && da.scale === db.scale);
   const nominalA = __nominalValues.get(a), nominalB = __nominalValues.get(b);
   if (nominalA || nominalB) return __equalNominal(nominalA, nominalB);
   const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
@@ -1825,6 +1830,8 @@ function __intDivide(a, b) {
   return negative ? -result : result;
 }
 function __truth(v) {
+  const decimal = __decimalValues.get(v);
+  if (decimal) return decimal.coefficient !== 0n;
   if (typeof v === 'number') return v !== 0;
   if (v instanceof Map || v instanceof Set) return v.size !== 0;
   const immutable = __immutableSequences.get(v);
@@ -1832,6 +1839,8 @@ function __truth(v) {
   return Array.isArray(v) || typeof v === 'string' ? v.length !== 0 : Boolean(v);
 }
 function __neg(v) {
+  const decimal = __decimalValues.get(v);
+  if (decimal) return __makeDecimal(-decimal.coefficient, decimal.scale);
   if (typeof v === 'boolean') throw new TypeError('Unary minus does not accept Bool');
   if (!['number', 'bigint'].includes(typeof v)) throw new Error('Numeric operand required');
   return -v;
@@ -1843,6 +1852,7 @@ function __binary(op, a, b) {
     return op === '==' ? __equal(a, b) : !__equal(a, b);
   }
   if (boolA || boolB) throw new TypeError('Arithmetic and ordering do not accept Bool');
+  if (__decimalValues.has(a) || __decimalValues.has(b)) return __decimalBinary(op, a, b);
   const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
   if (left || right) return __immutableBinary(op, a, b, left, right);
   if (op === '+' && typeof a === 'string' && typeof b === 'string') return a + b;
@@ -1899,7 +1909,7 @@ function __binary(op, a, b) {
   }
   throw new Error('Unsupported operator');
 }
-"""
+""" + DECIMAL_RUNTIME
 
 
 def _shield_javascript(body: BlockStmt, policy: str) -> str:

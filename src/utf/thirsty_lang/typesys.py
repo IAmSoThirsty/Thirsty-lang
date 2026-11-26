@@ -25,6 +25,11 @@ class FloatType(Type):
 
 
 @dataclass
+class DecimalType(Type):
+    pass
+
+
+@dataclass
 class BoolType(Type):
     pass
 
@@ -261,6 +266,7 @@ class ValueChoiceType(Type):
 TYPE_NAME_MAP: "dict[str, type[Type]]" = {
     "Int": IntType,
     "Float": FloatType,
+    "Decimal": DecimalType,
     "Bool": BoolType,
     "String": StringType,
     "Void": VoidType,
@@ -362,7 +368,7 @@ def type_from_name(
             if not isinstance(resolved, Type):
                 raise TypeError("type name resolver must return a Type or None")
             return resolved
-    cls = TYPE_NAME_MAP.get(name)
+    cls = TYPE_NAME_MAP.get("Decimal" if name.casefold() == "decimal" else name)
     return cls() if cls else AnyType()
 
 
@@ -537,6 +543,8 @@ def type_to_string(t: Type) -> str:
         return "Int"
     elif isinstance(t, FloatType):
         return "Float"
+    elif isinstance(t, DecimalType):
+        return "Decimal"
     elif isinstance(t, BoolType):
         return "Bool"
     elif isinstance(t, StringType):
