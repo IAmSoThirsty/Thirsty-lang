@@ -1584,6 +1584,40 @@ Struct fields support scalar types, nominal types, and the governed Node
 list and string-keyed dictionary contracts. Select individual fields
 for portable output or JSON.
 
+### Guarded local source imports on the reference host
+
+Save this entry file as `main.thirsty`.
+
+```thirsty
+import "modules/calculation.thirsty" as calculation
+pour calculation.answer()
+```
+
+Save this module as `modules/calculation.thirsty`.
+
+```thirsty
+glass answer() -> Int { return 42 }
+```
+
+In `imports.tarl`, allow `import` with the canonical absolute path to
+`modules/calculation.thirsty` as the exact `target`, and allow `write`
+on `stdout`. Run from the project directory.
+
+```sh
+thirsty run main.thirsty --policy imports.tarl --path-guard-root modules
+```
+
+Relative imports are resolved from the importing source file. On Linux and
+Windows, a guarded import opens the authorized canonical path through held
+handles and reads a regular file. Each active guard must allow the same name.
+Each active lock must list that name and agree on its digest before it opens.
+With `--locked`, the reference loader hashes the captured bytes before
+decoding and parsing. Custom lock contexts in an embedded host must provide
+`source_integrity(path)` for a guarded import. The loader checks live
+authorization after those callbacks return. Nested imports and exported
+functions retain the caller’s governance. The launcher opens the
+command-line entry file.
+
 ### Local source modules on governed Node
 
 Use module-scope imports such as `import "workers/report.thirsty" as report`.

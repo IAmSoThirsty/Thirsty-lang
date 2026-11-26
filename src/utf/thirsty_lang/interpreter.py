@@ -1117,11 +1117,14 @@ class Interpreter:
         path: str | None = None,
         freeze_path: bool = False,
         expected_canonical: str | None = None,
+        prepare_guarded_path: Callable[[], None] | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
         A held-path adapter can supply the name it needs authorized exactly.
-        Reads can request selection of one canonical name when a guard applies.
+        Reads can request selection of one canonical name. When a guard
+        applies, prepare its input before final live validation and return
+        the selected name.
         """
         self._execution_domain.checkpoint()
         frames = _merge_execution_frames(
@@ -1170,13 +1173,11 @@ class Interpreter:
             (owner, owner._authorization_snapshot())
             for owner in (*owners, *(alias for alias, _ in aliases))
         ]
+        guarded_path = (freeze_path or expected_canonical is not None) and any(
+            owner.path_guard is not None for owner, _ in snapshots
+        )
         selected_path = expected_canonical
-        if (
-            selected_path is None
-            and freeze_path
-            and path is not None
-            and any(owner.path_guard is not None for owner, _ in snapshots)
-        ):
+        if selected_path is None and guarded_path and freeze_path and path is not None:
             from utf.tarl.pathguard import canonical_path
 
             selected_path = canonical_path(path)
@@ -1193,8 +1194,10 @@ class Interpreter:
                     owner._gate_capability_local(action, target, path=path)
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
-            # A later policy callback cannot revoke or replace an earlier
-            # binding and still release this compound authorization to an effect.
+            if guarded_path and prepare_guarded_path is not None:
+                self._invoke(prepare_guarded_path)
+            # Policy and preparation callbacks cannot revoke or replace an
+            # earlier binding and still release this authorization.
             for owner, snapshot in snapshots:
                 changed = owner._changed_authorization(snapshot, action, target)
                 violation = changed or owner._hardened_precheck(action, target)
@@ -1210,7 +1213,7 @@ class Interpreter:
             self._last_proof = denied.proof
             raise
         self._execution_domain.checkpoint()
-        return selected_path
+        return selected_path if guarded_path else None
 
     def _gate_capability_local(
         self,
@@ -1403,27 +1406,53 @@ class Interpreter:
         """
         from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
+        from utf.thirsty_lang.module_system import read_guarded_source
         from utf.thirsty_lang.parser import Parser
 
         source_path = Path(path)
         if not source_path.is_absolute():
             source_path = Path(self.source_directory) / source_path
         source_path = source_path.resolve()
-        self._gate_capability("import", str(source_path), path=str(source_path))
-        if source_path in self._import_stack:
+        name = str(source_path)
+        cyclic = source_path in self._import_stack
+        expected_digest = None
+
+        def check_inventory() -> None:
+            nonlocal expected_digest
+            for locked in self._active_import_locks():
+                lookup = getattr(locked, "source_integrity", None)
+                if not callable(lookup):
+                    raise ImportError("A guarded source lock must expose source_integrity")
+                digest = self._invoke(lookup, source_path)
+                if type(digest) is not str or not digest:
+                    raise ImportError("A guarded source lock returned an invalid digest")
+                if expected_digest is not None and expected_digest != digest:
+                    raise ImportError("active import locks disagree about source bytes")
+                expected_digest = digest
+
+        guarded_name = self._gate_capability(
+            "import",
+            name,
+            expected_canonical=name,
+            prepare_guarded_path=None if cyclic else check_inventory,
+        )
+        if cyclic:
             raise ImportError(f"Cyclic file import: {source_path}")
-        if not source_path.is_file():
-            raise ImportError(f"File not found: {path}")
-        locks = self._active_import_locks()
-        if locks:
-            checked_sources = [
-                self._invoke(locked.read_source, source_path) for locked in locks
-            ]
-            source = checked_sources[0]
-            if any(candidate != source for candidate in checked_sources[1:]):
-                raise ImportError("active import locks disagree about source bytes")
+        if guarded_name is not None:
+            source = self._invoke(read_guarded_source, source_path, expected_digest)
         else:
-            source = self._invoke(source_path.read_text, encoding="utf-8")
+            if not source_path.is_file():
+                raise ImportError(f"File not found: {path}")
+            locks = self._active_import_locks()
+            if locks:
+                checked_sources = [
+                    self._invoke(locked.read_source, source_path) for locked in locks
+                ]
+                source = checked_sources[0]
+                if any(candidate != source for candidate in checked_sources[1:]):
+                    raise ImportError("active import locks disagree about source bytes")
+            else:
+                source = self._invoke(source_path.read_text, encoding="utf-8")
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:
@@ -2011,10 +2040,10 @@ class Interpreter:
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
         brokered on the canonical path. Guarded ``read_file`` and
-        ``write_file_atomic`` use held handles for the authorized name.
-        Other filesystem adapters retain the canonical check before dispatch.
-        With no guard, policy
-        targets keep their operation-prefixed form."""
+        ``write_file_atomic`` and local source imports use held handles for
+        the authorized name. Other filesystem adapters retain the canonical
+        check before dispatch. With no guard, file operation targets keep
+        their operation-prefixed form."""
         from utf.tarl.pathguard import PathGuard
 
         if roots is None or isinstance(roots, PathGuard):

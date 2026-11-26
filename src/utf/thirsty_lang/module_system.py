@@ -1786,6 +1786,18 @@ class LockedImports:
             )
 
 
+def read_guarded_source(path: Path, expected_digest: str | None) -> str:
+    """Read one authorized source and check its bytes against the lock digest."""
+    from utf.thirsty_lang.js_input import open_canonical_input
+    from utf.thirsty_lang.package_manager import content_integrity
+
+    with open_canonical_input(str(path)) as stream:
+        content = stream.read()
+    if expected_digest is not None and content_integrity(content) != expected_digest:
+        raise ImportError(f"Lockfile integrity check failed: '{path.name}' changed")
+    return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+
+
 def check_lock_integrity(dep_name: str, dep_version: str, lock: dict) -> bool:
     """Verify a named dependency's content using the current project root."""
     from utf.thirsty_lang.package_manager import PackageManager
