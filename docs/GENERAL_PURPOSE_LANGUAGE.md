@@ -612,13 +612,25 @@ until their actual semantics exist. Their names do not provide protection.
 The interpreter is the reference target. JS supports checked scalar/collection
 expressions, simple declarations/assignments/returns and directly declared
 functions. Governed Node also supports `thirsty` branches, `for` and
-`refill` loops, and uncaught `throw`. The `for` loop iterates list elements,
+`refill` loops, `throw`, `spillage` handlers and `cleanup` finalizers. The `for` loop iterates list elements,
 Unicode code points in a string, and dictionary keys in insertion order. A
 dictionary may change existing values during iteration. Adding a key raises
 an error on the next advance. Branch and loop bodies have lexical scope,
 and a shadowing initializer reads the enclosing binding. Without an explicit
 `return`, a function yields the value of its final statement. A branch with
 no selected body and a loop with no iterations yield `none`.
+
+Both hosts let `spillage { ... } error (failure) { ... }` recover from
+ordinary errors. A `throw` passes its original value to the handler.
+Ordinary host exceptions remain opaque error values with host-specific text.
+The handler runs under the same authority as the body. A `cleanup` block
+runs its `finally` body after normal completion, a return, or an ordinary
+fault. The finalizer's expression value leaves the body's implicit result
+intact. Collection return contracts are checked after finalizers, so a
+return contract failure is visible to the caller's handler. Policy denials
+and execution stops bypass handlers and guest
+finalizers. Node broker setup and protocol failures also terminate the run.
+Previously completed effects retain their outcomes.
 
 Ordinary governed Node runs share a step budget, call-depth limit, and
 elapsed-time deadline across the program and its policy subprocesses. The

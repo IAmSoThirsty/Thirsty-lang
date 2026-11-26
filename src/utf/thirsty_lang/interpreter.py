@@ -1513,10 +1513,17 @@ class Interpreter:
             self.env = old_env
 
     def _execute_cleanup(self, stmt: CleanupStmt) -> object:
+        terminal = False
         try:
             return self._execute(stmt.body)
+        except (GovernanceViolation, ExecutionError):
+            terminal = True
+            raise
         finally:
-            self._execute(stmt.finalizer)
+            # A guest finalizer may return or throw. Never give it a chance
+            # to replace the denial or stop, or to start another effect.
+            if not terminal:
+                self._execute(stmt.finalizer)
 
     def _execute_throw(self, stmt: ThrowStmt) -> object:
         value = self._evaluate(stmt.value)

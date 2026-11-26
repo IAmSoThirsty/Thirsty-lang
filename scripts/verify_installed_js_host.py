@@ -44,6 +44,7 @@ def verify(work: Path) -> None:
     environment.pop("PYTHONPATH", None)
     environment.pop("THIRSTY_REPORT_INPUT", None)
     environment.pop("THIRSTY_SLICE_BOUND", None)
+    environment.pop("THIRSTY_RECOVERY_FIXTURE", None)
     policy = work / "reader.tarl"
     policy.write_text(READER_POLICY, encoding="utf-8")
 
@@ -139,7 +140,9 @@ def verify(work: Path) -> None:
         dynamic = build(work / f"{collection}-alias-dynamic.thirsty")
         launch(dynamic, code=1, errors=("4:1", "requires Int"))
 
-    def reference_run(source, authority="reader", selected=policy, **expectation):
+    def reference_run(
+        source, authority="reader", selected=policy, *, limits=(), **expectation
+    ):
         check(
             "run",
             source.name,
@@ -147,6 +150,7 @@ def verify(work: Path) -> None:
             selected.name,
             "--authority",
             authority,
+            *limits,
             **expectation,
         )
 
@@ -327,6 +331,133 @@ def verify(work: Path) -> None:
             code=1,
             errors=(error,),
         )
+
+    recovery_policy = work / "recovery.tarl"
+    recovery_policy.write_text(
+        IMPORT_POLICY
+        + 'when action == "import" and target == "thirst::fs" => ALLOW\n'
+        + 'when action == "read" and target == "thirst::fs.read_file:absent-report.json" => ALLOW\n'
+        + READER_POLICY,
+        encoding="utf-8",
+    )
+    recovery = work / "recover-report.thirsty"
+    recovery.write_text(
+        "module recover_report: governed\n"
+        'import "thirst::json" as json\n'
+        'import "thirst::fs" as fs\n'
+        "glass thrown_value() -> Int {\n"
+        '    spillage { throw {"status": 2, "executionStop": true, "result": 4} }\n'
+        "    error (failure) { return failure.result }\n"
+        "    error { return 99 }\n"
+        "}\n"
+        "glass body_value() -> Int { cleanup { 7 } finally { 88 } }\n"
+        'glass with_return() -> Int { cleanup { return 5 } finally { pour "return cleanup" } }\n'
+        "glass settle_return() -> Reservoir[Int] {\n"
+        "    drink raw: Any = [1]\n"
+        "    cleanup { return raw } finally {\n"
+        '        raw[0] = "temporary"\n'
+        "        raw[0] = 2\n"
+        "    }\n"
+        "}\n"
+        "drink events = []\n"
+        "spillage {\n"
+        '    cleanup { json.parse("{") } finally { push(events, "cleanup") }\n'
+        '} error { push(events, "recovered JSON") }\n'
+        'spillage { fs.read_file("absent-report.json") } error { push(events, "recovered file") }\n'
+        "pour thrown_value()\n"
+        "pour body_value()\n"
+        "pour with_return()\n"
+        "pour settle_return()[0]\n"
+        "pour json.stringify(events)\n",
+        encoding="utf-8",
+    )
+    recovery_output = (
+        '4\n7\nreturn cleanup\n5\n2\n["cleanup", "recovered JSON", "recovered file"]\n'
+    )
+    reference_run(recovery, selected=recovery_policy, stdout=recovery_output)
+    launch(
+        build(recovery, recovery_policy),
+        selected=recovery_policy,
+        stdout=recovery_output,
+    )
+
+    bad_return = (
+        "glass checked_return() -> Reservoir[Int] {\n"
+        '    drink raw: Any = ["bad"]\n'
+        "    spillage { return raw } error { return [99] }\n"
+        "}\n"
+    )
+    for name, body, expectation in (
+        (
+            "invalid_return",
+            "pour checked_return()[0]\n",
+            {"code": 1, "errors": ("requires Int",)},
+        ),
+        (
+            "return_recovery",
+            'spillage { checked_return() } error { pour "caller handled" }\n',
+            {"stdout": "caller handled\n"},
+        ),
+    ):
+        source = work / (name + ".thirsty")
+        source.write_text(
+            f"module {name}: governed\n" + bad_return + body, encoding="utf-8"
+        )
+        reference_run(source, **expectation)
+        launch(build(source), **expectation)
+
+    denial_policy = work / "recovery-denied.tarl"
+    denial_policy.write_text(
+        'when action == "import" and target == "thirst::env" => ALLOW\n'
+        + READER_POLICY,
+        encoding="utf-8",
+    )
+    denied_recovery = work / "denied-recovery.thirsty"
+    denied_recovery.write_text(
+        "module denied_recovery: governed\n"
+        'import "thirst::env" as env\n'
+        "glass run() -> Int {\n"
+        "    cleanup {\n"
+        '        spillage { env.get("THIRSTY_RECOVERY_FIXTURE") }\n'
+        '        error { pour "handler ran"\n'
+        "            return 6\n"
+        "        }\n"
+        "    } finally {\n"
+        '        pour "finalizer ran"\n'
+        "        return 7\n"
+        "    }\n"
+        "}\n"
+        "pour run()\n",
+        encoding="utf-8",
+    )
+    reference_run(
+        denied_recovery,
+        selected=denial_policy,
+        code=2,
+        errors=("THIRSTY_RECOVERY_FIXTURE",),
+    )
+    launch(
+        build(denied_recovery, denial_policy),
+        selected=denial_policy,
+        code=2,
+        errors=("Governance denied",),
+    )
+
+    stopped_recovery = work / "stopped-recovery.thirsty"
+    stopped_recovery.write_text(
+        "module stopped_recovery: governed\n"
+        "cleanup {\n"
+        '    spillage { refill (true) {} } error { pour "handler ran" }\n'
+        '} finally { pour "finalizer ran" }\n',
+        encoding="utf-8",
+    )
+    limited = {
+        "limits": ("--max-steps", "20"),
+        "code": 1,
+        "errors": ("step limit exceeded",),
+    }
+    reference_run(stopped_recovery, **limited)
+    launch(build(stopped_recovery), **limited)
 
     infinite = work / "iteration-limit.thirsty"
     infinite.write_text(
@@ -569,7 +700,8 @@ def verify(work: Path) -> None:
 
     print(
         f"PASS {cli}: six collection fixtures, six dual-host control-flow fixtures, "
-        "portable slices, immutable tuples and bytes, bound policy, Node execution limits, report computation, "
+        "portable slices, immutable sequences, structured recovery, bound policy, "
+        "Node execution limits, report computation, "
         "private JSON, import and stdout policy, "
         "missing bindings, mismatched policy and changed artifact"
     )

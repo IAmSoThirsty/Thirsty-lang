@@ -10,6 +10,7 @@ from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_input import INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_stdlib import (
+    GUEST_OPERATION_FAILED,
     JSON_INTEGER_DIGITS,
     JSON_TEXT_LIMIT,
     JSON_WIRE_LIMIT,
@@ -71,6 +72,7 @@ def host_prelude(policy: str, *, pure: bool = False) -> str:
         f"const __policy = {json.dumps(policy)};\n"
         f"const __pure = {json.dumps(pure)}, __inputLimit = {INPUT_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
+        f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
         + _NODE_HOST
         + NODE_STDLIB
@@ -177,9 +179,27 @@ _NODE_HOST = r"""
 const {spawnSync: __invoke} = require('node:child_process');
 const __python = process.env.THIRSTY_JS_PYTHON;
 const __authority = process.env.THIRSTY_JS_AUTHORITY;
+const __terminalErrors = new WeakSet();
+const __thrownValues = new WeakMap();
+function __failTerminal(message, status = 1, executionStop = false) {
+  const error = Object.assign(new Error(message), {status, executionStop});
+  __terminalErrors.add(error);
+  throw error;
+}
+function __isTerminal(error) {
+  return __terminalErrors.has(error);
+}
+function __raiseGuest(value) {
+  const error = new Error(__display(value));
+  __thrownValues.set(error, value);
+  throw error;
+}
+function __caughtValue(error) {
+  return __thrownValues.has(error) ? __thrownValues.get(error) : error;
+}
 function __broker(op, fields = {}) {
   if (!__python || !__authority || !__authority.trim()) {
-    throw Object.assign(new Error('Governance denied: launch with thirsty run-js and a host authority'), {status: 2});
+    __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
   const input = Buffer.from(JSON.stringify(request), 'utf8');
@@ -187,19 +207,45 @@ function __broker(op, fields = {}) {
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');
-  const result = __invoke(__python, args, {
-    input,
-    stdio: ['pipe', op === 'write' ? 'inherit' : 'pipe', 'pipe'],
-    maxBuffer: __jsonWireLimit,
-    windowsHide: true,
-  });
-  if (result.status === 124) __stop('Node deadline exceeded');
-  if (result.status !== 0 || result.error) {
-    const message = result.stderr && result.stderr.toString('utf8').trim();
-    throw Object.assign(new Error(message || 'Governance broker unavailable'), {status: result.status === 2 ? 2 : 1});
+  let result;
+  try {
+    result = __invoke(__python, args, {
+      input,
+      stdio: ['pipe', op === 'write' ? 'inherit' : 'pipe', 'pipe'],
+      maxBuffer: __jsonWireLimit,
+      windowsHide: true,
+    });
+  } catch {
+    __failTerminal('Governance broker unavailable');
   }
-  if (reply) return JSON.parse(result.stdout.toString('utf8'));
-  if (op !== 'write' && result.stdout.length) throw new Error('Unexpected private broker response');
+  return __brokerResult(op, reply, result);
+}
+function __brokerResult(op, reply, result) {
+  if (result.error) __failTerminal('Governance broker unavailable');
+  if (result.status === 124) __stop('Node deadline exceeded');
+  const message = result.stderr?.toString('utf8').trim();
+  if (result.status === 2) __failTerminal(message || 'Governance denied', 2);
+  if (result.status === __guestOperationFailed && reply && result.stdout?.length === 0) {
+    throw new Error(message || 'Data operation failed');
+  }
+  if (result.status !== 0) __failTerminal(message || 'Governance broker unavailable');
+  if (reply) {
+    try {
+      // The private broker always serializes ASCII JSON with escaped text.
+      if (!Buffer.isBuffer(result.stdout) || result.stdout.some(byte => byte > 127)) {
+        throw new Error('Invalid JSON transport');
+      }
+      const value = JSON.parse(result.stdout.toString('ascii'));
+      if (op === 'json-parse') return __decodeJson(value);
+      if (typeof value !== 'string') throw new Error('Expected a text reply');
+      return value;
+    } catch {
+      __failTerminal('Invalid private broker response');
+    }
+  }
+  if (op !== 'write' && result.stdout?.length !== 0) {
+    __failTerminal('Unexpected private broker response');
+  }
 }
 
 const __contracts = new WeakMap();
@@ -453,7 +499,7 @@ const __maxSteps = BigInt(process.env.THIRSTY_JS_MAX_STEPS ?? __defaultMaxSteps)
 const __maxCallDepth = BigInt(process.env.THIRSTY_JS_MAX_CALL_DEPTH ?? __defaultMaxCallDepth);
 let __steps = 0n, __callDepth = 0n;
 function __stop(reason, loc) {
-  throw Object.assign(new Error('execution stopped: ' + reason + (loc ? ' at ' + loc : '')), {executionStop: true});
+  __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
 }
 function __step(loc) {
   if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
@@ -480,5 +526,6 @@ _DEFAULT_LIMITS = ExecutionLimits()
 _NODE_HOST = (
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
-    f"const __sequenceIndexMax = {sys.maxsize}n;\n" + _NODE_HOST
+    f"const __sequenceIndexMax = {sys.maxsize}n;\n"
+    f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
 )

@@ -80,6 +80,13 @@ def _json_value(value: object, *, encode: bool) -> object:
     return visit(value, 0)
 
 
+GUEST_OPERATION_FAILED = 3
+
+
+class GuestOperationError(ValueError):
+    """A data failure from a valid admitted private operation."""
+
+
 def json_response(operation: str, value: object) -> bytes:
     """Use the reference codec and return a bounded private Node reply."""
     from utf.thirsty_lang.module_system import (
@@ -96,18 +103,23 @@ def json_response(operation: str, value: object) -> bytes:
     if type(codec) is not dict:
         raise TypeError("reference JSON namespace unavailable")
     if operation == "json-parse":
-        if type(value) is not str or len(value.encode("utf-8")) > JSON_TEXT_LIMIT:
-            raise ValueError("JSON parse requires text of at most 1 MiB")
-        result = _json_value(codec["parse"](value), encode=True)
+        if type(value) is not str:
+            raise ValueError("invalid private JSON parse request")
+        try:
+            if len(value.encode("utf-8")) > JSON_TEXT_LIMIT:
+                raise ValueError("JSON parse requires text of at most 1 MiB")
+            result = _json_value(codec["parse"](value), encode=True)
+        except (ValueError, RecursionError) as error:
+            raise GuestOperationError(str(error)) from error
     elif operation == "json-stringify":
         result = codec["stringify"](_json_value(value, encode=False))
         if len(result.encode("utf-8")) > JSON_TEXT_LIMIT:
-            raise ValueError("JSON text exceeds the 1 MiB Node limit")
+            raise GuestOperationError("JSON text exceeds the 1 MiB Node limit")
     else:
         raise ValueError("Unknown JSON operation")
     response = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
     if len(response) > JSON_WIRE_LIMIT:
-        raise ValueError("JSON reply exceeds the Node transport limit")
+        raise GuestOperationError("JSON reply exceeds the Node transport limit")
     return response
 
 
@@ -332,15 +344,31 @@ function __encodeJson(value) {
   return visit(value, 0);
 }
 function __decodeJson(value) {
-  if (!Array.isArray(value)) return value;
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+  if (!Array.isArray(value) || value.length !== 2) throw new Error('Invalid JSON reply');
   const [tag, payload] = value;
-  switch (tag) {
-    case 'int': return BigInt(payload);
-    case 'float': return Number(payload);
-    case 'list': return payload.map(__decodeJson);
-    case 'dict': return new Map(payload.map(([key, value]) => [key, __decodeJson(value)]));
-    default: throw new Error('Invalid JSON reply');
+  if (tag === 'int' && typeof payload === 'string' && /^-?(?:0|[1-9][0-9]*)$/.test(payload)) {
+    if (payload.length - (payload.startsWith('-') ? 1 : 0) <= __jsonIntegerDigits) {
+      return BigInt(payload);
+    }
   }
+  if (tag === 'float' && typeof payload === 'string' &&
+      /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/.test(payload)) {
+    const number = Number(payload);
+    if (Number.isFinite(number)) return number;
+  }
+  if (tag === 'list' && Array.isArray(payload)) return payload.map(__decodeJson);
+  if (tag === 'dict' && Array.isArray(payload)) {
+    const result = new Map();
+    for (const entry of payload) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || result.has(entry[0])) {
+        throw new Error('Invalid JSON dictionary reply');
+      }
+      result.set(entry[0], __decodeJson(entry[1]));
+    }
+    return result;
+  }
+  throw new Error('Invalid JSON reply');
 }
 function __json() {
   return new Map([
@@ -348,7 +376,7 @@ function __json() {
       if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > __jsonTextLimit) {
         throw new TypeError('JSON parse requires text of at most 1 MiB');
       }
-      return __decodeJson(__broker('json-parse', {value}));
+      return __broker('json-parse', {value});
     }, 1)],
     ['stringify', __stdlibFunction(value => __broker('json-stringify', {value: __encodeJson(value)}), 1)],
     ['get', __stdlibFunction((value, key, fallback = null) => {

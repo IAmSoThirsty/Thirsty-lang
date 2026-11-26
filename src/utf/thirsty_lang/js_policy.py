@@ -27,7 +27,13 @@ from utf.thirsty_lang.js_input import (
     read_limit,
     text_input,
 )
-from utf.thirsty_lang.js_stdlib import JSON_WIRE_LIMIT, NODE_MODULES, json_response
+from utf.thirsty_lang.js_stdlib import (
+    GUEST_OPERATION_FAILED,
+    JSON_WIRE_LIMIT,
+    NODE_MODULES,
+    GuestOperationError,
+    json_response,
+)
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 
 _FIELDS = {
@@ -247,8 +253,11 @@ def _serve(
         if op in _JSON_OPS:
             try:
                 output = json_response(op, request["value"])
-            except (TypeError, ValueError, RecursionError) as error:
+            except GuestOperationError as error:
                 print(f"JSON operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+            except (TypeError, ValueError, RecursionError):
+                print("Invalid governed Node JSON operation", file=stderr)
                 return 1
         elif op in READ_TARGETS:
             try:
@@ -260,7 +269,7 @@ def _serve(
                 output = json.dumps(text_input(data), ensure_ascii=True).encode("ascii")
             except (OSError, ValueError):
                 print("Governed Node input read failed", file=stderr)
-                return 1
+                return GUEST_OPERATION_FAILED
         if op == "write" or private_json:
             if expired():
                 return 124

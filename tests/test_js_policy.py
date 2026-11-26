@@ -13,6 +13,7 @@ from utf.tarl.broker import CapabilityBroker
 from utf.tarl.core import PolicyParser
 from utf.tarl.runtime import TarlRuntime
 from utf.thirsty_lang.js_policy import _serve, validate_js_policy
+from utf.thirsty_lang.js_stdlib import GUEST_OPERATION_FAILED
 
 
 def exchange(request, *, private_json=False):
@@ -245,8 +246,28 @@ def test_invalid_json_has_no_private_reply(operation, value):
     status, data, diagnostic = exchange(
         dict(envelope("when true => ALLOW", operation), value=value), private_json=True
     )
-    assert status == 1 and data == b""
-    assert "JSON operation failed" in diagnostic
+    assert data == b""
+    if operation == "json-parse":
+        assert status == GUEST_OPERATION_FAILED
+        assert "JSON operation failed" in diagnostic
+    else:
+        assert status == 1
+        assert "Invalid governed Node JSON operation" in diagnostic
+
+
+def test_admitted_file_error_is_recoverable_but_its_details_stay_private(monkeypatch):
+    def unavailable(parts, limit):
+        raise FileNotFoundError("must not disclose the host path")
+
+    monkeypatch.setattr("utf.thirsty_lang.js_policy.read_file", unavailable)
+    request = dict(
+        envelope("when true => ALLOW", "read-file"), value="absent.txt", limit=64
+    )
+    assert exchange(request, private_json=True) == (
+        GUEST_OPERATION_FAILED,
+        b"",
+        "Governed Node input read failed\n",
+    )
 
 
 def test_module_protocol_has_utf8_stdout_and_a_process_exit_status(tmp_path):

@@ -18,6 +18,7 @@ from utf.thirsty_lang.ast import (
     BlockStmt,
     BoolLiteral,
     CallExpr,
+    CleanupStmt,
     DictLiteral,
     ExprStmt,
     FloatLiteral,
@@ -32,6 +33,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     ReturnStmt,
     SliceExpr,
+    SpillageStmt,
     StringLiteral,
     Subscript,
     ThrowStmt,
@@ -1402,6 +1404,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     if policy is not None:
         modeled_nodes.update(
             {
+                CleanupStmt,
                 DictLiteral,
                 ForStmt,
                 IfStmt,
@@ -1409,6 +1412,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 MemberAccess,
                 PourStmt,
                 SliceExpr,
+                SpillageStmt,
                 Subscript,
                 ThrowStmt,
                 WhileStmt,
@@ -1523,22 +1527,31 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                     loc = f"{stmt.span[0]}:{stmt.span[1]}"
                     lines.append(f"  __bindValues([{', '.join(arguments)}], '{loc}');")
                 result_contract = collection_contract(stmt.return_type)
-                lines.append("  let __result = null;")
+            body_indent = 1
+            if result_contract is not None:
+                # Validate the return at the call boundary. The body can no
+                # longer catch this check, and all its finalizers run first.
+                lines.append("  const __returned = (() => {")
+                body_indent = 2
+            body_prefix = "  " * body_indent
+            if guarded:
+                lines.append(f"{body_prefix}let __result = null;")
             _js_stmt_body(
                 stmt.body,
                 lines,
-                indent=1,
+                indent=body_indent,
                 contracts=local,
                 names={} if guarded else None,
-                result=result_contract,
                 pure=pure,
                 in_function=True,
                 completion="__result" if guarded else None,
             )
             fallback = "__result" if guarded else "null"
-            lines.append(
-                f"  return {bind_expression(fallback, result_contract, stmt.span)};"
-            )
+            lines.append(f"{body_prefix}return {fallback};")
+            if result_contract is not None:
+                lines.append("  })();")
+                checked = bind_expression("__returned", result_contract, stmt.span)
+                lines.append(f"  return {checked};")
             lines.append("};")
             lines.append("")
         else:
@@ -1580,6 +1593,7 @@ _JS_PRIMITIVES = """'use strict';
 const __immutableSequences = new WeakMap();
 function __display(v, active = new Set(), quoted = false) {
   if (v === null) return 'None';
+  if (v instanceof Error) return v.message;
   if (v === true) return 'True';
   if (v === false) return 'False';
   if (Object.is(v, -0)) return '-0.0';
@@ -1843,7 +1857,6 @@ def _js_stmt(
     *,
     contracts=None,
     names=None,
-    result=None,
     pure=False,
     in_function=False,
     completion=None,
@@ -1858,28 +1871,30 @@ def _js_stmt(
     def emit(expr):
         return _js_expression(expr, names, guarded=contracts is not None)
 
-    def scoped(body, loop_var=None, loop_binding=None):
+    def scoped(
+        body, name=None, binding=None, *, result_slot=completion, level=indent + 1
+    ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
-        if loop_var is not None:
-            child_names[loop_var] = loop_binding
-            child_contracts[loop_var] = None
+        if name is not None:
+            child_names[name] = binding
+            child_contracts[name] = None
         _js_stmt_body(
             body,
             lines,
-            indent + 1,
+            level,
             contracts=child_contracts,
             names=child_names,
-            result=result,
             pure=pure,
             in_function=in_function,
-            completion=completion,
+            completion=result_slot,
         )
 
     if contracts is not None:
         lines.append(f"{prefix}__step('{loc}');")
     if completion is not None and isinstance(
-        stmt, (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt)
+        stmt,
+        (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt, SpillageStmt, CleanupStmt),
     ):
         # These statements can finish without producing a value.
         lines.append(f"{prefix}{remember}null;")
@@ -1889,7 +1904,7 @@ def _js_stmt(
         if not in_function:
             raise ValueError("JS target rejects top-level return")
         val = emit(stmt.value) if stmt.value else "null"
-        lines.append(f"{prefix}return {bind_expression(val, result, stmt.span)};")
+        lines.append(f"{prefix}return {val};")
     elif contracts is not None and isinstance(stmt, ImportStmt):
         binding = _js_name(stmt.alias or stmt.module_path)
         lines.append(
@@ -1946,8 +1961,42 @@ def _js_stmt(
         lines.append(f"{prefix}{{")
         scoped(stmt)
         lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, SpillageStmt):
+        start = "try " if stmt.handlers else ""
+        lines.append(f"{prefix}{start}{{")
+        scoped(stmt.body)
+        if stmt.handlers:
+            # Match the reference interpreter: the first handler catches
+            # all ordinary failures, and its binding is local to that block.
+            name, handler = stmt.handlers[0]
+            lines.append(f"{prefix}}} catch (__caught) {{")
+            lines.append(f"{prefix}  if (__isTerminal(__caught)) throw __caught;")
+            if completion is not None:
+                lines.append(f"{prefix}  {remember}null;")
+            binding = f"__error_{stmt.span[0]}_{stmt.span[1]}"
+            if name is not None:
+                lines.append(f"{prefix}  const {binding} = __caughtValue(__caught);")
+            scoped(handler, name, binding)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, CleanupStmt):
+        skip = f"__skip_cleanup_{stmt.span[0]}_{stmt.span[1]}"
+        lines.append(f"{prefix}let {skip} = false;")
+        lines.append(f"{prefix}try {{")
+        scoped(stmt.body)
+        lines.extend(
+            [
+                f"{prefix}}} catch (__caught) {{",
+                f"{prefix}  {skip} = __isTerminal(__caught);",
+                f"{prefix}  throw __caught;",
+                f"{prefix}}} finally {{",
+                f"{prefix}  if (!{skip}) {{",
+            ]
+        )
+        # Finalizer expressions do not replace the body's implicit result.
+        scoped(stmt.finalizer, result_slot=None, level=indent + 2)
+        lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ThrowStmt):
-        lines.append(f"{prefix}throw new Error(__display({emit(stmt.value)}));")
+        lines.append(f"{prefix}__raiseGuest({emit(stmt.value)});")
     elif contracts is not None and isinstance(stmt, PourStmt):
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")

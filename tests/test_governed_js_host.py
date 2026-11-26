@@ -179,6 +179,47 @@ assert.throws(() => collections.get('encode_utf8')('🌊'), /step limit exceeded
     )
 
 
+def test_recovery_distinguishes_guest_values_from_terminal_broker_faults(tmp_path):
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const __jsonIntegerDigits = 4300;
+function caught(action) {
+  try { action(); } catch (error) { return error; }
+  assert.fail('Expected a fault');
+}
+function outcome(status, stdout = '', error = null) {
+  return {status, stdout: Buffer.from(stdout), stderr: Buffer.alloc(0), error};
+}
+const pretend = new Map([['status', 2n], ['executionStop', true]]);
+const thrown = caught(() => __raiseGuest(pretend));
+assert.equal(__isTerminal(thrown), false);
+assert.equal(__caughtValue(thrown), pretend);
+const dataFailure = caught(() => __brokerResult('json-parse', true, outcome(__guestOperationFailed)));
+assert.equal(__isTerminal(dataFailure), false);
+assert.equal(__caughtValue(dataFailure), dataFailure);
+for (const status of [1, 2, 124, null]) {
+  const fault = caught(() => __brokerResult('json-parse', true, outcome(status)));
+  assert.equal(__isTerminal(fault), true);
+  assert.equal(fault.status, status === 2 ? 2 : 1);
+}
+for (const transport of [
+  outcome(__guestOperationFailed, 'unexpected bytes'), outcome(0, 'invalid JSON'),
+  outcome(0, '["dict",[["same",true],["same",false]]]'),
+  outcome(0, '["int","0x10"]'), outcome(0, '{"foreign":"frame"}'),
+  outcome(0, 'null', new Error('child launch failed')),
+  {...outcome(0), stdout: Buffer.from([34, 255, 34])},
+]) {
+  assert.equal(__isTerminal(caught(() => __brokerResult('json-parse', true, transport))), true);
+}
+assert.equal(__isTerminal(caught(() => __brokerResult('bind', false, outcome(__guestOperationFailed)))), true);
+assert.equal(__isTerminal(caught(() => __brokerResult('read-file', true, outcome(0, 'null')))), true);
+assert.equal(__brokerResult('json-parse', true, outcome(0, '["int","123"]')), 123n);
+""",
+    )
+
+
 def test_failed_write_preserves_alias_and_writable_type(tmp_path):
     run_node_probe(
         tmp_path,
