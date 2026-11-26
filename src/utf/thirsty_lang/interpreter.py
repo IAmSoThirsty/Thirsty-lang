@@ -1110,8 +1110,13 @@ class Interpreter:
         )
 
     def _gate_capability(
-        self, action: str, target: str, *, path: str | None = None
-    ) -> None:
+        self,
+        action: str,
+        target: str,
+        *,
+        path: str | None = None,
+        freeze_path: bool = False,
+    ) -> str | None:
         """Require all defining and calling policies before a mediated effect."""
         self._execution_domain.checkpoint()
         frames = _merge_execution_frames(
@@ -1160,9 +1165,24 @@ class Interpreter:
             (owner, owner._authorization_snapshot())
             for owner in (*owners, *(alias for alias, _ in aliases))
         ]
+        selected_path = None
+        if freeze_path and path is not None and any(
+            owner.path_guard is not None for owner, _ in snapshots
+        ):
+            from utf.tarl.pathguard import canonical_path
+
+            selected_path = canonical_path(path)
         try:
             for owner in owners:
-                owner._gate_capability_local(action, target, path=path)
+                if selected_path is not None:
+                    owner._gate_capability_local(
+                        action,
+                        target,
+                        path=selected_path,
+                        expected_canonical=selected_path,
+                    )
+                else:
+                    owner._gate_capability_local(action, target, path=path)
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
             # A later policy callback cannot revoke or replace an earlier
@@ -1182,9 +1202,15 @@ class Interpreter:
             self._last_proof = denied.proof
             raise
         self._execution_domain.checkpoint()
+        return selected_path
 
     def _gate_capability_local(
-        self, action: str, target: str, *, path: str | None = None
+        self,
+        action: str,
+        target: str,
+        *,
+        path: str | None = None,
+        expected_canonical: str | None = None,
     ) -> None:
         """Capability gate for sensitive operations (imports, I/O) in governed
         mode. Fail-closed: in governed mode a gated capability is denied unless
@@ -1238,7 +1264,9 @@ class Interpreter:
         broker = self.make_broker()
         try:
             if path is not None and self.path_guard is not None:
-                decision = broker.require_path(action, path)
+                decision = broker.require_path(
+                    action, path, expected_canonical=expected_canonical
+                )
             else:
                 decision = broker.require(action, target)
         except CapabilityDenied as denied:
@@ -1312,6 +1340,10 @@ class Interpreter:
 
             def guarded(*args, __fn=fn, __name=name, __action=action, __is_fs=is_fs):
                 target_detail = args[0] if args else ""
+                if __is_fs:
+                    from utf.thirsty_lang.js_input import file_path_string
+
+                    target_detail = file_path_string(target_detail)
                 target = f"{module_path}.{__name}"
                 if target_detail != "":
                     target = f"{target}:{target_detail}"
@@ -1322,6 +1354,16 @@ class Interpreter:
                     and target_detail != ""
                     else None
                 )
+                if __is_fs and __name == "read_file":
+                    selected = self._gate_capability(
+                        __action, target, path=path, freeze_path=True
+                    )
+                    return (
+                        __fn(*args, confined_path=selected)
+                        if selected is not None
+                        else __fn(*args)
+                    )
+
                 def authorize():
                     self._gate_capability(__action, target, path=path)
 
@@ -1957,9 +1999,10 @@ class Interpreter:
 
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
-        brokered on the *canonical* path, so traversal/symlink escapes fail
-        closed before the policy is consulted. With no guard set, file targets
-        are brokered as-is (unchanged behaviour)."""
+        brokered on the canonical path. Guarded ``read_file`` uses a held
+        no-follow open of that authorized name. Other filesystem adapters
+        retain the canonical check before dispatch. With no guard, policy
+        targets keep their operation-prefixed form."""
         from utf.tarl.pathguard import PathGuard
 
         if roots is None or isinstance(roots, PathGuard):

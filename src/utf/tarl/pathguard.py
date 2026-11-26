@@ -9,9 +9,9 @@ Two escapes matter:
     outside it.
 
 :class:`PathGuard` resolves a path to its real (symlink-followed, normalized)
-location and confines it to one or more allowed roots. Confinement is decided on
-the **canonical** path, so neither traversal nor a symlink can escape. Adapters
-check a path *before* opening it and deny on escape.
+location and checks whether it falls within one or more allowed roots.
+A name that resolves outside those roots fails the check. An adapter that
+opens a file must also preserve the authorized path through the open.
 """
 
 from __future__ import annotations

@@ -147,6 +147,12 @@ def main():
         help="Path to a .tarl policy file to route governed calls through",
     )
     run_parser.add_argument(
+        "--path-guard-root",
+        action="append",
+        metavar="DIR",
+        help="Select roots for canonical filesystem authorization (repeatable)",
+    )
+    run_parser.add_argument(
         "--context-schema",
         type=str,
         metavar="FILE",
@@ -621,6 +627,7 @@ def _cmd_run(args, resources):
         "audit_db",
         "require_audit",
         "shield_run_id",
+        "path_guard_root",
     )
     if unsafe_core and (
         any(
@@ -685,6 +692,7 @@ result
                 "audit_db",
                 "require_audit",
                 "shield_run_id",
+                "path_guard_root",
             )
             if (
                 locked_imports is not None
@@ -749,6 +757,15 @@ result
         execution_limits=execution_limits,
     )
     resources.callback(interpreter.close)
+    path_roots = getattr(args, "path_guard_root", None)
+    if path_roots:
+        if any(not root or not Path(root).is_dir() for root in path_roots):
+            print(
+                "Error: each --path-guard-root must be an existing directory",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        interpreter.set_path_guard(path_roots)
     if not args.demo:
         interpreter.source_directory = Path(file_path).resolve().parent
     if locked_imports is not None:

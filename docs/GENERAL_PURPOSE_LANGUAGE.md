@@ -812,6 +812,37 @@ this local demonstration; authenticated identity requires signed credentials
 and hardened configuration. The example's data-validation and policy limits
 are not an OS memory sandbox.
 
+## Guarded file reads
+
+Save this program as `report.thirsty` and place a UTF-8 file at
+`inputs/report.txt` in the working directory.
+
+```thirsty
+import "thirst::fs" as files
+pour files.read_file("inputs/report.txt", 1048576)
+```
+
+In `report.tarl`, allow `import` on `thirst::fs`, `write` on `stdout`, and
+`read` on the canonical absolute path of `inputs/report.txt`. Use the exact
+canonical path as the read target, with quotes and backslashes escaped for
+TARL. Run the reference host with the directory containing the approved input.
+
+```sh
+thirsty run report.thirsty --policy report.tarl --path-guard-root inputs
+```
+
+Repeat `--path-guard-root` to allow more than one existing directory. When
+the path guard applies, the broker authorizes the same canonical path across
+all governing frames. On Linux and Windows, `read_file` then opens that name
+through held directory handles, refuses links during the open, and reads the
+regular file through its held handle. The example caps the input at 1 MiB.
+Concurrent writers can still change the file's contents. Other reference-host
+filesystem operations use the path guard's canonical check before dispatch.
+
+For a mixed-action policy with an automatically derived context schema,
+use the canonical `target` condition above. Referencing `within_root` makes
+that field required even for operations like imports that do not supply it.
+
 ## Network operations
 
 Import `thirst::net` with explicit import permission. All operations require

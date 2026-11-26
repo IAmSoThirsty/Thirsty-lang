@@ -7,8 +7,9 @@ import re
 import stat
 import sys
 from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
+from typing import BinaryIO
 
 INPUT_LIMIT = 1_048_576
 READ_TARGETS = {
@@ -54,6 +55,12 @@ def read_limit(value: object) -> int:
     if type(value) is not int or not 0 <= value <= INPUT_LIMIT:
         raise ValueError("File read limit must be an integer from 0 to 1048576")
     return value
+
+
+def file_path_string(path: object) -> str:
+    if type(path) is not str or not path or "\x00" in path:
+        raise TypeError("Filesystem operation requires a nonempty path string")
+    return path
 
 
 if sys.platform == "linux":
@@ -261,7 +268,7 @@ if sys.platform == "win32":
         return opened
 
 
-def _check_source_spelling(fd: int, expected: Path) -> None:
+def _check_input_spelling(fd: int, expected: Path) -> None:
     """Use the same path for the policy target and the file actually opened."""
     if sys.platform == "linux":
         opened = os.readlink(f"/proc/self/fd/{fd}")
@@ -270,25 +277,47 @@ def _check_source_spelling(fd: int, expected: Path) -> None:
 
         opened = _windows_handle_path(msvcrt.get_osfhandle(fd))
     if opened != str(expected):
-        raise ValueError(
-            "Local source import must use the exact file and directory names"
-        )
+        raise ValueError("Input must use the exact file and directory names")
 
 
-def read_file(parts: tuple[str, ...], limit: int, *, root: Path | None = None) -> str:
+@contextmanager
+def _open_input_file(
+    parts: tuple[str, ...], *, root: Path | None = None
+) -> Iterator[BinaryIO]:
     if sys.platform == "linux":
         open_file = _open_linux
     elif sys.platform == "win32":
         open_file = _open_windows
     else:
-        raise ValueError("Governed Node file input is unavailable on this host")
+        raise ValueError("Held file input is unavailable on this host")
     with open_file(parts, str(root) if root is not None else ".") as fd:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise ValueError("Input must be a regular file")
         if root is not None:
-            _check_source_spelling(fd, root.joinpath(*parts))
+            _check_input_spelling(fd, root.joinpath(*parts))
         with os.fdopen(fd, "rb", closefd=False) as stream:
-            data = stream.read(limit + 1)
+            yield stream
+
+
+def open_canonical_input(path: str) -> AbstractContextManager[BinaryIO]:
+    """Open the selected name with no-follow traversal from the filesystem anchor."""
+    candidate = Path(path)
+    if (
+        not candidate.is_absolute()
+        or str(candidate) != path
+        or ".." in candidate.parts
+        or len(candidate.parts) < 2
+    ):
+        raise ValueError("Expected a canonical absolute file path")
+    parts = candidate.parts[1:]
+    if sys.platform == "win32":
+        parts = file_parts("/".join(parts))
+    return _open_input_file(parts, root=Path(candidate.anchor))
+
+
+def read_file(parts: tuple[str, ...], limit: int, *, root: Path | None = None) -> str:
+    with _open_input_file(parts, root=root) as stream:
+        data = stream.read(limit + 1)
     if len(data) > limit:
         raise ValueError("File input exceeds max_bytes")
     return data.decode("utf-8")

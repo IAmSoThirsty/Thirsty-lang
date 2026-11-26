@@ -360,14 +360,23 @@ def _make_reservoir_module() -> dict:
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
     from utf.thirsty_lang.file_output import write_file_atomic
+    from utf.thirsty_lang.js_input import file_path_string, open_canonical_input
 
-    def read_file(path: str, max_bytes: int | None = None) -> str:
+    def read_file(
+        path: str, max_bytes: int | None = None, *, confined_path: str | None = None
+    ) -> str:
         """Read UTF-8 text, optionally bounding bytes before allocation/parsing."""
+        path = file_path_string(path)
         if max_bytes is not None and (
             type(max_bytes) is not int or not 0 <= max_bytes <= 64 * 1024 * 1024
         ):
             raise ValueError("max_bytes must be an integer from 0 to 67108864")
-        with open(path, "rb") as f:
+        reader = (
+            open_canonical_input(confined_path)
+            if confined_path is not None
+            else open(path, "rb")
+        )
+        with reader as f:
             data = f.read() if max_bytes is None else f.read(max_bytes + 1)
         if max_bytes is not None and len(data) > max_bytes:
             raise ValueError("read_file input exceeds max_bytes")

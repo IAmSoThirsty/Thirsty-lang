@@ -310,6 +310,8 @@ class CapabilityBroker:
         self,
         action: str,
         path: str,
+        *,
+        expected_canonical: str | None = None,
         **context,
     ) -> BrokerDecision:
         """Confine a filesystem ``path`` to the broker's PathGuard roots, then
@@ -318,12 +320,21 @@ class CapabilityBroker:
         Traversal/symlink escapes fail closed *before* the policy is consulted;
         a path within an allowed root is brokered with ``within_root == True``
         and ``target`` set to the canonical path so policies see the real
-        location, not the attacker-supplied string. Requires a ``path_guard``."""
+        location, not the attacker-supplied string. A held-path adapter can
+        require one already-selected spelling with ``expected_canonical``.
+        Requires a ``path_guard``."""
         if self.path_guard is None:
             raise ValueError("require_path needs a PathGuard on the broker")
         check = self.path_guard.check(path)
-        if not check.ok:
-            reason = f"fail-closed: {check.reason}"
+        if not check.ok or (
+            expected_canonical is not None and check.canonical != expected_canonical
+        ):
+            detail = (
+                check.reason
+                if not check.ok
+                else "canonical path changed before authorization"
+            )
+            reason = f"fail-closed: {detail}"
             proof = self._fail_closed_proof(action, path, reason)
             decision = BrokerDecision(False, TarlVerdict.DENY, proof, reason)
             raise CapabilityDenied(action, path, decision)
