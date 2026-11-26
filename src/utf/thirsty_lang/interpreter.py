@@ -850,7 +850,9 @@ class Interpreter:
         value = None
         if stmt.init_expr:
             value = self._evaluate(stmt.init_expr)
-        expected = self._container_type(stmt.var_type, self.env)
+        expected = self._container_type(
+            stmt.var_type, self.env, check_scalars=stmt.init_expr is None
+        )
         if expected is not None and stmt.init_expr is not None:
             self._restrictions.mutable_contracts.bind(((value, expected),))
         self.env.define(stmt.name, value, is_mut=stmt.is_mut)

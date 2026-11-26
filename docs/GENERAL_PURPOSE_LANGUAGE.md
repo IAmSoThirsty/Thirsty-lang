@@ -962,8 +962,42 @@ for bare names.
 
 The reference and governed Node hosts share these checker rules. Runtime
 evaluation order, short-circuit behavior, and effect authorization follow
-their existing rules. Definite assignment remains separate work.
+their existing rules.
 
+### Definite assignment
+
+In Core and ordinary governed execution, a `drink` declaration without an
+initializer starts at `none`. A mutable typed binding has an optional read
+type until every path reaching that read has successfully assigned it.
+An immutable declaration without an initializer reads as `none`.
+The annotation remains the type required for writes.
+
+```thirsty
+glass delivery_days(express: Bool) -> Int {
+    drink mut days: Int
+    thirsty (express) { days = 1 } hydrated { days = 3 }
+    return days
+}
+
+pour delivery_days(true)
+pour delivery_days(false)
+```
+
+Branches ending in a return or uncaught throw leave the join. A recovered
+throw can continue through its handler. The checker starts a handler or
+finalizer with the facts known before entering the protected body, since
+execution can fail before a write. A write in the finalizer counts on normal
+continuation. The checker assumes loops can be skipped. A nested function's
+body establishes assignments for its own reads. The enclosing code can
+establish its own assignment or check an immutable snapshot for `none`.
+
+The reference and governed Node hosts enforce supported scalar, nominal,
+and collection contracts on writes to typed bindings declared without
+initializers. This covers writes through captured mutable bindings and
+dynamic values. In strict mode, each
+declaration requires an initializer. On the reference host, a successful
+`sip` into a mutable String binding establishes its assignment after the
+host admits the stdin read.
 
 ### Function effect bounds
 

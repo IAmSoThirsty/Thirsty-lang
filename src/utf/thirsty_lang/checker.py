@@ -175,6 +175,7 @@ class Scope:
         self.bindings: dict[str, dict] = {}  # name -> {type, is_mut, kind}
         self.assumptions: dict[str, dict] = {}
         self.pending_bindings: set[str] = set()
+        self.saved_assignments: set[object] | None = None
 
     def declare(self, name: str, info: dict) -> bool:
         """Declare a new binding. Returns False if already declared in this scope."""
@@ -245,21 +246,43 @@ class Checker:
         self._prechecked_nominals: set[int] = set()
         self.effect_warnings = effect_warnings
         self._literal_shapes: dict[str, Expr] = {}
+        self._assigned: set[object] = set()
 
     def enter_scope(self, *, deferred: bool = False):
         self._literal_shapes.clear()
         self.scope = Scope(self.scope, deferred=deferred)
+        if deferred:
+            self.scope.saved_assignments = self._assigned
+            self._assigned = self._assigned.copy()
 
     def exit_scope(self):
         self._literal_shapes.clear()
         if self.scope.parent:
+            if self.scope.saved_assignments is not None:
+                self._assigned = self.scope.saved_assignments
+            else:
+                self._assigned.difference_update(
+                    info["assignment"]
+                    for info in self.scope.bindings.values()
+                    if "assignment" in info
+                )
             self.scope = self.scope.parent
+
+    @contextmanager
+    def _isolated_assignments(self):
+        previous = self._assigned
+        self._assigned = previous.copy()
+        try:
+            yield
+        finally:
+            self._assigned = previous
 
     def check_all(self, ast: Program) -> list[Diagnostic]:
         """Type-check an entire Program AST."""
         self.errors = []
         self.scope.assumptions.clear()
         self._literal_shapes.clear()
+        self._assigned.clear()
         self._prechecked_nominals = set()
         if getattr(ast, "parse_failed", False):
             self.errors.append(
@@ -488,7 +511,16 @@ class Checker:
             self._check_expr(stmt.value)
         elif isinstance(stmt, SipStmt):
             self._check_effect(stmt, "read", "stdin")
-            self._check_expr(stmt.target)
+            if isinstance(stmt.target, Identifier):
+                self._check_assign_stmt(
+                    AssignStmt(
+                        target=stmt.target,
+                        value=StringLiteral(value="", span=stmt.span),
+                        span=stmt.span,
+                    )
+                )
+            else:
+                self._check_expr(stmt.target)
         elif isinstance(stmt, AssignStmt):
             self._check_assign_stmt(stmt)
         elif isinstance(stmt, SymbolStmt):
@@ -511,20 +543,12 @@ class Checker:
                 stmt,
                 reason,
             )
-            self._check_block(stmt.body)
+            with self._isolated_assignments():
+                self._check_block(stmt.body)
         elif isinstance(stmt, SpillageStmt):
-            self._check_block(stmt.body)
-            for error_var, handler in stmt.handlers:
-                self.enter_scope()
-                if error_var:
-                    self.scope.declare(
-                        error_var, {"type": AnyType(), "is_mut": False, "kind": "error"}
-                    )
-                self._check_block(handler)
-                self.exit_scope()
+            return self._check_spillage_stmt(stmt)
         elif isinstance(stmt, CleanupStmt):
-            self._check_block(stmt.body)
-            self._check_block(stmt.finalizer)
+            return self._check_cleanup_stmt(stmt)
         elif isinstance(stmt, ThrowStmt):
             self._check_expr(stmt.value)
             return None
@@ -556,7 +580,8 @@ class Checker:
             self._check_governed_function_decl(stmt)
         elif isinstance(stmt, ShadowThirstMutation):
             if stmt.canonical_block:
-                self._check_block(stmt.canonical_block)
+                with self._isolated_assignments():
+                    self._check_block(stmt.canonical_block)
         else:
             self._unsupported(stmt, f"unsupported statement: {type(stmt).__name__}")
         return {}
@@ -649,6 +674,8 @@ class Checker:
         }
         init = stmt.init_expr
         if init is None:
+            if expected is not None and not isinstance(expected, (AnyType, VoidType)):
+                binding["assignment"] = object()
             scope.declare(stmt.name, binding)
             return
         recursive = isinstance(init, LambdaExpr)
@@ -1022,9 +1049,56 @@ class Checker:
                 )
             )
         yes, no = guard_facts(stmt.condition)
+        incoming = self._assigned.copy()
         after_then = self._check_block(stmt.then_block, yes)
+        then_assigned = self._assigned
+        self._assigned = incoming.copy()
         after_else = self._check_block(stmt.else_block, no) if stmt.else_block else {}
+        if isinstance(stmt.condition, BoolLiteral):
+            if stmt.condition.value:
+                after_else = None
+            else:
+                after_then = None
+        if after_then is None and after_else is None:
+            self._assigned = incoming
+        elif after_else is None:
+            self._assigned = then_assigned
+        elif after_then is not None:
+            self._assigned.intersection_update(then_assigned)
         return branch_continuation(yes, no, after_then, after_else)
+
+    def _check_spillage_stmt(self, stmt: SpillageStmt) -> GuardFacts | None:
+        incoming = self._assigned.copy()
+        after_body = self._check_block(stmt.body)
+        if not stmt.handlers:
+            return None if after_body is None else {}
+        continuing = [self._assigned] if after_body is not None else []
+        for error_var, handler in stmt.handlers:
+            # An ordinary failure can occur before a write in the protected body.
+            self._assigned = incoming.copy()
+            self.enter_scope()
+            if error_var:
+                self.scope.declare(
+                    error_var, {"type": AnyType(), "is_mut": False, "kind": "error"}
+                )
+            after_handler = self._check_block(handler)
+            self.exit_scope()
+            if after_handler is not None:
+                continuing.append(self._assigned)
+        self._assigned = set.intersection(*continuing) if continuing else incoming
+        return {} if continuing else None
+
+    def _check_cleanup_stmt(self, stmt: CleanupStmt) -> GuardFacts | None:
+        incoming = self._assigned.copy()
+        after_body = self._check_block(stmt.body)
+        normal = self._assigned
+        self._assigned = incoming.copy()
+        after_finalizer = self._check_block(stmt.finalizer)
+        if after_body is None or after_finalizer is None:
+            self._assigned = incoming
+            return None
+        self._assigned.update(normal)
+        return {}
 
     def _check_while_stmt(self, stmt: WhileStmt):
         cond_type = self._check_expr(stmt.condition)
@@ -1035,7 +1109,8 @@ class Checker:
                 )
             )
         yes, _ = guard_facts(stmt.condition)
-        self._check_block(stmt.body, yes)
+        with self._isolated_assignments():
+            self._check_block(stmt.body, yes)
 
     def _check_for_stmt(self, stmt: ForStmt):
         iterable_type = self._check_expr(stmt.iterable)
@@ -1047,7 +1122,8 @@ class Checker:
             stmt.variable.name,
             {"type": element_type, "is_mut": False, "kind": "loop_var"},
         )
-        self._check_block(stmt.body)
+        with self._isolated_assignments():
+            self._check_block(stmt.body)
         self.exit_scope()
 
     def _iterated_type(self, iterable_type: Type, stmt: ForStmt) -> Type:
@@ -1070,7 +1146,8 @@ class Checker:
         # The count is evaluated to an int at runtime; just resolve the
         # expression (catches unknown identifiers) and check the body.
         self._check_expr(stmt.count)
-        self._check_block(stmt.body)
+        with self._isolated_assignments():
+            self._check_block(stmt.body)
 
     def _check_statements(
         self, statements: list[Stmt], *, module: bool = False
@@ -1163,9 +1240,11 @@ class Checker:
             )
 
     def _check_assign_stmt(self, stmt: AssignStmt):
+        before = len(self.errors)
         actual = self._check_expr(stmt.value)
         expected: Type = AnyType()
         expected_types: list[Type] | None = None
+        assignment = None
         if isinstance(stmt.target, Identifier):
             name = stmt.target.name
             if self._reject_pending_capture(name, stmt.target):
@@ -1187,6 +1266,7 @@ class Checker:
             if not info.get("is_mut", False):
                 self.errors.append(make_error("E020", span=stmt.span, name=name))
             expected = info.get("type", AnyType())
+            assignment = info.get("assignment")
         elif isinstance(stmt.target, SliceExpr):
             self._unsupported(stmt.target, "Slice assignment is not supported")
             self._check_expr(stmt.target)
@@ -1211,6 +1291,17 @@ class Checker:
                         expected=type_to_string(target_type),
                     )
                 )
+        if assignment is not None and len(self.errors) == before:
+            self._assigned.add(assignment)
+
+    def _read_type(self, binding: dict) -> Type:
+        declared = cast(Type, binding.get("type", AnyType()))
+        assignment = binding.get("assignment")
+        if assignment is None or assignment in self._assigned:
+            return declared
+        if not binding.get("is_mut", False):
+            return VoidType()
+        return unify(declared, VoidType())
 
     def _check_symbol_stmt(self, stmt: SymbolStmt):
         if not self.scope.declare(
@@ -1702,7 +1793,7 @@ class Checker:
                     msg += f" Did you mean: {', '.join(matches)}?"
                 self.errors.append(Diagnostic("E011", msg, expr.span, "error"))
                 return ErrorType()
-            return cast(Type, info.get("type", AnyType()))
+            return self._read_type(info)
         elif isinstance(expr, BinaryOp):
             left_type = self._check_expr(expr.left)
             if expr.op in (TokenType.AND, TokenType.OR):

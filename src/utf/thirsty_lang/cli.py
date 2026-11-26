@@ -1668,7 +1668,9 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
 
     def bindings(statements):
         return {
-            s.name: contract_for(s, s.var_type)
+            s.name: contract_for(
+                s, s.var_type, field=s.init_expr is None and s.var_type is not None
+            )
             for s in statements
             if isinstance(s, VariableDecl)
         }
@@ -2272,7 +2274,11 @@ def _js_stmt(
         recursive = isinstance(stmt.init_expr, LambdaExpr)
         if names is not None:
             binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
-            contract = contract_for(stmt, stmt.var_type)
+            contract = contract_for(
+                stmt,
+                stmt.var_type,
+                field=stmt.init_expr is None and stmt.var_type is not None,
+            )
             if recursive:
                 # The callable body can see this binding when invoked.
                 names[stmt.name] = binding
