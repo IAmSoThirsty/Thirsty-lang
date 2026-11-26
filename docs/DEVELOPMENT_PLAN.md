@@ -545,6 +545,12 @@ give for and refill loops local break and continue on both hosts. Three-clause
 refill updates run after cleanup on continue. The transfer cannot be caught as an
 ordinary error, and a denied effect or exhausted budget prevents the update.
 
+[Counted repetition](GENERAL_PURPOSE_LANGUAGE.md#repeating-a-block-with-times)
+runs the existing times statement through governed Node. A single evaluation
+determines the count. Both hosts meter iteration and preserve effect denials,
+cleanup, and transfers. Portable count conversion includes Unicode decimal
+text without adding a broker operation.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

@@ -48,6 +48,7 @@ from utf.thirsty_lang.ast import (
     StructDecl,
     Subscript,
     ThrowStmt,
+    TimesStmt,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -1440,6 +1441,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
+    from utf.thirsty_lang.js_times import times_runtime
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
 
@@ -1463,6 +1465,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         if isinstance(stmt, ImportStmt)
     }
     reads = bool(imported_paths & input_modules)
+    uses_times = False
     if policy is not None:
         mode = ast.header.mode if ast.header else None
         lines.append(
@@ -1485,12 +1488,14 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             lines.append(f"function __sourceModule{index}() {{")
             flags = f"{json.dumps(mode == 'pure')}, {json.dumps(mode == 'strict')}"
             lines.append(f"return __inMode({flags}, () => {{")
-            _emit_js_module(module.program, lines, True, modules, module.imports, index)
+            uses_times |= _emit_js_module(
+                module.program, lines, True, modules, module.imports, index
+            )
             _emit_js_exports(module.program, lines)
             lines.append("});")
             lines.append("}")
         lines.append("function __executeGuest() {")
-    _emit_js_module(
+    uses_times |= _emit_js_module(
         ast, lines, guarded, modules, modules[0].imports if modules else {}, 0
     )
     main_expr = any(
@@ -1526,6 +1531,8 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         )
     elif main_expr:
         lines.append(f"console.log(__display({_js_name('main')}));")
+    if uses_times:
+        lines.append(times_runtime())
     return "\n".join(lines)
 
 
@@ -1589,6 +1596,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 StructDecl,
                 Subscript,
                 ThrowStmt,
+                TimesStmt,
                 WhileStmt,
             }
         )
@@ -1601,10 +1609,13 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     }
 
     visited = 0
+    uses_times = False
 
     def validate_calls(node, depth=0):
-        nonlocal visited
+        nonlocal visited, uses_times
         visited += 1
+        if isinstance(node, TimesStmt):
+            uses_times = True
         if visited > 5000 or depth > 64:
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
@@ -1725,6 +1736,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 stmt, lines, indent=0, contracts=globals_, contract_for=contract_for, pure=pure
             )
             lines.append("")
+    return uses_times
 
 
 def _emit_js_exports(ast, lines):
@@ -2283,8 +2295,8 @@ def _js_stmt(
     if completion is not None and isinstance(
         stmt,
         (
-            VariableDecl, IfStmt, WhileStmt, CStyleForStmt, ForStmt, BlockStmt,
-            PourStmt, SpillageStmt, CleanupStmt,
+            VariableDecl, IfStmt, WhileStmt, CStyleForStmt, ForStmt, TimesStmt,
+            BlockStmt, PourStmt, SpillageStmt, CleanupStmt,
         ),
     ):
         # These statements can finish without producing a value.
@@ -2424,6 +2436,13 @@ def _js_stmt(
         )
         lines.append(f"{prefix}  __step('{loc}');")
         scoped(stmt.body, stmt.variable.name, binding, transfer_slot=completion)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, TimesStmt):
+        remaining = f"__remaining_{stmt.span[0]}_{stmt.span[1]}"
+        count = f"__timesCount({emit(stmt.count)}, '{loc}')"
+        lines.append(f"{prefix}for (let {remaining} = {count}; {remaining} > 0n; --{remaining}) {{")
+        lines.append(f"{prefix}  __step('{loc}');")
+        scoped(stmt.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):
         lines.append(f"{prefix}{{")

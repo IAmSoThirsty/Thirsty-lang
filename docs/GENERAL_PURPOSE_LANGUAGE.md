@@ -569,8 +569,7 @@ a policy context, it projects the bounds without enumerating the values.
 
 Use `break` to leave the innermost loop, or `continue` to advance to
 its next iteration. Both work in `for`, iterator-style `refill`, and
-condition-style `refill` on the reference and governed Node hosts.
-The reference host also supports them in `times`.
+condition-style `refill`, and `times` on the reference and governed Node hosts.
 
 ```thirsty
 import "thirst::range" as ranges
@@ -597,6 +596,35 @@ a completed update supplies the iteration's implicit result.
 The words are contextual. For example, `pour break` still reads a
 binding named `break`, and a standalone reference can use `(break)`.
 A semicolon after a transfer keeps it separate from a following expression.
+
+
+## Repeating a block with `times`
+
+```thirsty
+drink mut copies = 0
+times "+٣" {
+    copies = copies + 1
+}
+pour copies
+```
+
+This prints `3` on both hosts. The count expression is evaluated once
+before the body. A positive count repeats the block that many times.
+Zero and negative counts skip the body. Each iteration counts against the
+execution budget, including empty bodies and iterations that continue.
+
+The reference count conversion is preserved for portable scalar values.
+Integers retain their full precision, finite floats truncate toward zero,
+and booleans count as one or zero. Text accepts an optional sign and
+decimal digits, with single underscores between digits. Text may use Unicode
+decimal digits and enclosing whitespace. Byte sequences use ASCII digits and
+whitespace. An invalid count raises an ordinary error before entering the body.
+Governed Node embeds the compiler's Unicode decimal table and Python integer
+text limit and charges decoding work to the step budget.
+
+A `break` exits the repeat loop, and a `continue` uses up that iteration.
+Normal cleanup runs before the transfer. An effect denied while evaluating the
+count stops execution before the body and bypasses guest recovery and cleanup.
 
 
 ## A complete report application
