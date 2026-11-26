@@ -683,6 +683,7 @@ class Checker:
         binding_scope = member_scope if member_scope is not None else self.scope
         already_hoisted = (
             member_scope is None
+            and binding_scope.parent is None
             and stmt.name in self._hoisted
             and stmt.name in binding_scope.bindings
         )
@@ -708,6 +709,19 @@ class Checker:
             if stmt.return_type
             else AnyType()
         )
+        bound = checked_effects(stmt.effects)
+        # Recursive calls use the complete signature, including optional arguments.
+        binding_scope.bindings[stmt.name] = {
+            "type": FunctionType(
+                param_types,
+                ret_type,
+                bound,
+                tuple(name for name, _ in stmt.params),
+                len(stmt.params) - len(stmt.defaults) if stmt.defaults else None,
+            ),
+            "is_mut": False,
+            "kind": "function",
+        }
         self.enter_scope(deferred=True)
         first_default = len(stmt.params) - len(stmt.defaults)
         for index, ((pname, _), parameter_type) in enumerate(
@@ -725,9 +739,7 @@ class Checker:
         old_return_type = self.current_function_return_type
         self.current_function_return_type = ret_type
         previous_bound = self._effect_bound
-        self._effect_bound = intersect_effects(
-            previous_bound, checked_effects(stmt.effects)
-        )
+        self._effect_bound = intersect_effects(previous_bound, bound)
         if isinstance(stmt, GovernedFunctionDecl):
             # The exit contract binds result in this environment after the body.
             self.scope.pending_bindings.add("result")
@@ -737,19 +749,6 @@ class Checker:
             self._effect_bound = previous_bound
             self.current_function_return_type = old_return_type
             self.exit_scope()
-        # Update binding with proper function type
-        binding_scope.bindings[stmt.name] = {
-            "type": FunctionType(
-                param_types,
-                ret_type,
-                checked_effects(stmt.effects),
-                tuple(name for name, _ in stmt.params),
-                len(stmt.params) - len(stmt.defaults) if stmt.defaults else None,
-            ),
-            "is_mut": False,
-            "kind": "function",
-        }
-
     def _check_parameter_default(self, default: Expr, expected: Type) -> None:
         actual = self._check_expr(default)
         if not self._is_expr_assignable(default, actual, expected):

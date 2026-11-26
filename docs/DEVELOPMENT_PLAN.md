@@ -450,6 +450,10 @@ Read-only data expressions can use earlier values and the declaration
 environment. The assembled typed arguments participate in normal contract
 and governance checks.
 
+[Nested named functions](GENERAL_PURPOSE_LANGUAGE.md#nested-named-functions)
+are portable across the reference and governed Node hosts, including live
+captures, recursion, and call-time restrictions on escaped functions.
+
 [Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
 through Quenched[T] and condense. Reference and governed Node enforce the same
 payload and shape contracts at annotation boundaries and through aliases.

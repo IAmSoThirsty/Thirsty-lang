@@ -759,6 +759,36 @@ LLVM reject parameter defaults during build validation. Governed build
 manifests list parameters that have defaults.
 
 
+### Nested named functions
+
+The reference and governed Node hosts support ordinary `glass` declarations
+inside functions, branches, loops, and recovery blocks. A nested function
+retains access to its defining bindings after the enclosing call or block
+ends. It sees subsequent writes to a captured mutable binding. Each call to
+the enclosing function and each iteration creates its own set of bindings.
+
+```thirsty
+glass counter(start: Int) {
+    drink mut count = start
+    glass advance(step: Int = 1) -> Int {
+        count = count + step
+        return count
+    }
+    return advance
+}
+drink next = counter(5)
+pour next()
+pour next(step: 2)
+```
+
+This prints `6` and `8`. A nested function can call itself, accept named and
+defaulted arguments, and carry its declared collection contracts. If a later
+declaration could change which binding a captured name denotes, the checker
+reports `E013`. The function can retain an explicitly passed value instead.
+Build proof manifests include the source span and any declared effect bound
+for each nested named function. Standalone JavaScript supports module-scope
+named functions.
+
 ### Optional values
 
 `Quenched[T]` is a mutable wrapper for a payload of type `T` or `none`.
@@ -930,9 +960,10 @@ of its own.
 
 A call applies the intersection of the active caller bounds and the
 callable's bound. Aliases, recursion, module exports, and callbacks keep
-the restriction. The reference host also retains it on nested closures
-and applies it to contract predicates. Governed Node enforces the clause
-on functions in its supported compiler subset.
+the restriction. Both hosts retain the active restrictions when they create
+a nested named function. Calling it later, including from another source
+module, intersects those restrictions with the active caller's restrictions.
+The reference host applies the same effect boundary to contract predicates.
 Imports inside functions are available on the reference host. An effect
 bound for a bundled import uses its exact namespace. For local source
 imports the reference host uses the resolved absolute file path as the

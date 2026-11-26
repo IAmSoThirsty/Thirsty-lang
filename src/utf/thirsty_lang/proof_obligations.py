@@ -781,14 +781,25 @@ def effect_warning_diagnostics(ast: Program) -> list[Diagnostic]:
 
 def _functions(ast: Program) -> list[dict[str, Any]]:
     result = []
+    direct = set()
     for stmt in ast.stmts:
         if isinstance(stmt, (FunctionDecl, GovernedFunctionDecl)):
             result.append(_function_info(stmt))
+            direct.add(id(stmt))
         elif isinstance(stmt, ClassDecl):
             for method in stmt.methods:
                 info = _function_info(method)
                 info["class"] = stmt.name
                 result.append(info)
+                direct.add(id(method))
+    pending = list(reversed(ast.stmts))
+    while pending:
+        node = pending.pop()
+        if type(node) is FunctionDecl and id(node) not in direct:
+            info = _function_info(node)
+            info["span"] = list(node.span)
+            result.append(info)
+        pending.extend(reversed(_children(node)))
     return result
 
 
