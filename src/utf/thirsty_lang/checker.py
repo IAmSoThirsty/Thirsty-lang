@@ -69,6 +69,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.call_arguments import named_order
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
@@ -325,7 +326,10 @@ class Checker:
                     stmt.name,
                     {
                         "type": FunctionType(
-                            param_types, ret_type, checked_effects(stmt.effects)
+                            param_types,
+                            ret_type,
+                            checked_effects(stmt.effects),
+                            tuple(name for name, _ in stmt.params),
                         ),
                         "is_mut": False,
                         "kind": "function",
@@ -674,7 +678,12 @@ class Checker:
             self.exit_scope()
         # Update binding with proper function type
         self.scope.bindings[stmt.name] = {
-            "type": FunctionType(param_types, ret_type, checked_effects(stmt.effects)),
+            "type": FunctionType(
+                param_types,
+                ret_type,
+                checked_effects(stmt.effects),
+                tuple(name for name, _ in stmt.params),
+            ),
             "is_mut": False,
             "kind": "function",
         }
@@ -1142,9 +1151,23 @@ class Checker:
                     )
                 )
         result = signatures[0].return_type
+        names = call.arg_names if isinstance(call, (CallExpr, NewExpr)) else ()
         for signature in signatures:
+            result = unify(result, signature.return_type)
+            checked_args = args
+            checked_types = arg_types
+            if names:
+                if len(args) != len(signature.param_types):
+                    continue  # The arity diagnostic was emitted above.
+                try:
+                    order = named_order(signature.param_names, len(args), names)
+                except TypeError as error:
+                    self._unsupported(call, str(error))
+                    continue
+                checked_args = [args[index] for index in order]
+                checked_types = [arg_types[index] for index in order]
             for arg, actual, expected_type in zip(
-                args, arg_types, signature.param_types, strict=False
+                checked_args, checked_types, signature.param_types, strict=False
             ):
                 if not self._is_expr_assignable(arg, actual, expected_type):
                     self.errors.append(
@@ -1155,7 +1178,6 @@ class Checker:
                             expected=type_to_string(expected_type),
                         )
                     )
-            result = unify(result, signature.return_type)
         return result
 
     def _quenched_field(self, descriptor: QuenchedType, name: str, expr: Expr) -> Type:

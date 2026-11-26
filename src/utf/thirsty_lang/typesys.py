@@ -161,6 +161,7 @@ class FunctionType(Type):
     param_types: list[Type] = field(default_factory=list)
     return_type: Type = field(default_factory=VoidType)
     effects: EffectBound | None = None
+    param_names: tuple[str, ...] | None = None
 
 
 @dataclass(eq=False)
@@ -184,7 +185,12 @@ class ConstructorType(Type):
             if isinstance(self.instance_type, StructType)
             else [AnyType()]
         )
-        return FunctionType(params, self.instance_type)
+        names = (
+            tuple(self.instance_type.field_types)
+            if isinstance(self.instance_type, StructType)
+            else None
+        )
+        return FunctionType(params, self.instance_type, param_names=names)
 
     def __eq__(self, other):
         return isinstance(other, ConstructorType) and _same_type(
@@ -423,6 +429,7 @@ def _same_type(left: Type, right: Type) -> bool:
     if isinstance(left, FunctionType) and isinstance(right, FunctionType):
         return (
             left.effects == right.effects
+            and left.param_names == right.param_names
             and len(left.param_types) == len(right.param_types)
             and all(
                 _same_type(a, b)
@@ -524,6 +531,11 @@ def is_assignable(source: Type, target: Type) -> bool:
                 )
             )
         if isinstance(source, FunctionType) and isinstance(target, FunctionType):
+            if (
+                target.param_names is not None
+                and source.param_names != target.param_names
+            ):
+                return False
             if target.effects is not None and (
                 source.effects is None or not source.effects <= target.effects
             ):

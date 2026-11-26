@@ -689,6 +689,39 @@ Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
 
+### Named arguments
+
+Supply a named argument as `parameter: expression`. Positional arguments
+come first. Named arguments can then appear in any order. Supply exactly
+one value for each parameter.
+
+```thirsty
+glass label(prefix: String, item: String) -> String {
+    return prefix + item
+}
+
+pour label(item: "daily", prefix: "report: ")
+pour label("report: ", item: "weekly")
+```
+
+On both hosts, the callee and supplied expressions evaluate once in source
+order. Binding reorders their values into the declared parameter order
+before the function body, contract predicates, or constructor initialization
+runs. Misspelled, duplicate, and missing bindings fail before entry. Known
+callable types carry their parameter names through aliases and callable
+alternatives. A call through `Any` checks the actual signature at runtime.
+
+Named arguments work on functions and struct constructors, including aliases
+and imports on both hosts. The reference host also supports named arguments
+for anonymous functions, morph functions, bound fountain methods, and
+fountains with a single initializer. A bound receiver is supplied by the
+host. It takes no argument name. Reference `cascade` calls apply the same
+binding rules before submitting the call.
+
+Built-in and foreign functions keep positional signatures. Standalone JS
+and LLVM builds reject named calls. Parameter defaults remain separate work.
+
+
 ### Optional values
 
 `Quenched[T]` is a mutable wrapper for a payload of type `T` or `none`.

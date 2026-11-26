@@ -383,6 +383,14 @@ def format_else_if(node: IfStmt, indent: int = 0) -> str:
     return result
 
 
+def _format_arguments(args: list[Expr], names: tuple[str, ...]) -> str:
+    rendered = [format_expr(arg, 0) for arg in args]
+    first_named = len(args) - len(names)
+    for index, name in enumerate(names, first_named):
+        rendered[index] = f"{name}: {rendered[index]}"
+    return ", ".join(rendered)
+
+
 def format_expr(node: Expr, precedence: int = 0) -> str:
     """Format an expression node with optional parenthesization."""
     if isinstance(node, LambdaExpr):
@@ -489,8 +497,7 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, CallExpr):
         callee = format_expr(node.callee, 9)
-        args = ", ".join(format_expr(a, 0) for a in node.args)
-        return f"{callee}({args})"
+        return f"{callee}({_format_arguments(node.args, node.arg_names)})"
 
     elif isinstance(node, PipeExpr):
         left = format_expr(node.left, 1)
@@ -538,8 +545,7 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         return f"condense({target})"
 
     elif isinstance(node, NewExpr):
-        args = ", ".join(format_expr(a, 0) for a in node.args)
-        return f"new {node.class_name}({args})"
+        return f"new {node.class_name}({_format_arguments(node.args, node.arg_names)})"
 
     elif isinstance(node, SanitizeExpr):
         return f"sanitize({format_expr(node.expr, 0)})"

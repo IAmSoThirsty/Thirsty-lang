@@ -457,7 +457,7 @@ function __defineEnum(name, tag, names, loc) {
 }
 function __defineStruct(name, tag, fields, loc) {
   const schema = new Map(fields);
-  return __stdlibFunction((...args) => {
+  const construct = __stdlibFunction((...args) => {
     const bindings = fields.map(([, type], index) => [args[index], type]);
     __bindValues(bindings, loc);
     const value = Object.freeze(Object.create(null));
@@ -465,6 +465,8 @@ function __defineStruct(name, tag, fields, loc) {
     __nominalValues.set(value, {name, tag, schema, record});
     return value;
   }, fields.length);
+  __callParameters.set(construct, fields.map(([name]) => name));
+  return construct;
 }
 function __setMember(value, target, name, loc) {
   if (target instanceof Map) return __set(value, target, name, loc);

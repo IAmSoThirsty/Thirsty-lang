@@ -1603,6 +1603,8 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                     "An effects clause requires a policy-bound JavaScript host"
                 )
             checked_effects(node.effects)
+        if not guarded and isinstance(node, (CallExpr, NewExpr)) and node.arg_names:
+            raise ValueError("Standalone JavaScript does not support named arguments")
         if not guarded and isinstance(node, CallExpr):
             callee = node.callee
             if not isinstance(callee, Identifier) or callee.name not in functions:
@@ -1741,6 +1743,11 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 lines.append(f"}}, {bounds});")
             else:
                 lines.append("});" if guarded else "};")
+            if guarded:
+                parameters = json.dumps([name for name, _ in stmt.params])
+                lines.append(
+                    f"__callParameters.set({_js_name(stmt.name)}, {parameters});"
+                )
             lines.append("")
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
             index = local_imports[id(stmt)]
@@ -2072,7 +2079,8 @@ def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
         args = ", ".join(emit(a) for a in expr.args)
         if guarded:
             loc = f"{expr.span[0]}:{expr.span[1]}"
-            return f"__call({callee}, [{args}], '{loc}')"
+            names_arg = f", {json.dumps(expr.arg_names)}" if expr.arg_names else ""
+            return f"__call({callee}, [{args}], '{loc}'{names_arg})"
         return f"{callee}({args})"
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
@@ -2451,6 +2459,8 @@ def _transpile_to_llvm_ir(ast) -> str:
         if dataclasses.is_dataclass(node):
             if type(node) not in allowed:
                 raise ValueError(f"LLVM target does not support {type(node).__name__}")
+            if isinstance(node, CallExpr) and node.arg_names:
+                raise ValueError("LLVM target does not support named arguments")
             if isinstance(node, BinaryOp) and node.op == TokenType.SLASH:
                 raise ValueError("LLVM target does not support division")
             if isinstance(node, IntLiteral) and node.value.bit_length() > 32:

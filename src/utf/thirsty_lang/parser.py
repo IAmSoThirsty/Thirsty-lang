@@ -886,16 +886,15 @@ class Parser:
         name_token = self._expect(
             TokenType.IDENTIFIER, "E901", detail="Expected class name after 'new'"
         )
-        args = []
-        if self._match(TokenType.LPAREN):
-            if not self._check(TokenType.RPAREN):
-                args.append(self._parse_expr())
-                while self._match(TokenType.COMMA):
-                    args.append(self._parse_expr())
-            self._expect(
-                TokenType.RPAREN, "E901", detail="Expected ')' after arguments"
-            )
-        return NewExpr(class_name=name_token.lexeme, args=args, span=self._span(start))
+        args, names = (
+            self._parse_call_arguments() if self._match(TokenType.LPAREN) else ([], ())
+        )
+        return NewExpr(
+            class_name=name_token.lexeme,
+            args=args,
+            arg_names=names,
+            span=self._span(start),
+        )
 
     def _parse_shadow_thirst_mutation(self) -> ShadowThirstMutation:
         start = self._advance()
@@ -1095,26 +1094,11 @@ class Parser:
                         member_token.col + len(member_token.lexeme),
                     ),
                 )
-                if self._check(TokenType.LPAREN):
-                    # method call: obj.method(args) — object carried by callee
-                    args = []
-                    self._advance()
-                    if not self._check(TokenType.RPAREN):
-                        args.append(self._parse_expr())
-                        while self._match(TokenType.COMMA):
-                            args.append(self._parse_expr())
-                    self._expect(
-                        TokenType.RPAREN, "E901", detail="Expected ')' after arguments"
-                    )
-                    span = (
-                        prefix.span[0],
-                        prefix.span[1],
-                        self._previous().line,
-                        self._previous().col + 1,
-                    )
-                    prefix = CallExpr(callee=member, args=args, span=span)
-                else:
-                    prefix = member
+                prefix = (
+                    self._parse_call_suffix(member)
+                    if self._check(TokenType.LPAREN)
+                    else member
+                )
             else:
                 break
         return prefix
@@ -1328,17 +1312,49 @@ class Parser:
             span=(obj.span[0], obj.span[1], close.line, close.col + 1),
         )
 
+    def _parse_call_arguments(self) -> tuple[list[Expr], tuple[str, ...]]:
+        args = []
+        names: list[str] = []
+        seen: set[str] = set()
+        if not self._check(TokenType.RPAREN):
+            while True:
+                if (
+                    self._check(TokenType.IDENTIFIER)
+                    and self._peek_next().type == TokenType.COLON
+                ):
+                    token = self._advance()
+                    self._advance()  # colon
+                    if token.lexeme in seen:
+                        self.errors.append(
+                            make_error(
+                                "E901",
+                                span=self._span(token),
+                                detail=f"Duplicate named argument '{token.lexeme}'",
+                            )
+                        )
+                    seen.add(token.lexeme)
+                    names.append(token.lexeme)
+                elif names:
+                    self.errors.append(
+                        make_error(
+                            "E901",
+                            span=self._current_span(),
+                            detail="Positional argument follows a named argument",
+                        )
+                    )
+                args.append(self._parse_expr())
+                if not self._match(TokenType.COMMA):
+                    break
+        self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after arguments")
+        return args, tuple(names)
+
     def _parse_call_suffix(self, callee: Expr) -> Expr:
         self._advance()  # consume (
-        args = []
-        if not self._check(TokenType.RPAREN):
-            args.append(self._parse_expr())
-            while self._match(TokenType.COMMA):
-                args.append(self._parse_expr())
-        self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after arguments")
+        args, names = self._parse_call_arguments()
         return CallExpr(
             callee=callee,
             args=args,
+            arg_names=names,
             span=(
                 callee.span[0],
                 callee.span[1],

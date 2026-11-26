@@ -11,6 +11,7 @@ from enum import Enum
 from functools import wraps
 from pathlib import Path
 from threading import RLock
+from types import FunctionType as PythonFunction
 from typing import Any
 
 from utf.thirsty_lang.ast import (
@@ -75,6 +76,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.call_arguments import named_order
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
     checked_effects,
@@ -406,7 +408,12 @@ class Interpreter:
         )
 
     def _bind_callable(
-        self, function, frames=None, *, effects: EffectBound | None = None
+        self,
+        function,
+        frames=None,
+        *,
+        effects: EffectBound | None = None,
+        parameters: tuple[str, ...] | None = None,
     ):
         """Retain defining restrictions while adding those of every caller."""
         captured = _merge_execution_frames(
@@ -426,6 +433,8 @@ class Interpreter:
                 ):
                     return function(*args, **kwargs)
 
+        if parameters is not None:
+            bound.__dict__["_thirsty_parameters"] = parameters
         return bound
 
     def _active_import_locks(self):
@@ -1412,7 +1421,11 @@ class Interpreter:
                 self.env = old_env
             return self._accept_container(result, return_type, def_env)
 
-        return self._bind_callable(fn, effects=checked_effects(effects))
+        return self._bind_callable(
+            fn,
+            effects=checked_effects(effects),
+            parameters=tuple(name for name, _ in params),
+        )
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
         fn = self._make_closure(
@@ -1460,7 +1473,11 @@ class Interpreter:
                 self.env = old_env
             return instance
 
-        bound = self._bind_callable(constructor)
+        parameters = None
+        if len(initializers) <= 1:
+            params = initializers[0].params if initializers else []
+            parameters = self._receiver_parameters(params)
+        bound = self._bind_callable(constructor, parameters=parameters)
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -1487,7 +1504,7 @@ class Interpreter:
             return instance
 
         constructor._thirsty_struct_declaration = stmt  # type: ignore[attr-defined]
-        bound = self._bind_callable(constructor)
+        bound = self._bind_callable(constructor, parameters=tuple(names))
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -1619,7 +1636,8 @@ class Interpreter:
             callee = self._evaluate(stmt.expr.callee)
             args = [self._evaluate(a) for a in stmt.expr.args]
             if callable(callee):
-                return self._execution_domain.cascade(callee, *args)
+                ordered = self._order_call(callee, args, stmt.expr.arg_names)
+                return self._execution_domain.cascade(callee, *ordered)
             # Callee and arguments have already been evaluated in source order.
             # Falling through would evaluate them a second time before failing.
             raise TypeError(f"Cannot call non-callable: {callee}")
@@ -1645,7 +1663,9 @@ class Interpreter:
                 self.env = old_env
             return result
 
-        bound = self._bind_callable(transform)
+        bound = self._bind_callable(
+            transform, parameters=tuple(name for name, _ in stmt.params)
+        )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -1823,7 +1843,11 @@ class Interpreter:
             finally:
                 self.env = old_env
 
-        bound = self._bind_callable(fn, effects=checked_effects(stmt.effects))
+        bound = self._bind_callable(
+            fn,
+            effects=checked_effects(stmt.effects),
+            parameters=tuple(name for name, _ in stmt.params),
+        )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -2542,11 +2566,28 @@ class Interpreter:
             return not operand
         raise NotImplementedError(f"unsupported unary operator: {expr.op}")
 
+    @staticmethod
+    def _order_call(callee, args, names):
+        if not names:
+            return args
+        parameters = (
+            callee.__dict__.get("_thirsty_parameters")
+            if type(callee) is PythonFunction
+            else None
+        )
+        return [args[index] for index in named_order(parameters, len(args), names)]
+
+    @staticmethod
+    def _receiver_parameters(params) -> tuple[str, ...]:
+        if params and params[0][0] in ("self", "this"):
+            params = params[1:]
+        return tuple(name for name, _ in params)
+
     def _evaluate_call(self, expr: CallExpr) -> object:
         callee = self._evaluate_impl(expr.callee)
         args = [self._evaluate_impl(a) for a in expr.args]
         if callable(callee):
-            return self._invoke(callee, *args)
+            return self._invoke(callee, *self._order_call(callee, args, expr.arg_names))
         raise TypeError(f"Cannot call non-callable: {callee}")
 
     def _evaluate_pipe(self, expr: PipeExpr) -> object:
@@ -2627,6 +2668,7 @@ class Interpreter:
                 return owner._bind_callable(
                     lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
                     frames=obj.execution_frames or (owner._execution_frame(),),
+                    parameters=owner._receiver_parameters(method.params),
                 )
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
         if isinstance(obj, dict):
@@ -2637,7 +2679,9 @@ class Interpreter:
         constructor = self.env.get(expr.class_name)
         args = [self._evaluate_impl(a) for a in expr.args]
         if callable(constructor):
-            return self._invoke(constructor, *args)
+            return self._invoke(
+                constructor, *self._order_call(constructor, args, expr.arg_names)
+            )
         raise TypeError(f"Cannot instantiate non-callable: {expr.class_name}")
 
     def _evaluate_pipeline(self, expr: PipelineExpr) -> object:

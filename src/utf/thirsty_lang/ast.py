@@ -102,6 +102,7 @@ class GuardExpr(Expr):
 class CallExpr(Expr):
     callee: Expr
     args: list
+    arg_names: tuple[str, ...] = ()  # Names of the trailing arguments, in source order.
 
 
 @dataclass
@@ -146,6 +147,7 @@ class DictLiteral(Expr):
 class NewExpr(Expr):
     class_name: str
     args: list
+    arg_names: tuple[str, ...] = ()
 
 
 @dataclass

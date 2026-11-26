@@ -172,10 +172,29 @@ function __member(value, name, loc) {
   }
   throw new TypeError(loc + ': member access requires a dictionary, struct, or enum constructor');
 }
-function __call(fn, args, loc) {
+const __callParameters = new WeakMap();
+function __orderCall(fn, args, names) {
+  const parameters = __callParameters.get(fn);
+  if (!parameters) throw new TypeError('This callable does not support named arguments');
+  if (args.length !== parameters.length || names.length > args.length) {
+    throw new TypeError('Argument count mismatch: expected ' + parameters.length + ', got ' + args.length);
+  }
+  const positional = args.length - names.length;
+  const order = Array.from(parameters, (_, index) => index < positional ? index : -1);
+  const byName = new Map(parameters.map((name, index) => [name, index]));
+  for (const [source, name] of names.entries()) {
+    const target = byName.get(name);
+    if (target === undefined) throw new TypeError("Unknown named argument '" + name + "'");
+    if (order[target] !== -1) throw new TypeError("Multiple values for parameter '" + name + "'");
+    order[target] = positional + source;
+  }
+  return order.map(index => args[index]);
+}
+function __call(fn, args, loc, names) {
   if (typeof fn !== 'function') throw new TypeError(loc + ': expected a callable');
   __step(loc);
   if (__callDepth >= __maxCallDepth) __stop('call depth limit exceeded', loc);
+  if (names) args = __orderCall(fn, args, names);
   __callDepth++;
   try {
     const mode = __moduleModes.get(fn);
