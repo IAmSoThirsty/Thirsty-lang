@@ -1116,8 +1116,13 @@ class Interpreter:
         *,
         path: str | None = None,
         freeze_path: bool = False,
+        expected_canonical: str | None = None,
     ) -> str | None:
-        """Require all defining and calling policies before a mediated effect."""
+        """Require all defining and calling policies before a mediated effect.
+
+        A held-path adapter can supply the name it needs authorized exactly.
+        Reads can request selection of one canonical name when a guard applies.
+        """
         self._execution_domain.checkpoint()
         frames = _merge_execution_frames(
             (*_EXECUTION_FRAMES.get(), self._execution_frame())
@@ -1165,9 +1170,12 @@ class Interpreter:
             (owner, owner._authorization_snapshot())
             for owner in (*owners, *(alias for alias, _ in aliases))
         ]
-        selected_path = None
-        if freeze_path and path is not None and any(
-            owner.path_guard is not None for owner, _ in snapshots
+        selected_path = expected_canonical
+        if (
+            selected_path is None
+            and freeze_path
+            and path is not None
+            and any(owner.path_guard is not None for owner, _ in snapshots)
         ):
             from utf.tarl.pathguard import canonical_path
 
@@ -1364,12 +1372,15 @@ class Interpreter:
                         else __fn(*args)
                     )
 
-                def authorize():
-                    self._gate_capability(__action, target, path=path)
-
-                authorize()
                 if __is_fs and __name == "write_file_atomic":
-                    return __fn(*args, before_publish=authorize)
+
+                    def authorize_output(destination: str) -> None:
+                        self._gate_capability(
+                            __action, target, expected_canonical=destination
+                        )
+
+                    return __fn(*args, authorize_path=authorize_output)
+                self._gate_capability(__action, target, path=path)
                 return __fn(*args)
 
             wrapped[name] = self._bind_callable(guarded)
@@ -1999,9 +2010,10 @@ class Interpreter:
 
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
-        brokered on the canonical path. Guarded ``read_file`` uses a held
-        no-follow open of that authorized name. Other filesystem adapters
-        retain the canonical check before dispatch. With no guard, policy
+        brokered on the canonical path. Guarded ``read_file`` and
+        ``write_file_atomic`` use held handles for the authorized name.
+        Other filesystem adapters retain the canonical check before dispatch.
+        With no guard, policy
         targets keep their operation-prefixed form."""
         from utf.tarl.pathguard import PathGuard
 

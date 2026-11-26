@@ -9,10 +9,16 @@ from threading import Barrier, Event
 
 import pytest
 
+from utf.tarl.broker import CapabilityBroker
+from utf.tarl.core import PolicyParser
+from utf.tarl.pathguard import canonical_path
+from utf.tarl.runtime import TarlRuntime
 from utf.thirsty_lang import file_output, js_policy
 from utf.thirsty_lang.execution import ExecutionStopped
+from utf.thirsty_lang.interpreter import GovernanceViolation
 from utf.thirsty_lang.js_stdlib import GUEST_OPERATION_FAILED
 
+from .test_broker_unified_gate import _interp, _run
 from .test_js_source_modules import launch, write
 
 pytestmark = pytest.mark.skipif(
@@ -227,9 +233,76 @@ def test_portable_report_write_and_exact_policy(tmp_path):
         assert list(target.parent.iterdir()) == [target]
 
 
+@pytest.mark.parametrize("guarded", [False, True])
+def test_reference_keeps_one_output_destination_across_policy_callbacks(
+    tmp_path, monkeypatch, guarded
+):
+    destination = write(tmp_path / "initial" / "report.txt", "old")
+    unrelated = write(tmp_path / "other" / "report.txt", "leave alone")
+    monkeypatch.chdir(destination.parent)
+    require = CapabilityBroker.require
+    checks = []
+
+    def change_directory(broker, action, target, **context):
+        decision = require(broker, action, target, **context)
+        if action == "write":
+            checks.append((target, context.get("within_root")))
+            monkeypatch.chdir(unrelated.parent)
+        return decision
+
+    monkeypatch.setattr(CapabilityBroker, "require", change_directory)
+    with _interp() as host:
+        if guarded:
+            host.set_path_guard([str(tmp_path)])
+        assert (
+            _run(
+                host,
+                'import "thirst::fs" as fs\nfs.write_file_atomic("report.txt", "new")\n',
+            )
+            == 3
+        )
+    target = (
+        (canonical_path(str(destination)), True)
+        if guarded
+        else ("thirst::fs.write_file_atomic:report.txt", None)
+    )
+    assert checks == [target, target]
+    assert destination.read_bytes() == b"new"
+    assert unrelated.read_bytes() == b"leave alone"
+    assert list(destination.parent.iterdir()) == [destination]
+
+
+def test_reference_reauthorizes_guarded_publication_after_staging(
+    tmp_path, monkeypatch
+):
+    target = write(tmp_path / "report.txt", "old")
+    monkeypatch.chdir(tmp_path)
+    denied = TarlRuntime(PolicyParser.parse("when true => DENY"))
+    fsync = file_output.os.fsync
+    try:
+        with _interp() as host:
+            host.set_path_guard([str(tmp_path)])
+
+            def deny_after_staging(fd):
+                fsync(fd)
+                assert target.read_bytes() == b"old"
+                host.attach_tarl(denied)
+
+            monkeypatch.setattr(file_output.os, "fsync", deny_after_staging)
+            with pytest.raises(GovernanceViolation):
+                _run(
+                    host,
+                    'import "thirst::fs" as fs\n'
+                    'spillage { fs.write_file_atomic("report.txt", "new") }\n'
+                    'error { pour "unexpected recovery" }\n',
+                )
+    finally:
+        denied.shutdown()
+    assert target.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [target]
+
+
 def test_reference_cancellation_at_publish_is_terminal(tmp_path, monkeypatch):
-    from utf.tarl.core import PolicyParser
-    from utf.tarl.runtime import TarlRuntime
     from utf.thirsty_lang.cli import _check_source
     from utf.thirsty_lang.interpreter import Interpreter
 

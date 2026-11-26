@@ -833,11 +833,12 @@ thirsty run report.thirsty --policy report.tarl --path-guard-root inputs
 
 Repeat `--path-guard-root` to allow more than one existing directory. When
 the path guard applies, the broker authorizes the same canonical path across
-all governing frames. On Linux and Windows, `read_file` then opens that name
+all guarded frames. On Linux and Windows, `read_file` then opens that name
 through held directory handles, refuses links during the open, and reads the
 regular file through its held handle. The example caps the input at 1 MiB.
-Concurrent writers can still change the file's contents. Other reference-host
-filesystem operations use the path guard's canonical check before dispatch.
+Concurrent writers can still change the file's contents. Atomic output uses a
+held parent directory. The remaining reference filesystem operations use the
+path guard's canonical check before dispatch.
 
 For a mixed-action policy with an automatically derived context schema,
 use the canonical `target` condition above. Referencing `within_root` makes
@@ -1540,6 +1541,22 @@ A governed CLI run requires `import thirst::fs` and a `write` rule for the
 specific target. For example, `thirst::fs.write_file_atomic:results/report.txt`
 grants the named output when used as the exact `target` in an allow rule.
 Pure scopes refuse the operation, including through a callback or alias.
+
+This program writes one report to an existing `results` directory.
+
+```thirsty
+import "thirst::fs" as fs
+fs.write_file_atomic("results/report.txt", "verified report")
+```
+
+For `thirsty run save.thirsty --policy save.tarl --path-guard-root results`,
+put the canonical absolute destination in the policy's `write` rule. The
+reference host fixes the absolute destination before the first policy decision
+and checks the same destination again before publication. A change to the
+working directory during a policy callback cannot change the destination.
+Reference runs without a root guard and governed Node use the
+operation-prefixed policy target shown above.
+
 The host stages and syncs the new bytes in the containing directory before
 performing a single publication. A denied or cancelled operation before
 publication leaves an existing destination intact. Concurrent creators cannot
