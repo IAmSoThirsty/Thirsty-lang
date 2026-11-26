@@ -108,7 +108,7 @@ verification record determines whether integration passed.
 | Time/randomness are effects even without file/network I/O | Pure checks cover those callables. General deterministic replay still requires an injected event/clock/randomness model. |
 | Accurate Float inference for division exposed operand-order-dependent numeric checks; valid `24 / (6 / 2)` was rejected | Fixed and verified in M3.1: accept mixed Int/Float arithmetic and comparisons symmetrically. Regressions cover nested division and both operand orders. |
 | Formatter statement boundaries could merge array, parenthesized, or unary-minus expressions into preceding statements | Fixed and verified in M3.1: preserve statement separation with parse-format-execute regression tests. |
-| Scalar Boolean arithmetic and comparison inherited numeric coercion | Fixed in current M3.2 implementation: reject Bool arithmetic, ordering, arithmetic negation, and mixed Bool/non-Bool equality; retain Boolean equality and logical operators. Native container/key equality remains unchanged. Consult the separate integration record. |
+| Scalar Boolean arithmetic and comparison inherited numeric coercion | Fixed in current M3.2 implementation: reject Bool arithmetic, ordering, arithmetic negation, and mixed Bool/present non-Bool equality; allow comparisons with none and retain Boolean equality and logical operators. Native container/key equality remains unchanged. Consult the separate integration record. |
 | Nested nominal annotations became Any, same-named declarations could compare structurally equal, and some generic wrappers ignored arguments | Fixed in current M3.2 implementation: recursive lexical resolution, declaration identity, and checks of every wrapper argument/base/arity. Malformed/excess arguments report errors; unknown annotations and omitted argument defaults remain gradual. Consult the separate integration record. |
 | Resolving top-level function signatures before nominal declarations erased their parameter/return types | Fixed in current M3.2 implementation: prepare nominal descriptors and recursive struct placeholders before function signatures; preserve runtime declaration order. Resolve signatures before parameter bindings can shadow type names. |
 | Known dictionary key annotations were ignored on indexed reads and writes | Fixed in current M3.2 implementation: compare known key types with the declared key annotation. Any keys remain dynamic and runtime hashing/equality is unchanged. Consult the separate integration record. |
@@ -440,6 +440,12 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
+
+[Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
+through Quenched[T] and condense. Reference and governed Node enforce the same
+payload and shape contracts at annotation boundaries and through aliases.
+Reads can produce the payload or none. Result values, flow-sensitive
+narrowing, and definite assignment remain open.
 
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)

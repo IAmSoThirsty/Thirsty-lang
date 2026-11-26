@@ -1054,6 +1054,16 @@ class Checker:
         *,
         assignment: bool,
     ) -> Type:
+        if isinstance(collection_type, QuenchedType):
+            if not isinstance(index_type, (StringType, AnyType, ErrorType)):
+                self._unsupported(expr.index, "Quenched indices must be Strings")
+                return ErrorType()
+            if isinstance(expr.index, StringLiteral):
+                return self._quenched_field(collection_type, expr.index.value, expr)
+            if assignment:
+                # The runtime distinguishes the metadata and payload keys.
+                return AnyType()
+            return _join_types([StringType(), collection_type.inner_type, VoidType()])
         if isinstance(collection_type, DictType):
             if not self._is_expr_assignable(
                 expr.index, index_type, collection_type.key_type
@@ -1136,12 +1146,22 @@ class Checker:
             result = unify(result, signature.return_type)
         return result
 
+    def _quenched_field(self, descriptor: QuenchedType, name: str, expr: Expr) -> Type:
+        if name == "type":
+            return StringType()
+        if name == "value":
+            return unify(descriptor.inner_type, VoidType())
+        self._unsupported(expr, f"Quenched has no field '{name}'")
+        return ErrorType()
+
     def _check_member_type(
         self, object_type: Type, expr: MemberAccess, *, assignment: bool = False
     ) -> Type:
         """Member access respects constructor/instance identity through choices."""
         if isinstance(object_type, (AnyType, TaskType)):
             return AnyType()
+        if isinstance(object_type, QuenchedType):
+            return self._quenched_field(object_type, expr.member, expr)
         if isinstance(object_type, DictType):
             if not is_assignable(StringType(), object_type.key_type):
                 self._unsupported(
@@ -1193,6 +1213,10 @@ class Checker:
     def _check_binary_types(
         self, expr: BinaryOp, left_type: Type, right_type: Type
     ) -> Type:
+        if expr.op in (TokenType.EQEQ, TokenType.NE) and any(
+            isinstance(operand, VoidType) for operand in (left_type, right_type)
+        ):
+            return BoolType()
         numeric_operands = isinstance(left_type, (IntType, FloatType)) and isinstance(
             right_type, (IntType, FloatType)
         )
@@ -1439,16 +1463,15 @@ class Checker:
             self._check_expr(expr.target)
             return VoidType()
         elif isinstance(expr, CondenseExpr):
-            return _join_types(
-                [
-                    (
-                        unify(item.value_type, VoidType())
-                        if isinstance(item, DictType)
-                        else item if isinstance(item, AnyType) else VoidType()
-                    )
-                    for item in _alternatives(self._check_expr(expr.target))
-                ]
-            )
+            outcomes: list[Type] = []
+            for item in _alternatives(self._check_expr(expr.target)):
+                if isinstance(item, QuenchedType):
+                    outcomes.append(unify(item.inner_type, VoidType()))
+                elif isinstance(item, DictType):
+                    outcomes.append(unify(item.value_type, VoidType()))
+                else:
+                    outcomes.append(item if isinstance(item, AnyType) else VoidType())
+            return _join_types(outcomes)
         elif isinstance(expr, ArrayLiteral):
             element_types = [self._check_expr(element) for element in expr.elements]
             elem = element_types[0] if element_types else AnyType()

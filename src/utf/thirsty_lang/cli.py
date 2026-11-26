@@ -19,6 +19,7 @@ from utf.thirsty_lang.ast import (
     BoolLiteral,
     CallExpr,
     CleanupStmt,
+    CondenseExpr,
     DictLiteral,
     EnumDecl,
     ExprStmt,
@@ -33,6 +34,7 @@ from utf.thirsty_lang.ast import (
     NewExpr,
     NoneLiteral,
     PourStmt,
+    QuenchedLiteral,
     ReturnStmt,
     SliceExpr,
     SpillageStmt,
@@ -1549,6 +1551,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         modeled_nodes.update(
             {
                 CleanupStmt,
+                CondenseExpr,
                 DictLiteral,
                 EnumDecl,
                 ForStmt,
@@ -1557,6 +1560,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 MemberAccess,
                 NewExpr,
                 PourStmt,
+                QuenchedLiteral,
                 SliceExpr,
                 SpillageStmt,
                 StructDecl,
@@ -1860,6 +1864,7 @@ function __neg(v) {
 function __binary(op, a, b) {
   const boolA = typeof a === 'boolean', boolB = typeof b === 'boolean';
   if (op === '==' || op === '!=') {
+    if (a === null || b === null) return op === '==' ? a === b : a !== b;
     if (boolA !== boolB) throw new TypeError('Scalar equality cannot mix Bool with another type');
     return op === '==' ? __equal(a, b) : !__equal(a, b);
   }
@@ -1981,6 +1986,13 @@ def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
         return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
+    elif guarded and isinstance(expr, QuenchedLiteral):
+        payload = "null" if expr.value is None else emit(expr.value)
+        return (
+            f"new Map([['type', {json.dumps(expr.type_param)}], ['value', {payload}]])"
+        )
+    elif guarded and isinstance(expr, CondenseExpr):
+        return f"__condense({emit(expr.target)})"
     elif isinstance(expr, DictLiteral):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         entries = ", ".join(

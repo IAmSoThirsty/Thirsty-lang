@@ -19,6 +19,7 @@ from utf.thirsty_lang.js_stdlib import (
 from utf.thirsty_lang.typesys import (
     DictType,
     EnumType,
+    QuenchedType,
     ReservoirType,
     StringType,
     StructType,
@@ -58,6 +59,8 @@ def collection_contract(
             return ("Nominal", tag)
         if isinstance(descriptor, ReservoirType):
             return ("Reservoir", encode(descriptor.inner_type))
+        if isinstance(descriptor, QuenchedType):
+            return ("Quenched", encode(descriptor.inner_type))
         if isinstance(descriptor, DictType) and isinstance(
             descriptor.key_type, StringType
         ):
@@ -356,7 +359,7 @@ function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
   if (kind === 'Nominal') return member.split('@', 1)[0];
-  const prefix = kind === 'Dict' ? 'Dict[String, ' : 'Reservoir[';
+  const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
 }
 function __refine(previous, required, loc) {
@@ -395,7 +398,13 @@ function __bindValues(bindings, loc, mutate) {
     if (previous) expected = __refine(previous, expected, loc);
     if (staged === expected) return;
     pending.set(value, expected);
-    if (expected[1] !== 'Any') {
+    if (expected[0] === 'Quenched') {
+      if (value.size !== 2 || typeof value.get('type') !== 'string' || !value.has('value')) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected) + ' with type and value fields');
+      }
+      const payload = value.get('value');
+      if (payload !== null) visit(payload, expected[1], depth + 1);
+    } else if (expected[1] !== 'Any') {
       for (const member of value.values()) visit(member, expected[1], depth + 1);
     }
   }
@@ -470,6 +479,9 @@ function __equalNominal(left, right) {
 function __stringKey(key, loc) {
   if (typeof key !== 'string') throw new TypeError(loc + ': dictionary key requires String');
   return key;
+}
+function __condense(value) {
+  return value instanceof Map ? value.get('value') ?? null : null;
 }
 function __dict(entries, loc) {
   const result = new Map();
@@ -649,7 +661,13 @@ function __set(value, target, index, loc) {
     else target[slot] = value;
   };
   const contract = __contracts.get(target);
-  if (contract) __bindValues([[value, contract[1]]], loc, assign);
+  if (contract?.[0] === 'Quenched') {
+    if (slot !== 'type' && slot !== 'value') {
+      throw new TypeError(loc + ': Quenched requires exactly type and value fields');
+    }
+    if (slot === 'value' && value === null) assign();
+    else __bindValues([[value, slot === 'type' ? 'String' : contract[1]]], loc, assign);
+  } else if (contract) __bindValues([[value, contract[1]]], loc, assign);
   else assign();
   return value;
 }

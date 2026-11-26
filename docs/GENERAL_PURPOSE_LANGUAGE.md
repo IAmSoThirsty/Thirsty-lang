@@ -207,8 +207,9 @@ independently replay the stored proof.
 Scalar Boolean values no longer act as numbers in language operators.
 Arithmetic, ordering, and arithmetic negation with a `Bool` raise a type error.
 `Bool == Bool` and `Bool != Bool` are valid; equality or inequality between a
-Bool and any non-Bool is rejected, including `true == 1`. Known invalid operands
-are diagnosed by the checker; runtime checks cover values whose static type is
+Bool and another present type is rejected, including `true == 1`. Equality
+and inequality against `none` test presence for every type, including Bool.
+Known invalid operands are diagnosed by the checker. Runtime checks cover values whose static type is
 `Any`. Ordinary `and`/`or` retain short-circuit operand selection, and `not`
 retains its existing truthiness behavior.
 
@@ -687,6 +688,40 @@ which defaults to the empty string. Internal `THIRSTY_JS_` names are reserved.
 Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
+
+### Optional values
+
+`Quenched[T]` is a mutable wrapper for a payload of type `T` or `none`.
+Construct it with `quenched(value)`. Both `quenched()` and
+`quenched(none)` construct an empty wrapper. The reference and governed
+Node hosts support the same syntax and checked bindings.
+
+```thirsty
+drink count: Quenched[Int] = quenched()
+thirsty ((condense count) == none) { pour "count pending" }
+count.value = 0
+pour condense count
+count["value"] = none
+```
+
+Use `condense wrapper`, `wrapper.value`, or `wrapper["value"]` to read
+the payload. A typed read may yield `none`. A zero, false, or empty text
+payload is still present. Compare with `== none` or `!= none` to test
+for absence or presence. The `type` field is text metadata, and the
+binding's annotation determines the payload contract.
+
+At a binding, argument, or return annotated `Quenched[T]`, the runtime
+requires a dictionary with exactly a string `type` field and a `value`
+field containing `none` or a valid `T`. This includes an ordinary dictionary
+passed through `Any`. The contract follows the same object through aliases.
+It guards updates to both fields and keeps nested mutable payloads checked.
+Clearing the payload by assigning `none` keeps the wrapper's contract.
+An invalid replacement leaves the original payload in place.
+
+Constructing and reading the wrapper requires no ambient effect. Computing
+the payload or using it afterward still follows the applicable function
+effect bounds and TARL checks. `Result[T, E]` retains its existing
+annotation behavior and is a separate runtime milestone.
 
 ### Function effect bounds
 

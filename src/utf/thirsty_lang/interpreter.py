@@ -2494,6 +2494,8 @@ class Interpreter:
         if op == TokenType.OR:
             return left or self._evaluate_impl(expr.right)
         right = self._evaluate_impl(expr.right)
+        if op in (TokenType.EQEQ, TokenType.NE) and (left is None or right is None):
+            return left is right if op == TokenType.EQEQ else left is not right
         if type(left) is bool or type(right) is bool:
             if op not in (TokenType.EQEQ, TokenType.NE) or type(left) is not type(
                 right
