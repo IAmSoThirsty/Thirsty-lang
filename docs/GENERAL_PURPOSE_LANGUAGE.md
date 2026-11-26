@@ -581,7 +581,7 @@ glass step(n: Int) effects [] {
     return [n * n, n + 1]
 }
 
-drink squares: Unfold = iter.unfold(0, step)
+drink squares: Unfold[Int] = iter.unfold(0, step)
 pour [square for square in squares thirsty square > 0]
 ```
 
@@ -599,9 +599,20 @@ where the producer was made and where the function was defined, together
 with the consumer's restrictions. It consumes the active run's execution
 budget. Effects in the callback require the same authorization as a direct
 call. For example, a callback that uses `sip` requires `read stdin` for each
-line it requests. A budget stop or policy denial remains terminal. The
-`Unfold` annotation checks the producer itself. Item types are dynamic and
-can be checked at typed bindings during consumption.
+line it requests. A budget stop or policy denial remains terminal.
+
+`Unfold[T]` gives loop and comprehension bindings an item type. The host
+checks each produced item before the loop body, filter, or projection can
+see it. Binding the annotation makes zero pulls. Initial and next state
+retain their normal dynamic semantics. A bad item raises an ordinary error
+after the step has run. Effects the step already completed remain in effect.
+
+The item contract follows the producer's identity through aliases, including
+aliases created before the annotation or held as `Any`. The bare `Unfold`
+and `Unfold[Any]` spellings check producer identity and leave existing item
+contracts in force. Incompatible concrete contracts on the same producer
+are refused without changing its prior contract. A yielded mutable item,
+such as a `Reservoir[Int]`, retains its usual write checks through aliases.
 
 ## Leaving or skipping a loop
 

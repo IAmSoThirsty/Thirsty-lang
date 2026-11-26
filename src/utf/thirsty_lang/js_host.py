@@ -21,12 +21,16 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_TAG,
 )
 from utf.thirsty_lang.js_unfold import (
+    UNFOLD_CONTRACT,
     UNFOLD_DISPLAY,
+    UNFOLD_ITEM_CHECK,
     UNFOLD_ITERATION,
+    UNFOLD_REFINEMENT,
     UNFOLD_RUNTIME,
     UNFOLD_TAG,
 )
 from utf.thirsty_lang.typesys import (
+    AnyType,
     DictType,
     EnumType,
     QuenchedType,
@@ -73,6 +77,8 @@ def collection_contract(
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
         if isinstance(descriptor, UnfoldType):
+            if not isinstance(descriptor.item_type, AnyType):
+                return ("Unfold", encode(descriptor.item_type))
             return ("Nominal", UNFOLD_TAG)
         if isinstance(descriptor, (EnumType, StructType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
@@ -129,6 +135,7 @@ def host_prelude(
     strict: bool = False,
     ranges: bool = False,
     unfolds: bool = False,
+    typed_unfolds: bool = False,
 ) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
@@ -144,6 +151,13 @@ def host_prelude(
         )
         .replace("/*__UNFOLD_ITERATION__*/", UNFOLD_ITERATION if unfolds else "")
         .replace("/*__UNFOLD_DISPLAY__*/", UNFOLD_DISPLAY if unfolds else "")
+        .replace("/*__UNFOLD_CONTRACT__*/", UNFOLD_CONTRACT if typed_unfolds else "")
+        .replace(
+            "/*__UNFOLD_ITEM_CHECK__*/", UNFOLD_ITEM_CHECK if typed_unfolds else ""
+        )
+        .replace(
+            "/*__UNFOLD_REFINEMENT__*/", UNFOLD_REFINEMENT if typed_unfolds else ""
+        )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
         + (RANGE_RUNTIME if ranges else "")
@@ -418,7 +432,7 @@ function __contractName(contract) {
 function __refine(previous, required, loc) {
   if (previous === 'Any') return required;
   if (required === 'Any' || previous === required) return previous;
-  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
+/*__UNFOLD_REFINEMENT__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
     if (previous[0] === 'Result') {
       const error = __refine(previous[2], required[2], loc);
@@ -449,7 +463,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-    const list = expected[0] === 'Reservoir';
+/*__UNFOLD_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }

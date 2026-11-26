@@ -1218,9 +1218,11 @@ class Checker:
             element_type = iterable_type.key_type
         elif isinstance(iterable_type, RangeType):
             element_type = IntType()
+        elif isinstance(iterable_type, UnfoldType):
+            element_type = iterable_type.item_type
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
-        elif not isinstance(iterable_type, (AnyType, ErrorType, UnfoldType)):
+        elif not isinstance(iterable_type, (AnyType, ErrorType)):
             self.errors.append(
                 make_error(
                     "E025", span=iterable.span, found=type_to_string(iterable_type)

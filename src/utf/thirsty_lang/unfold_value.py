@@ -13,6 +13,8 @@ class UnfoldValue:
     _advance: Step
 
     def __iter__(self) -> Iterator[object]:
+        from utf.thirsty_lang.mutable_contracts import checked_unfold_item
+
         state = self._initial
         while True:
             result = self._advance(state)
@@ -21,6 +23,7 @@ class UnfoldValue:
             if type(result) is not list or len(result) != 2:
                 raise TypeError("unfold step must return [item, next_state] or none")
             item, state = result
+            checked_unfold_item(self, item)
             yield item
 
     def __repr__(self) -> str:

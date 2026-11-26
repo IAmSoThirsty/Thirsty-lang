@@ -1451,6 +1451,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     from utf.thirsty_lang.js_times import times_runtime
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
+    from utf.thirsty_lang.typesys import UnfoldType
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -1473,18 +1474,10 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         if isinstance(stmt, ImportStmt)
     }
     reads = bool(imported_paths & input_modules)
-    runtime_statements: set[type] = set()
+    runtime_features: set[type] = set()
     if policy is not None:
-        mode = ast.header.mode if ast.header else None
-        lines.append(
-            host_prelude(
-                policy,
-                pure=mode == "pure",
-                strict=mode == "strict",
-                ranges=RANGE_MODULE in imported_paths,
-                unfolds=UNFOLD_MODULE in imported_paths,
-            )
-        )
+        prelude_index = len(lines)
+        lines.append("")
         lines.extend(
             f"const {_js_name(name)} = {intrinsic};"
             for name, intrinsic in NODE_BUILTINS.items()
@@ -1497,14 +1490,14 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             lines.append(f"function __sourceModule{index}() {{")
             flags = f"{json.dumps(mode == 'pure')}, {json.dumps(mode == 'strict')}"
             lines.append(f"return __inMode({flags}, () => {{")
-            runtime_statements.update(
+            runtime_features.update(
                 _emit_js_module(module.program, lines, True, modules, module.imports, index)
             )
             _emit_js_exports(module.program, lines)
             lines.append("});")
             lines.append("}")
         lines.append("function __executeGuest() {")
-    runtime_statements.update(
+    runtime_features.update(
         _emit_js_module(ast, lines, guarded, modules, modules[0].imports if modules else {}, 0)
     )
     main_expr = any(
@@ -1512,11 +1505,20 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         for stmt in ast.stmts
     )
 
-    if guarded:
+    if policy is not None:
+        mode = ast.header.mode if ast.header else None
+        lines[prelude_index] = host_prelude(
+            policy,
+            pure=mode == "pure",
+            strict=mode == "strict",
+            ranges=RANGE_MODULE in imported_paths,
+            unfolds=UNFOLD_MODULE in imported_paths,
+            typed_unfolds=UnfoldType in runtime_features,
+        )
         if main_expr:
             lines.append(f"return {_js_name('main')};")
         lines.append("}")
-        if SipStmt in runtime_statements:
+        if SipStmt in runtime_features:
             lines.insert(1, STDIN_MARKER)
             lines.append(STDIN_RUNTIME)
             reads = True
@@ -1543,7 +1545,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         )
     elif main_expr:
         lines.append(f"console.log(__display({_js_name('main')}));")
-    if TimesStmt in runtime_statements:
+    if TimesStmt in runtime_features:
         lines.append(times_runtime())
     return "\n".join(lines)
 
@@ -1561,7 +1563,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import Type
+    from utf.thirsty_lang.typesys import Type, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -1622,13 +1624,13 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     }
 
     visited = 0
-    runtime_statements: set[type] = set()
+    runtime_features: set[type] = set()
 
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
         if isinstance(node, (SipStmt, TimesStmt)):
-            runtime_statements.add(type(node))
+            runtime_features.add(type(node))
         if isinstance(node, SipStmt) and not isinstance(node.target, Identifier):
             raise ValueError("Governed Node sip requires a named mutable target")
         if visited > 5000 or depth > 64:
@@ -1703,12 +1705,21 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             raise ValueError("Governed JS nominal declarations must pass type checking")
 
     def contract_for(stmt, annotation, *, field=False):
-        return collection_contract(
+        contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
             nominal_tags=nominal_tags,
             field=field,
         )
+        pending = [contract]
+        while pending and UnfoldType not in runtime_features:
+            part = pending.pop()
+            if isinstance(part, tuple):
+                if part[0] == "Unfold":
+                    runtime_features.add(UnfoldType)
+                else:
+                    pending.extend(part[1:])
+        return contract
 
     def bindings(statements):
         return {
@@ -1751,7 +1762,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 stmt, lines, indent=0, contracts=globals_, contract_for=contract_for, pure=pure
             )
             lines.append("")
-    return runtime_statements
+    return runtime_features
 
 
 def _emit_js_exports(ast, lines):

@@ -544,8 +544,11 @@ defined iterator protocols and generator syntax remain open.
 let a guest supply a step function and state to loops and comprehensions on
 both hosts. Creation and early exit do not prefetch. Each pull preserves
 creator, definer, and consumer restrictions, including `sip` admission and
-the execution budget. A general typed iterator protocol and suspended
-generator function bodies remain open.
+the execution budget. `Unfold[T]` checks yielded items before delivery
+and provides the item type to loops and comprehensions. The contract follows
+aliases without prefetching or weakening pre-existing mutable constraints.
+A general iterator protocol and suspended generator function bodies remain
+open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause

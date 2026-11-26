@@ -15,11 +15,30 @@ UNFOLD_ITERATION = """  const unfold = __unfolds.get(value);
         throw new TypeError(loc + ': unfold step must return [item, next_state] or none');
       }
       state = result[1];
-      yield result[0];
+/*__UNFOLD_ITEM_CHECK__*/      yield result[0];
     }
   }
 """
 UNFOLD_DISPLAY = "  if (nominal.tag === __unfoldTag) return 'Unfold()';\n"
+UNFOLD_ITEM_CHECK = """      const contract = __contracts.get(value);
+      if (contract) __bindValues([[result[0], contract[1]]], loc);
+"""
+UNFOLD_CONTRACT = f"""    if (expected[0] === 'Unfold') {{
+      if (__nominalValues.get(value)?.tag !== {json.dumps(UNFOLD_TAG)}) {{
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }}
+      const previous = pending.get(value) || __contracts.get(value);
+      pending.set(value, previous ? __refine(previous, expected, loc) : expected);
+      return;
+    }}
+"""
+UNFOLD_REFINEMENT = f"""  if (Array.isArray(previous) && Array.isArray(required)) {{
+    if (previous[0] === 'Nominal' && previous[1] === {json.dumps(UNFOLD_TAG)} &&
+        required[0] === 'Unfold') return required;
+    if (required[0] === 'Nominal' && required[1] === {json.dumps(UNFOLD_TAG)} &&
+        previous[0] === 'Unfold') return previous;
+  }}
+"""
 
 UNFOLD_RUNTIME = (
     f"\nconst __unfoldTag = {json.dumps(UNFOLD_TAG)};\n"

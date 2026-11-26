@@ -118,7 +118,6 @@ from utf.thirsty_lang.typesys import (
     RangeType,
     StructType,
     Type,
-    UnfoldType,
     UnknownTypeName,
     type_from_name,
 )
@@ -1449,10 +1448,10 @@ class Interpreter:
             return None
         base, opening, _ = annotation.partition("[")
         base = base.strip().lower()
-        container = base in ("reservoir", "dict", "quenched", "result")
+        container = base in ("reservoir", "dict", "quenched", "result", "unfold")
         if opening and not container:
             return None
-        if not (container or base in ("decimal", "range", "unfold") or check_scalars):
+        if not (container or base in ("decimal", "range") or check_scalars):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
@@ -1473,7 +1472,7 @@ class Interpreter:
             raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
         if isinstance(descriptor, GenericType):
             return descriptor if container else None
-        if check_scalars or isinstance(descriptor, (DecimalType, RangeType, UnfoldType)):
+        if check_scalars or isinstance(descriptor, (DecimalType, RangeType)):
             return descriptor
         return None
 
