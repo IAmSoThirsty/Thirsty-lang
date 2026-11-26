@@ -1,8 +1,9 @@
-"""Canonical stdout capability adapter for the governed JavaScript host.
+"""Canonical stdout and import checks for the governed JavaScript host.
 
 The host sends one UTF-8 JSON request per process. A bind validates the policy
 and asserted subject, check-write requests permission, and write requests it
-again immediately before publishing UTF-8 bytes to stdout.
+again immediately before publishing UTF-8 bytes to stdout. JSON operations
+send their results over a pipe read by the verified Node host.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
+from utf.thirsty_lang.js_stdlib import JSON_WIRE_LIMIT, NODE_MODULES, json_response
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 
 _FIELDS = {
@@ -34,6 +36,7 @@ _STATIC_FUNCTIONS = {
     "ENDS_WITH",
     "MATCHES",
 }
+_JSON_OPS = ("json-parse", "json-stringify")
 
 
 class _DelimitedExpression(SafeExpr):
@@ -131,29 +134,49 @@ def validate_js_policy(policy_text: str) -> None:
     parse_js_policy(policy_text)
 
 
-def _serve(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO) -> int:
+def _serve(
+    stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, *, private_json: bool = False
+) -> int:
     try:
-        request = load_context_json(stdin.read().decode("utf-8"))
+        raw = stdin.read(JSON_WIRE_LIMIT + 1) if private_json else stdin.read()
+        if private_json and len(raw) > JSON_WIRE_LIMIT:
+            raise ValueError("JSON request exceeds the Node transport limit")
+        request = load_context_json(raw.decode("utf-8"))
         if type(request) is not dict:
             raise ValueError("expected an object")
         op = request.get("op")
         keys = {"op", "policy", "authority"}
         if op == "write":
             keys.add("text")
-        if op not in ("bind", "check-write", "write") or set(request) != keys:
-            raise ValueError("unexpected stdout broker request")
+        elif op == "import":
+            keys.add("module")
+        elif private_json:
+            keys.add("value")
+        allowed = (
+            _JSON_OPS if private_json else ("bind", "check-write", "write", "import")
+        )
+        if op not in allowed or set(request) != keys:
+            raise ValueError("unexpected Node broker request")
         authority = request["authority"]
         if type(authority) is not str or not authority.strip():
             raise ValueError("a nonblank host authority is required")
         authority.encode("utf-8")
         output = b""
+        action, target = "write", "stdout"
         if op == "write":
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
             output = request["text"].encode("utf-8") + b"\n"
+        elif op == "import":
+            module = request["module"]
+            if type(module) is not str or module not in NODE_MODULES:
+                raise ValueError("unexpected standard-library import")
+            action, target = "import", module
+        elif op in _JSON_OPS:
+            action, target = "import", "thirst::json"
         policy = parse_js_policy(request["policy"])
     except (ValueError, RecursionError, SafeExpr.ParseError):
-        print("Invalid governed stdout broker setup", file=stderr)
+        print("Invalid governed Node broker setup", file=stderr)
         return 1
 
     runtime = TarlRuntime(policy)
@@ -165,17 +188,23 @@ def _serve(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO) -> int:
         if op == "bind":
             return 0
         try:
-            broker.require("write", "stdout")
+            broker.require(action, target)
         except CapabilityDenied as denial:
             print(
-                f"Governance denied: write stdout ({denial.decision.verdict.value})",
+                f"Governance denied: {action} {target} ({denial.decision.verdict.value})",
                 file=stderr,
             )
             return 2
         except Exception:
-            print("Governance denied: stdout policy evaluation failed", file=stderr)
+            print(f"Governance denied: {action} policy evaluation failed", file=stderr)
             return 2
-        if op == "write":
+        if op in _JSON_OPS:
+            try:
+                output = json_response(op, request["value"])
+            except (TypeError, ValueError, RecursionError) as error:
+                print(f"JSON operation failed: {error}", file=stderr)
+                return 1
+        if op == "write" or op in _JSON_OPS:
             stdout.write(output)
             stdout.flush()
         return 0
@@ -185,7 +214,15 @@ def _serve(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO) -> int:
 
 def main() -> int:
     try:
-        return _serve(sys.stdin.buffer, sys.stdout.buffer, sys.stderr)
+        arguments = sys.argv[1:]
+        if arguments not in ([], ["--private-json"]):
+            raise ValueError("unknown Node broker mode")
+        return _serve(
+            sys.stdin.buffer,
+            sys.stdout.buffer,
+            sys.stderr,
+            private_json=bool(arguments),
+        )
     except Exception:
         print("Governed stdout broker failed", file=sys.stderr)
         return 1

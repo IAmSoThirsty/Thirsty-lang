@@ -25,7 +25,9 @@ from utf.thirsty_lang.ast import (
     FunctionDecl,
     Identifier,
     IfStmt,
+    ImportStmt,
     IntLiteral,
+    MemberAccess,
     NoneLiteral,
     PourStmt,
     ReturnStmt,
@@ -1340,6 +1342,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         collection_contract,
         host_prelude,
     )
+    from utf.thirsty_lang.js_stdlib import NODE_BUILTINS, NODE_MODULES
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -1379,10 +1382,28 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     guarded = policy is not None
     if policy is not None:
         modeled_nodes.update(
-            {DictLiteral, ForStmt, IfStmt, PourStmt, Subscript, ThrowStmt, WhileStmt}
+            {
+                DictLiteral,
+                ForStmt,
+                IfStmt,
+                ImportStmt,
+                MemberAccess,
+                PourStmt,
+                Subscript,
+                ThrowStmt,
+                WhileStmt,
+            }
         )
-        lines.extend([host_prelude(policy), "function __executeGuest() {"])
+        lines.append(host_prelude(policy))
+        lines.extend(
+            f"const {_js_name(name)} = {intrinsic};"
+            for name, intrinsic in NODE_BUILTINS.items()
+        )
+        lines.append("function __executeGuest() {")
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
+    if guarded:
+        functions.update(NODE_BUILTINS)
+    imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
 
     visited = 0
 
@@ -1393,10 +1414,19 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
-        if isinstance(node, CallExpr) and (
-            not isinstance(node.callee, Identifier) or node.callee.name not in functions
+        if isinstance(node, ImportStmt) and (
+            id(node) not in imports or node.module_path not in NODE_MODULES
         ):
-            raise ValueError("JS target only supports calls to declared functions")
+            raise ValueError(
+                f"Governed JS does not support import {node.module_path!r} at this location"
+            )
+        if isinstance(node, CallExpr):
+            callee = node.callee
+            if not (
+                (isinstance(callee, Identifier) and callee.name in functions)
+                or (guarded and isinstance(callee, MemberAccess))
+            ):
+                raise ValueError("JS target only supports calls to modeled functions")
         if dataclasses.is_dataclass(node):
             for field in dataclasses.fields(node):
                 if field.name != "span":
@@ -1410,10 +1440,15 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     def validate_scope(statements, names=()):
         seen = set(names)
         for stmt in statements:
-            if isinstance(stmt, (VariableDecl, FunctionDecl)):
-                if stmt.name in seen:
+            if isinstance(stmt, (VariableDecl, FunctionDecl, ImportStmt)):
+                name = (
+                    (stmt.alias or stmt.module_path)
+                    if isinstance(stmt, ImportStmt)
+                    else stmt.name
+                )
+                if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
-                seen.add(stmt.name)
+                seen.add(name)
             if type(stmt) is FunctionDecl:
                 body = (
                     stmt.body.statements
@@ -1497,7 +1532,10 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         )
         if main_expr:
             lines.extend(
-                ["  __broker('check-write');", "  __broker('write', __display(value));"]
+                [
+                    "  __broker('check-write');",
+                    "  __broker('write', {text: __display(value)});",
+                ]
             )
         lines.extend(
             [
@@ -1520,6 +1558,7 @@ function __display(v, active = new Set()) {
   if (Object.is(v, -0)) return '-0.0';
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
   const list = Array.isArray(v);
+  if (v instanceof Set) return 'set(' + __display(Array.from(v), active) + ')';
   if (list || v instanceof Map) {
     if (active.has(v)) return list ? '[...]' : '{...}';
     active.add(v);
@@ -1540,6 +1579,11 @@ function __equal(a, b) {
       if (!b.has(key) || !__equal(value, b.get(key))) return false;
     }
     return true;
+  }
+  if (a instanceof Set) {
+    if (!(b instanceof Set) || a.size !== b.size) return false;
+    const keys = new Set(Array.from(b, __setKey));
+    return Array.from(a).every(value => keys.has(__setKey(value)));
   }
   const numeric = x => ['number', 'bigint', 'boolean'].includes(typeof x);
   return numeric(a) && numeric(b) ? a == b : a === b;
@@ -1565,7 +1609,7 @@ function __intDivide(a, b) {
 }
 function __truth(v) {
   if (typeof v === 'number') return v !== 0;
-  if (v instanceof Map) return v.size !== 0;
+  if (v instanceof Map || v instanceof Set) return v.size !== 0;
   return Array.isArray(v) || typeof v === 'string' ? v.length !== 0 : Boolean(v);
 }
 function __neg(v) {
@@ -1666,11 +1710,11 @@ def _js_name(name: str) -> str:
     return "thirst_" + name.encode("utf-8").hex()
 
 
-def _js_expression(expr, names: dict[str, str] | None = None) -> str:
+def _js_expression(expr, names: dict[str, str] | None = None, *, guarded=False) -> str:
     """Convert a Thirsty-Lang expression to JS."""
 
     def emit(child):
-        return _js_expression(child, names)
+        return _js_expression(child, names, guarded=guarded)
 
     if isinstance(expr, IntLiteral):
         return f"{expr.value}n"
@@ -1697,6 +1741,9 @@ def _js_expression(expr, names: dict[str, str] | None = None) -> str:
     elif isinstance(expr, Subscript):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__get({emit(expr.obj)}, {emit(expr.index)}, '{loc}')"
+    elif isinstance(expr, MemberAccess):
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
     elif isinstance(expr, BinaryOp):
         op_map = {
             TokenType.PLUS: "+",
@@ -1733,6 +1780,9 @@ def _js_expression(expr, names: dict[str, str] | None = None) -> str:
     elif isinstance(expr, CallExpr):
         callee = emit(expr.callee)
         args = ", ".join(emit(a) for a in expr.args)
+        if guarded:
+            loc = f"{expr.span[0]}:{expr.span[1]}"
+            return f"__call({callee}, [{args}], '{loc}')"
         return f"{callee}({args})"
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
@@ -1757,7 +1807,7 @@ def _js_stmt(
     remember = f"{completion} = " if completion is not None else ""
 
     def emit(expr):
-        return _js_expression(expr, names)
+        return _js_expression(expr, names, guarded=contracts is not None)
 
     def scoped(body, loop_var=None, loop_binding=None):
         child_names = dict(names or {})
@@ -1789,6 +1839,11 @@ def _js_stmt(
             raise ValueError("JS target rejects top-level return")
         val = emit(stmt.value) if stmt.value else "null"
         lines.append(f"{prefix}return {bind_expression(val, result, stmt.span)};")
+    elif contracts is not None and isinstance(stmt, ImportStmt):
+        binding = _js_name(stmt.alias or stmt.module_path)
+        lines.append(
+            f"{prefix}const {binding} = __importStdlib({json.dumps(stmt.module_path)});"
+        )
     elif isinstance(stmt, VariableDecl):
         # The initializer still sees the previous lexical binding.
         value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
@@ -1845,7 +1900,9 @@ def _js_stmt(
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")
         lines.append(f"{prefix}__broker('check-write');")
-        lines.append(f"{prefix}__broker('write', __display({emit(stmt.value)}));")
+        lines.append(
+            f"{prefix}__broker('write', {{text: __display({emit(stmt.value)})}});"
+        )
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")
 
@@ -2268,12 +2325,16 @@ def _emit_manifest(
         governance_loss=governance_loss,
     )
     if guarded_js:
+        modules = sorted({s.module_path for s in ast.stmts if type(s) is ImportStmt})
         manifest["build"].update(
             artifact_governance_required=True,
             host_policy_configuration_preserved=True,
             host="node-tarl/v1",
             authority="host-asserted-subject",
-            supported_effects=[{"action": "write", "target": "stdout"}],
+            supported_effects=[
+                *({"action": "import", "target": module} for module in modules),
+                {"action": "write", "target": "stdout"},
+            ],
             main_output_requires_stdout_permission=True,
         )
         block = module_shield(ast)

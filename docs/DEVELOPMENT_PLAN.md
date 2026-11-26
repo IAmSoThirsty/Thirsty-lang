@@ -443,9 +443,10 @@ recursive collection contracts. The portable collection corpus exercises valid
 mutation, static rejection and runtime rejection through an `Any` alias. The
 portable control-flow fixtures exercise conditional validation, scoped mutation,
 bounded iteration and uncaught errors. They also verify stdout denial inside a
-branch. The data-report workload still needs governed Node imports, standard
-library calls, JSON parsing and policy-controlled file reads before it can run on
-both hosts.
+branch. The portable report fixture runs the application's validation,
+aggregation, and JSON rendering on both hosts with supplied test input. The
+unaltered data-report entry point still needs governed Node file and environment
+reads.
 
 ## Distinctive security features worth pursuing
 

@@ -13,9 +13,14 @@ from tempfile import TemporaryDirectory
 CHECKOUT = Path(__file__).resolve().parents[1]
 FIXTURES = CHECKOUT / "docs/operations/fixtures/portable-collections"
 FLOW_FIXTURES = FIXTURES.with_name("portable-control-flow")
+REPORT = CHECKOUT / "src/utf/examples/data_report"
 READER_POLICY = (
     'when action == "write" and target == "stdout" and authority == "reader" => ALLOW\n'
     "when true => DENY\n"
+)
+IMPORT_POLICY = (
+    'when authority == "reader" and action == "import" and target in '
+    '["thirst::json", "thirst::collections"] => ALLOW\n'
 )
 
 
@@ -128,12 +133,12 @@ def verify(work: Path) -> None:
         dynamic = build(work / f"{collection}-alias-dynamic.thirsty")
         launch(dynamic, code=1, errors=("4:1", "requires Int"))
 
-    def reference_control_flow(source, authority="reader", **expectation):
+    def reference_run(source, authority="reader", selected=policy, **expectation):
         check(
             "run",
             source.name,
             "--policy",
-            policy.name,
+            selected.name,
             "--authority",
             authority,
             **expectation,
@@ -154,10 +159,10 @@ def verify(work: Path) -> None:
         artifact = build(source)
         expectation = {"code": code, "stdout": stdout, "errors": errors}
         authority = "visitor" if name == "untaken-output" else "reader"
-        reference_control_flow(source, authority, **expectation)
+        reference_run(source, authority, **expectation)
         launch(artifact, authority, **expectation)
         if name in ("report-flow", "report-throw"):
-            reference_control_flow(source, "visitor", code=2, errors=("denied",))
+            reference_run(source, "visitor", code=2, errors=("denied",))
             launch(artifact, "visitor", code=2, errors=("denied",))
 
     infinite = work / "iteration-limit.thirsty"
@@ -166,6 +171,128 @@ def verify(work: Path) -> None:
         encoding="utf-8",
     )
     launch(build(infinite), code=1, errors=("2:1", "loop iteration limit exceeded"))
+
+    report_policy = work / "report.tarl"
+    report_policy.write_text(IMPORT_POLICY + READER_POLICY, encoding="utf-8")
+    private_policy = work / "private.tarl"
+    private_policy.write_text(IMPORT_POLICY + "when true => DENY\n", encoding="utf-8")
+
+    # Exercise the application body unchanged and substitute only its input boundary.
+    report_body, marker, _ = (
+        (REPORT / "main.thirsty")
+        .read_text(encoding="utf-8")
+        .partition("\ndrink input_path = ")
+    )
+    if not marker:
+        raise AssertionError("The report input boundary changed")
+    report_body = report_body.replace('import "thirst::fs" as fs\n', "").replace(
+        'import "thirst::env" as env\n', ""
+    )
+    orders = json.dumps(
+        (REPORT / "orders.json").read_text(encoding="utf-8"), ensure_ascii=False
+    )
+    report = work / "report_from_fixture.thirsty"
+    report.write_text(
+        report_body
+        + f"\ndrink report = build_report({orders})\npour json.stringify(report)\n",
+        encoding="utf-8",
+    )
+    expected_report = (
+        json.dumps(
+            {
+                "orders": 4,
+                "units": 8,
+                "revenue_cents": 8900,
+                "categories": [
+                    {
+                        "category": "books",
+                        "orders": 2,
+                        "units": 3,
+                        "revenue_cents": 4400,
+                    },
+                    {
+                        "category": "hardware",
+                        "orders": 2,
+                        "units": 5,
+                        "revenue_cents": 4500,
+                    },
+                ],
+            }
+        )
+        + "\n"
+    )
+    reference_run(report, selected=report_policy, stdout=expected_report)
+    report_artifact = build(report, report_policy)
+    report_manifest = json.loads(
+        report.with_suffix(".manifest.json").read_text(encoding="utf-8")
+    )
+    if report_manifest["build"]["supported_effects"] != [
+        {"action": "import", "target": "thirst::collections"},
+        {"action": "import", "target": "thirst::json"},
+        {"action": "write", "target": "stdout"},
+    ]:
+        raise AssertionError("Unexpected report effect manifest")
+    launch(report_artifact, selected=report_policy, stdout=expected_report)
+    reference_run(
+        report, selected=policy, code=2, errors=("import thirst::collections",)
+    )
+    launch(
+        build(report, policy),
+        selected=policy,
+        code=2,
+        errors=("import thirst::collections",),
+    )
+    reference_run(report, selected=private_policy, code=2, errors=("write stdout",))
+    launch(
+        build(report, private_policy),
+        selected=private_policy,
+        code=2,
+        errors=("write stdout",),
+    )
+
+    for label, payload, tail, selected, code, stdout, errors in (
+        (
+            "private_json",
+            '{"9":9007199254740993,"1":-0.0}',
+            "",
+            private_policy,
+            0,
+            "",
+            (),
+        ),
+        (
+            "large_integer",
+            '{"9":9007199254740993,"1":-0.0}',
+            "pour result\n",
+            report_policy,
+            0,
+            '{"9": 9007199254740993, "1": -0.0}\n',
+            (),
+        ),
+        (
+            "duplicate_json",
+            '{"x":1,"x":2}',
+            "",
+            private_policy,
+            1,
+            "",
+            ("duplicate key",),
+        ),
+    ):
+        source = work / f"{label}.thirsty"
+        source.write_text(
+            f'module {label}: governed\nimport "thirst::json" as json\n'
+            f"drink result = json.stringify(json.parse({json.dumps(payload)}))\n{tail}",
+            encoding="utf-8",
+        )
+        expectation = {
+            "selected": selected,
+            "code": code,
+            "stdout": stdout,
+            "errors": errors,
+        }
+        reference_run(source, **expectation)
+        launch(build(source, selected), **expectation)
 
     effect = work / "effect.thirsty"
     effect.write_text(
@@ -196,7 +323,7 @@ def verify(work: Path) -> None:
 
     print(
         f"PASS {cli}: six collection fixtures, six dual-host control-flow fixtures, "
-        "Node loop limit, permitted and denied stdout, "
+        "Node loop limit, report computation, private JSON, import and stdout policy, "
         "missing bindings, mismatched policy and changed artifact"
     )
 

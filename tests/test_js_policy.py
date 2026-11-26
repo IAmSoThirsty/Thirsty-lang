@@ -15,13 +15,13 @@ from utf.tarl.runtime import TarlRuntime
 from utf.thirsty_lang.js_policy import _serve, validate_js_policy
 
 
-def exchange(request):
+def exchange(request, *, private_json=False):
     data = (
         request if isinstance(request, bytes) else json.dumps(request).encode("utf-8")
     )
     stdout = io.BytesIO()
     stderr = io.StringIO()
-    status = _serve(io.BytesIO(data), stdout, stderr)
+    status = _serve(io.BytesIO(data), stdout, stderr, private_json=private_json)
     return status, stdout.getvalue(), stderr.getvalue()
 
 
@@ -172,6 +172,80 @@ def test_check_then_write_requests_two_fresh_canonical_proofs(monkeypatch):
         ("write", "stdout")
     ] * 2
     assert calls[0][2] is not calls[1][2]
+
+
+def test_import_and_private_json_require_the_exact_target(monkeypatch):
+    policy = 'when action == "import" and target == "thirst::json" => ALLOW'
+    request = envelope(policy, "import")
+    assert exchange(dict(request, module="thirst::json")) == (0, b"", "")
+    assert exchange(dict(request, module="thirst::collections"))[:2] == (2, b"")
+    assert exchange(dict(request, module="thirst::fs"))[:2] == (1, b"")
+
+    text = '{"9":9007199254740993,"1":-0.0}'
+    status, reply, errors = exchange(
+        dict(envelope(policy, "json-parse"), value=text), private_json=True
+    )
+    assert (status, errors) == (0, "")
+    assert json.loads(reply) == [
+        "dict",
+        [["9", ["int", "9007199254740993"]], ["1", ["float", "-0.0"]]],
+    ]
+    status, rendered, errors = exchange(
+        dict(envelope(policy, "json-stringify"), value=json.loads(reply)),
+        private_json=True,
+    )
+    assert (status, errors, json.loads(rendered)) == (
+        0,
+        "",
+        '{"9": 9007199254740993, "1": -0.0}',
+    )
+
+    def forbidden(*args):
+        pytest.fail("JSON codec entered without import permission")
+
+    monkeypatch.setattr("utf.thirsty_lang.js_policy.json_response", forbidden)
+    system = 'when action == "import" and target == "thirst::collections" => ALLOW'
+    assert exchange(
+        dict(envelope(system, "json-parse"), value=text), private_json=True
+    )[:2] == (2, b"")
+
+
+def test_private_mode_bounds_reads_and_has_no_publish_operation(monkeypatch):
+    assert exchange(envelope("when true => ALLOW"), private_json=True)[:2] == (1, b"")
+    assert exchange(dict(envelope("when true => ALLOW", "json-parse"), value="null"))[
+        :2
+    ] == (1, b"")
+    monkeypatch.setattr("utf.thirsty_lang.js_policy.JSON_WIRE_LIMIT", 32)
+
+    def must_not_decode(*args):
+        pytest.fail("oversized request reached the decoder")
+
+    monkeypatch.setattr("utf.thirsty_lang.js_policy.load_context_json", must_not_decode)
+    stdin, stdout, stderr = io.BytesIO(b"x" * 64), io.BytesIO(), io.StringIO()
+    assert _serve(stdin, stdout, stderr, private_json=True) == 1
+    assert stdin.tell() == 33
+    assert stdout.getvalue() == b""
+
+
+@pytest.mark.parametrize(
+    ("operation", "value"),
+    [
+        ("json-parse", '{"same": 1, "same": 2}'),
+        ("json-parse", "[1e999]"),
+        pytest.param("json-parse", " " * (1_048_576 + 1), id="oversize-text"),
+        ("json-stringify", ["dict", [["x", None], ["x", True]]]),
+        ("json-stringify", ["int", "1.5"]),
+        pytest.param("json-stringify", ["int", "1" * 4_301], id="oversize-integer"),
+        ("json-stringify", ["float", "NaN"]),
+        ("json-stringify", ["unknown", []]),
+    ],
+)
+def test_invalid_json_has_no_private_reply(operation, value):
+    status, data, diagnostic = exchange(
+        dict(envelope("when true => ALLOW", operation), value=value), private_json=True
+    )
+    assert status == 1 and data == b""
+    assert "JSON operation failed" in diagnostic
 
 
 def test_module_protocol_has_utf8_stdout_and_a_process_exit_status(tmp_path):

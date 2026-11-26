@@ -622,7 +622,25 @@ The Node host allows up to 1,000,000 total loop iterations per launch, shared
 by nested loops and function calls. At the limit it refuses to enter the next
 loop body. Each `pour` checks the host policy before evaluating the output
 expression. An uncaught `throw` becomes a diagnostic on stderr.
-Other statements, imports and host calls require support before a build can
+
+Governed Node accepts top-level imports of `thirst::json` and
+`thirst::collections`. Each import requires an `import` grant for its exact
+namespace. JSON provides `parse`, `stringify`, `get` and `set`. Parsing and
+rendering use the reference JSON codec through a private pipe and retain large
+integers, float identity and object key order. JSON text is limited to 1 MiB,
+with a value limit of 100,000 nodes and 64 levels of nesting. The private JSON
+transport is capped at 16 MiB. Values that exceed that budget are refused before
+the host builds the request, and the receiver bounds its read before decoding.
+Integers retain up to 4,300 decimal digits.
+
+Collections provide `map`, `group_by`, `sort`, `sum`, `set`, `dict`, `keys`,
+`has` and `kind`. Transforms preserve aliases and run callbacks under the
+same host policy. Sorting takes a shallow snapshot before calling its key
+function. Dictionaries and grouping keys use strings, and set members
+are finite immutable scalars. `length`, `size` and typed list `push` are
+available as builtins. Dictionary fields can be read with dot notation.
+
+Other statements, namespaces and host calls require support before a build can
 emit them. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed
 expressions/local functions at build time, requires signed-i32 intermediates,
 and emits the verified constant entry result. The Int `main` binding becomes

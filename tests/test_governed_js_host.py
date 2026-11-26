@@ -14,7 +14,7 @@ def run_node_probe(tmp_path, probe):
         pytest.skip("Node is required for executable JS validation")
     result = subprocess.run(
         [node, "--input-type=commonjs", "-"],
-        input=cli._JS_PRIMITIVES + js_host._NODE_HOST + probe,
+        input=cli._JS_PRIMITIVES + js_host._NODE_HOST + js_host.NODE_STDLIB + probe,
         text=True,
         encoding="utf-8",
         capture_output=True,
@@ -136,6 +136,62 @@ def test_control_flow_cannot_introduce_top_level_return(tmp_path):
         cli._compile_governed_js(tree, source, "when true => ALLOW")
 
 
+def test_portable_collections_preserve_aliases_and_writable_push(tmp_path):
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const collections = __collections();
+const row = new Map([['category', 'books']]);
+const seen = collections.get('map')(item => item, [row]);
+assert.equal(row, seen[0]);
+const groups = collections.get('group_by')(item => __member(item, 'category', '2:1'), [row]);
+assert.equal(groups.get('books')[0], row);
+assert.equal(__member(row, 'constructor', '2:1'), null);
+assert.throws(() => __call(__member(row, 'constructor', '2:1'), [], '2:1'), /expected a callable/);
+const list = __bindCollection([1n], ['Reservoir', 'Int'], '3:1');
+assert.throws(() => __push(list, false), /requires Int/);
+assert.deepEqual(list, [1n]);
+assert.equal(__push(list, 2n), 2n);
+const ordered = collections.get('set')([true, 1n, 1.0, 'a', 'a']);
+assert.deepEqual(Array.from(ordered), [true, 'a']);
+assert.equal(__length(ordered), 2n);
+assert.equal(__equal(ordered, collections.get('set')(['a', 1n])), true);
+assert.equal(__length('a🌊b'), 3n);
+const sortable = [1n, 2n];
+const calls = [];
+const sorted = collections.get('sort')(sortable, false, value => {
+  calls.push(value);
+  if (value === 1n) {
+    __set(3n, sortable, 1n, '4:1');
+    __push(sortable, 4n);
+  }
+  return value;
+});
+assert.deepEqual(calls, [1n, 2n]);
+assert.deepEqual(sorted, [1n, 2n]);
+assert.deepEqual(sortable, [1n, 3n, 4n]);
+""",
+    )
+
+
+def test_json_wire_budget_stops_before_transport_encoding(tmp_path):
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+const __jsonWireLimit = 1024;
+const __jsonIntegerLimit = 10n ** 4300n;
+assert.deepEqual(__encodeJson(new Map([['n', 9007199254740993n]])),
+  ['dict', [['n', ['int', '9007199254740993']]]]);
+assert.throws(() => __encodeJson(Array(10).fill('x'.repeat(50))), /transport limit/);
+assert.throws(() => __encodeJson(new Map([['x'.repeat(1024), null]])), /transport limit/);
+assert.throws(() => __encodeJson(__jsonIntegerLimit), /digit limit/);
+assert.throws(() => __encodeJson(-__jsonIntegerLimit), /digit limit/);
+""",
+    )
+
+
 def test_bound_bytes_use_snapshot_of_source_and_policy(tmp_path):
     path = tmp_path / "app.thirsty"
     text = "drink main = 7\n"
@@ -171,6 +227,7 @@ def test_pure_output_and_unmediated_import_are_refused(tmp_path):
         'module guard: pure\npour "no"',
         'module guard: pure\nthirsty (false) { pour "no" }',
         'import "thirst::fs" as fs',
+        'import "sibling.thirsty" as sibling',
     ):
         path.write_text(source, encoding="utf-8")
         with pytest.raises((ValueError, SystemExit)):

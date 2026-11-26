@@ -7,6 +7,12 @@ import subprocess
 import sys
 from pathlib import Path
 
+from utf.thirsty_lang.js_stdlib import (
+    JSON_INTEGER_DIGITS,
+    JSON_TEXT_LIMIT,
+    JSON_WIRE_LIMIT,
+    NODE_STDLIB,
+)
 from utf.thirsty_lang.typesys import (
     DictType,
     ReservoirType,
@@ -59,7 +65,13 @@ def host_prelude(policy: str) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
-    return "const __policy = " + json.dumps(policy) + ";\n" + _NODE_HOST
+    return (
+        f"const __policy = {json.dumps(policy)};\n"
+        f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
+        f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
+        + _NODE_HOST
+        + NODE_STDLIB
+    )
 
 
 def launch_verified(artifact: Path, expected: str, authority: str) -> int:
@@ -150,21 +162,28 @@ _NODE_HOST = r"""
 const {spawnSync: __invoke} = require('node:child_process');
 const __python = process.env.THIRSTY_JS_PYTHON;
 const __authority = process.env.THIRSTY_JS_AUTHORITY;
-function __broker(op, text) {
+function __broker(op, fields = {}) {
   if (!__python || !__authority || !__authority.trim()) {
     throw Object.assign(new Error('Governance denied: launch with thirsty run-js and a host authority'), {status: 2});
   }
-  const request = {op, authority: __authority, policy: __policy};
-  if (text !== undefined) request.text = text;
-  const result = __invoke(__python, ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'], {
-    input: Buffer.from(JSON.stringify(request), 'utf8'),
-    stdio: ['pipe', 'inherit', 'pipe'],
+  const request = {op, authority: __authority, policy: __policy, ...fields};
+  const input = Buffer.from(JSON.stringify(request), 'utf8');
+  const reply = op === 'json-parse' || op === 'json-stringify';
+  if (reply && input.length > __jsonWireLimit) throw new RangeError('JSON request exceeds the Node transport limit');
+  const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
+  if (reply) args.push('--private-json');
+  const result = __invoke(__python, args, {
+    input,
+    stdio: ['pipe', op === 'write' ? 'inherit' : 'pipe', 'pipe'],
+    maxBuffer: __jsonWireLimit,
     windowsHide: true,
   });
   if (result.status !== 0 || result.error) {
     const message = result.stderr && result.stderr.toString('utf8').trim();
     throw Object.assign(new Error(message || 'Governance broker unavailable'), {status: result.status === 2 ? 2 : 1});
   }
+  if (reply) return JSON.parse(result.stdout.toString('utf8'));
+  if (op !== 'write' && result.stdout.length) throw new Error('Unexpected private broker response');
 }
 
 const __contracts = new WeakMap();
@@ -276,7 +295,7 @@ function __loopStep(loc) {
   if (++__loopSteps > 1000000) throw new RangeError(loc + ': JS loop iteration limit exceeded');
 }
 function* __iterate(value, loc) {
-  if (Array.isArray(value) || typeof value === 'string') {
+  if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;
   }
