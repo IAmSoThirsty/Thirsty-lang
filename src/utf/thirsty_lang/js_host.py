@@ -292,6 +292,53 @@ function __get(sequence, index, loc) {
   if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable list, string, or dictionary');
   return sequence[__position(index, sequence.length, loc)];
 }
+function __sliceBound(value, name, loc) {
+  if (value !== null && typeof value !== 'bigint') {
+    throw new TypeError(loc + ': slice ' + name + ' must be an Int or none');
+  }
+  return value;
+}
+function __slice(sequence, start, stop, step, loc) {
+  const text = typeof sequence === 'string';
+  if (!text && !Array.isArray(sequence)) {
+    throw new TypeError(loc + ': slicing requires a list or string');
+  }
+  start = __sliceBound(start, 'start', loc);
+  stop = __sliceBound(stop, 'stop', loc);
+  const stride = __sliceBound(step, 'step', loc) ?? 1n;
+  if (stride === 0n) throw new RangeError(loc + ': slice step cannot be zero');
+
+  if (text) {
+    const points = [];
+    for (const point of sequence) {
+      __step(loc);
+      points.push(point);
+    }
+    sequence = points;
+  }
+
+  const reverse = stride < 0n;
+  const size = BigInt(sequence.length);
+  const lower = reverse ? -1n : 0n;
+  const upper = size + lower;
+  const clip = (bound, fallback) => {
+    if (bound === null) return fallback;
+    if (bound < 0n) bound += size;
+    if (bound < lower) return lower;
+    if (bound > upper) return upper;
+    return bound;
+  };
+  const first = clip(start, reverse ? upper : lower);
+  const last = clip(stop, reverse ? lower : upper);
+
+  // The outer list is new. Its elements retain their identities and contracts.
+  const result = [];
+  for (let i = first; reverse ? i > last : i < last; i += stride) {
+    __step(loc);
+    result.push(sequence[Number(i)]);
+  }
+  return text ? result.join('') : result;
+}
 function __set(value, target, index, loc) {
   const dictionary = target instanceof Map;
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');

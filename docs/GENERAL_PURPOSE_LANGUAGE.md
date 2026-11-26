@@ -670,9 +670,12 @@ and emits the verified constant entry result. The Int `main` binding becomes
 the process return value, subject to OS exit-code conventions; it does not
 export callable language functions. It is not a general LLVM backend. All
 targets reject uninitialized strict-mode declarations before artifact emission.
-JS and LLVM explicitly reject slice expressions before emitting an artifact
-or manifest. The interpreter and its Pyodide execution path support slices;
-the browser must load the matching source described below.
+Governed Node supports list and string slices. It uses Unicode code points
+for strings, copies only the outer list, and charges the step budget when
+scanning text and copying selected elements. Legacy standalone JS and LLVM
+reject slice expressions before artifact emission. The reference interpreter
+also supports tuple and bytes slices. Its Pyodide execution path requires the
+matching source described below.
 The supported build example is `src/utf/examples/compiler_scalar.thirsty`.
 Use `thirsty build app.thirsty --target js --policy policy.tarl`, then
 `thirsty run-js app.js --policy policy.tarl --authority reader`. The installed host

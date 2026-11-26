@@ -1,7 +1,9 @@
 """Checks mutable collection semantics and host admission for the Node compiler."""
 
+import json
 import shutil
 import subprocess
+from itertools import product
 
 import pytest
 
@@ -36,6 +38,52 @@ const map = collections.get('map'), sort = collections.get('sort');
 assert.throws(() => __call(map, [identity, [1n]], '1:1'), /call depth limit exceeded at collection callback/);
 assert.throws(() => __call(sort, [[1n], false, identity], '2:1'), /call depth limit exceeded at sort key/);
 assert.equal(__call(identity, [2n], '3:1'), 2n);
+""",
+    )
+
+
+def test_slice_bounds_match_python_over_lists_and_unicode(tmp_path):
+    values = [1, 2, 3, 4, 5]
+    text = "\U0001f30ae\u0301Z\U00010437"
+    huge = 10**80
+    endpoints = [None, -huge, -6, -5, -1, 0, 1, 4, 5, 6, huge]
+    strides = [None, -huge, -3, -1, 1, 3, huge]
+    cases = []
+    for start, stop, step in product(endpoints, endpoints, strides):
+        wanted = slice(start, stop, step)
+        wire_bounds = [None if n is None else str(n) for n in (start, stop, step)]
+        cases.append([wire_bounds, values[wanted], text[wanted]])
+    run_node_probe(
+        tmp_path,
+        f"const values = {json.dumps(values)}, text = {json.dumps(text)};\n"
+        f"const cases = {json.dumps(cases)};\n"
+        + r"""
+const assert = require('node:assert/strict');
+for (const [indices, wantedList, wantedText] of cases) {
+  const bounds = indices.map(value => value === null ? null : BigInt(value));
+  const label = JSON.stringify(indices);
+  assert.deepEqual(__slice(values, ...bounds, '2:1'), wantedList, label);
+  assert.equal(__slice(text, ...bounds, '2:1'), wantedText, label);
+  assert.deepEqual(__slice([], ...bounds, '2:1'), [], label);
+  assert.equal(__slice('', ...bounds, '2:1'), '', label);
+}
+""",
+    )
+
+
+def test_slice_bounds_and_copy_work_fail_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("THIRSTY_JS_MAX_STEPS", "3")
+    run_node_probe(
+        tmp_path,
+        r"""
+const assert = require('node:assert/strict');
+assert.throws(() => __slice([], null, null, 0n, '2:1'), /slice step cannot be zero/);
+assert.throws(() => __slice([], true, null, null, '3:1'), /slice start must be an Int/);
+assert.throws(() => __slice([], null, 2, null, '4:1'), /slice stop must be an Int/);
+assert.throws(() => __slice(new Map(), null, null, null, '5:1'), /slicing requires a list or string/);
+assert.throws(() => __slice([1n, 2n, 3n, 4n], null, null, 1n, '6:1'), /step limit exceeded/);
+__steps = 0n;
+assert.throws(() => __slice('long', 0n, 0n, null, '7:1'), /step limit exceeded/);
 """,
     )
 

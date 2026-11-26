@@ -43,6 +43,7 @@ def verify(work: Path) -> None:
     environment = dict(os.environ)
     environment.pop("PYTHONPATH", None)
     environment.pop("THIRSTY_REPORT_INPUT", None)
+    environment.pop("THIRSTY_SLICE_BOUND", None)
     policy = work / "reader.tarl"
     policy.write_text(READER_POLICY, encoding="utf-8")
 
@@ -169,6 +170,96 @@ def verify(work: Path) -> None:
         if name in ("report-flow", "report-throw"):
             reference_run(source, "visitor", code=2, errors=("denied",))
             launch(artifact, "visitor", code=2, errors=("denied",))
+
+    slices = work / "sequence-window.thirsty"
+    slices.write_text(
+        "module sequence_window: governed\n"
+        "glass receiver(rows: Any) {\n"
+        '    pour "receiver"\n'
+        "    return rows\n"
+        "}\n"
+        "glass bound(label: String, value: Int) -> Int {\n"
+        "    pour label\n"
+        "    return value\n"
+        "}\n"
+        "drink rows: Reservoir[Reservoir[Int]] = [[10], [20], [30]]\n"
+        "drink window: Reservoir[Reservoir[Int]] = "
+        'receiver(rows)[bound("start", -1):bound("stop", -4):bound("step", -2)]\n'
+        "window[0][0] = 7\n"
+        "window[0] = [8]\n"
+        "pour rows\n"
+        "pour window\n"
+        'drink label = "id\U0001f30ae\u0301Z"\n'
+        "pour label[2:-1]\n"
+        "pour label[::-2]\n"
+        "pour window[none:none:999999999999999999999999]\n",
+        encoding="utf-8",
+    )
+    slice_output = (
+        "receiver\nstart\nstop\nstep\n[[10], [20], [7]]\n[[8], [10]]\n"
+        "\U0001f30ae\u0301\nZed\n[[8]]\n"
+    )
+    reference_run(slices, stdout=slice_output)
+    launch(build(slices), stdout=slice_output)
+
+    guarded_bound = work / "guarded-slice-bound.thirsty"
+    guarded_bound.write_text(
+        "module guarded_slice_bound: governed\n"
+        'import "thirst::env" as env\n'
+        "glass before() -> Int {\n"
+        '    env.get("THIRSTY_SLICE_BOUND")\n'
+        "    return 0\n"
+        "}\n"
+        "glass after() -> Int {\n"
+        '    pour "later bound"\n'
+        "    return 2\n"
+        "}\n"
+        "pour [1, 2, 3][before():after()]\n",
+        encoding="utf-8",
+    )
+    import_env = 'when action == "import" and target == "thirst::env" => ALLOW\n'
+    read_env = (
+        'when action == "read" and target == "thirst::env.get:THIRSTY_SLICE_BOUND" '
+        'and authority == "reader" => ALLOW\n'
+    )
+    bound_denied = work / "bound-denied.tarl"
+    bound_denied.write_text(import_env + READER_POLICY, encoding="utf-8")
+    bound_allowed = work / "bound-allowed.tarl"
+    bound_allowed.write_text(import_env + read_env + READER_POLICY, encoding="utf-8")
+    reference_run(
+        guarded_bound, selected=bound_denied, code=2, errors=("THIRSTY_SLICE_BOUND",)
+    )
+    launch(
+        build(guarded_bound, bound_denied),
+        selected=bound_denied,
+        code=2,
+        errors=("Governance denied",),
+    )
+    reference_run(guarded_bound, selected=bound_allowed, stdout="later bound\n[1, 2]\n")
+    launch(
+        build(guarded_bound, bound_allowed),
+        selected=bound_allowed,
+        stdout="later bound\n[1, 2]\n",
+    )
+
+    invalid_slice = work / "invalid-slice.thirsty"
+    invalid_slice.write_text(
+        "module invalid_slice: governed\npour [1, 2][::0]\n", encoding="utf-8"
+    )
+    reference_run(invalid_slice, code=1, errors=("slice step cannot be zero",))
+    launch(build(invalid_slice), code=1, errors=("slice step cannot be zero",))
+
+    scan_budget = work / "slice-work.thirsty"
+    scan_budget.write_text(
+        'module slice_work: governed\npour "' + "x" * 128 + '"[0:0]\n',
+        encoding="utf-8",
+    )
+    launch(
+        build(scan_budget),
+        limits=("--max-steps", "20"),
+        code=1,
+        errors=("step limit exceeded",),
+    )
 
     infinite = work / "iteration-limit.thirsty"
     infinite.write_text(
@@ -411,7 +502,8 @@ def verify(work: Path) -> None:
 
     print(
         f"PASS {cli}: six collection fixtures, six dual-host control-flow fixtures, "
-        "Node step, depth and elapsed-time limits, report computation, private JSON, import and stdout policy, "
+        "portable slices and bound policy, Node execution limits, report computation, "
+        "private JSON, import and stdout policy, "
         "missing bindings, mismatched policy and changed artifact"
     )
 

@@ -212,9 +212,11 @@ static `Any`. Annotated reservoir checks inspect every source literal element
 through a slice, even when its bounds appear to exclude an invalid element;
 the checker does not execute bounds.
 
-JS/LLVM builds reject slices before artifact emission. Pyodide uses the
-interpreter semantics but still requires a distribution matching the current
-source fingerprint; published 0.9.0 is not that post-release runtime. Shadow
+At M3.1, JS and LLVM rejected slices before artifact emission. Governed Node
+now supports list and string slices, including shared nested elements and
+Unicode code points. Legacy standalone JS and LLVM still reject slices.
+Pyodide uses the interpreter semantics and requires a distribution matching
+the current source fingerprint. Shadow
 structural/effect traversal includes every slice operand, while symbolic and
 sampled semantic analysis abstain. Unknown AST subclasses cannot gain proof
 or compiled output by inheriting from an accepted node.
@@ -447,7 +449,10 @@ branch. The installed verifier runs the unchanged data-report entry point on
 both hosts with governed file and environment reads. It covers the default
 input, an alternative input with a separate read grant, and denial of file
 access and stdout. The Node reader uses held handles and refuses symlinks and
-reparse points inside the host-selected working directory.
+reparse points inside the host-selected working directory. Portable slice
+checks compare both hosts for signed strides, Unicode, shallow aliases and
+policy denial during a bound. The Node runtime bounds scanning and copying
+with the same step budget as the surrounding code.
 
 ## Distinctive security features worth pursuing
 

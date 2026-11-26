@@ -31,6 +31,7 @@ from utf.thirsty_lang.ast import (
     NoneLiteral,
     PourStmt,
     ReturnStmt,
+    SliceExpr,
     StringLiteral,
     Subscript,
     ThrowStmt,
@@ -1407,6 +1408,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 ImportStmt,
                 MemberAccess,
                 PourStmt,
+                SliceExpr,
                 Subscript,
                 ThrowStmt,
                 WhileStmt,
@@ -1768,6 +1770,13 @@ def _js_expression_value(expr, names, *, guarded):
             f"[() => {emit(key)}, () => {emit(value)}]" for key, value in expr.items
         )
         return f"__dict([{entries}], '{loc}')"
+    elif isinstance(expr, SliceExpr) and guarded:
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        bounds = ", ".join(
+            "null" if bound is None else emit(bound)
+            for bound in (expr.start, expr.stop, expr.step)
+        )
+        return f"__slice({emit(expr.obj)}, {bounds}, '{loc}')"
     elif isinstance(expr, Subscript):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__get({emit(expr.obj)}, {emit(expr.index)}, '{loc}')"
