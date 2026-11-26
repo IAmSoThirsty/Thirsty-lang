@@ -32,6 +32,11 @@ class DecimalType(Type):
 
 
 @dataclass
+class RangeType(Type):
+    pass
+
+
+@dataclass
 class BoolType(Type):
     pass
 
@@ -154,6 +159,14 @@ class TypeVariable(Type):
 
 
 # === Function Types ===
+
+
+@dataclass
+class ModuleType(Type):
+    """Typed exports for a host-known module."""
+
+    name: str
+    exports: dict[str, Type]
 
 
 @dataclass
@@ -281,6 +294,7 @@ TYPE_NAME_MAP: "dict[str, type[Type]]" = {
     "Int": IntType,
     "Float": FloatType,
     "Decimal": DecimalType,
+    "Range": RangeType,
     "Bool": BoolType,
     "String": StringType,
     "Void": VoidType,
@@ -595,6 +609,8 @@ def type_to_string(t: Type) -> str:
         return "Float"
     elif isinstance(t, DecimalType):
         return "Decimal"
+    elif isinstance(t, RangeType):
+        return "Range"
     elif isinstance(t, BoolType):
         return "Bool"
     elif isinstance(t, StringType):
@@ -605,6 +621,8 @@ def type_to_string(t: Type) -> str:
         return "Any"
     elif isinstance(t, ErrorType):
         return "Error"
+    elif isinstance(t, ModuleType):
+        return t.name
     elif isinstance(t, QuenchedType):
         return f"Quenched[{type_to_string(t.inner_type)}]"
     elif isinstance(t, ReservoirType):

@@ -1438,6 +1438,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
+    from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -1453,14 +1454,23 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     guarded = policy is not None
     input_modules = {TIME_MODULE, *(module for module, _ in READ_TARGETS.values())}
     programs = (module.program for module in modules) if modules else (ast,)
-    reads = any(
-        isinstance(stmt, ImportStmt) and stmt.module_path in input_modules
+    imported_paths = {
+        stmt.module_path
         for program in programs
         for stmt in program.stmts
-    )
+        if isinstance(stmt, ImportStmt)
+    }
+    reads = bool(imported_paths & input_modules)
     if policy is not None:
         mode = ast.header.mode if ast.header else None
-        lines.append(host_prelude(policy, pure=mode == "pure", strict=mode == "strict"))
+        lines.append(
+            host_prelude(
+                policy,
+                pure=mode == "pure",
+                strict=mode == "strict",
+                ranges=RANGE_MODULE in imported_paths,
+            )
+        )
         lines.extend(
             f"const {_js_name(name)} = {intrinsic};"
             for name, intrinsic in NODE_BUILTINS.items()

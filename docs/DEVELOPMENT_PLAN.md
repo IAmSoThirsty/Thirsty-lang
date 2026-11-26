@@ -534,6 +534,12 @@ calculations require import permission. Live clock adapters use distinct
 TARL read targets for UTC text and epoch milliseconds. Time zone database
 support and deterministic replay of live inputs remain separate work.
 
+[Lazy integer ranges](GENERAL_PURPOSE_LANGUAGE.md#lazy-integer-ranges) add
+a replayable iterator source for loops and both comprehension forms on the
+reference and governed Node hosts. The bounds are typed and immutable, the
+import is governed, and all advances share the execution budget. Guest-
+defined iterator protocols and generator functions remain open.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

@@ -12,6 +12,7 @@ from threading import RLock
 from typing import Any, cast
 from weakref import WeakSet
 
+from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -24,6 +25,7 @@ from utf.thirsty_lang.typesys import (
     GenericType,
     IntType,
     QuenchedType,
+    RangeType,
     ReservoirType,
     ResultType,
     StringType,
@@ -75,6 +77,8 @@ def _matches(value: Any, expected: Type) -> bool:
         from utf.thirsty_lang.decimal_value import DecimalValue
 
         return type(value) is DecimalValue
+    if isinstance(expected, RangeType):
+        return type(value) is RangeValue
     if isinstance(expected, BoolType):
         return type(value) is bool
     if isinstance(expected, StringType):

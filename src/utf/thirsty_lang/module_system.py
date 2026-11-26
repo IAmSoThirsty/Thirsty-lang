@@ -21,6 +21,7 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_setitem,
     checked_write,
 )
+from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
 
 # Module cache: store resolved modules by import path
 ModuleCache: dict[str, object] = {}
@@ -101,6 +102,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 # guest containers, and collection/test helpers call their provided callbacks.
 # Runtime wrappers retain execution restrictions for those callback paths.
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
+    RANGE_MODULE: frozenset({"between"}),
     decimal_value.MODULE: frozenset(
         {"parse", "from_int", "to_int", "divide", "quantize", "format"}
     ),
@@ -1610,6 +1612,7 @@ def _make_toml_module() -> dict:
 # ============================================================
 
 STDLIB_MODULES = {
+    RANGE_MODULE: lambda: {"between": RangeValue},
     decimal_value.MODULE: decimal_value.exports,
     text_tools.TEXT_MODULE: _make_text_module,
     "thirst::time": _make_time_module,

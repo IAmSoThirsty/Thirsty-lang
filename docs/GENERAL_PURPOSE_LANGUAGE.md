@@ -533,6 +533,38 @@ rules, including the collision between `1` and `true`. Filters, binding
 scope, effect admission and execution budgets work as in reservoir
 comprehensions.
 
+## Lazy integer ranges
+
+Import `thirst::range` and call `between(start, stop, step)`. The
+default step is 1. The range includes its start and excludes its stop. A
+negative step counts down. Matching endpoints or a step that points away
+from the stop produce an empty range. The bounds and step must be exact
+`Int` values of at most 4096 bits, and the step must be nonzero.
+
+```thirsty
+import "thirst::range" as ranges
+drink labels = ["one", "two", "three"]
+drink indexes: Range = ranges.between(0, 3)
+drink squares = {labels[i]: (i + 1) * (i + 1) for i in indexes}
+pour squares["three"]
+```
+
+This prints `9` on both hosts. A `Range` stores its three bounds and
+can be iterated again from the start. `start`, `stop`, and `step`
+are read-only fields. Ranges compare by their stored bounds. Use them in
+`for` loops and either comprehension form. Each iteration consumes the
+host's step budget, including iterations that a comprehension filters out.
+The range itself uses constant space in the number of elements. A
+comprehension still allocates its result. Range indexing and slicing are
+outside the current interface.
+
+TARL approves the import on target `thirst::range`. Range construction,
+field reads, and traversal are ordinary computation and can run inside an
+empty function effect bound. Effects inside a loop or comprehension still
+require their own authority. Where the reference host projects a range into
+a policy context, it projects the bounds without enumerating the values.
+
+
 ## A complete report application
 
 From the repository root:

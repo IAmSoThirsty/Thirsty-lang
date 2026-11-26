@@ -15,11 +15,15 @@ from utf.thirsty_lang.js_stdlib import (
     JSON_TEXT_LIMIT,
     JSON_WIRE_LIMIT,
     NODE_STDLIB,
+    RANGE_ITERATION,
+    RANGE_RUNTIME,
+    RANGE_TAG,
 )
 from utf.thirsty_lang.typesys import (
     DictType,
     EnumType,
     QuenchedType,
+    RangeType,
     ReservoirType,
     ResultType,
     StringType,
@@ -58,6 +62,8 @@ def collection_contract(
         return None
 
     def encode(descriptor: Type) -> _CollectionContract | str:
+        if isinstance(descriptor, RangeType):
+            return ("Nominal", RANGE_TAG)
         if isinstance(descriptor, (EnumType, StructType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
             if tag is None:
@@ -85,7 +91,7 @@ def collection_contract(
     except UnknownTypeName as exc:
         raise ValueError(unsupported) from exc
     contract = encode(descriptor)
-    if field or contract == "Decimal":
+    if field or contract in ("Decimal", ("Nominal", RANGE_TAG)):
         return contract
     # The reference runtime checks collection and Decimal bindings. Other
     # scalar field checks are performed at construction and mutation.
@@ -102,7 +108,9 @@ def bind_expression(
     return f"__bindCollection({value}, {json.dumps(contract)}, '{span[0]}:{span[1]}')"
 
 
-def host_prelude(policy: str, *, pure: bool = False, strict: bool = False) -> str:
+def host_prelude(
+    policy: str, *, pure: bool = False, strict: bool = False, ranges: bool = False
+) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
@@ -112,9 +120,12 @@ def host_prelude(policy: str, *, pure: bool = False, strict: bool = False) -> st
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
-        + _NODE_HOST
+        + _NODE_HOST.replace(
+            "/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else ""
+        )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
+        + (RANGE_RUNTIME if ranges else "")
     )
 
 
@@ -712,7 +723,7 @@ function __step(loc) {
   if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
-  value = __immutableSequences.get(value)?.items ?? value;
+/*__RANGE_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;

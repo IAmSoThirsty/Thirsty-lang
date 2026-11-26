@@ -103,6 +103,7 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
 )
+from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.token import TokenType
@@ -111,6 +112,7 @@ from utf.thirsty_lang.typesys import (
     DecimalType,
     EnumType,
     GenericType,
+    RangeType,
     StructType,
     Type,
     UnknownTypeName,
@@ -1412,7 +1414,7 @@ class Interpreter:
         container = base in ("reservoir", "dict", "quenched", "result")
         if opening and not container:
             return None
-        if not (container or base == "decimal" or check_scalars):
+        if not (container or base in ("decimal", "range") or check_scalars):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
@@ -1433,7 +1435,7 @@ class Interpreter:
             raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
         if isinstance(descriptor, GenericType):
             return descriptor if container else None
-        if check_scalars or isinstance(descriptor, DecimalType):
+        if check_scalars or isinstance(descriptor, (DecimalType, RangeType)):
             return descriptor
         return None
 
@@ -2835,6 +2837,10 @@ class Interpreter:
         """obj.member — read a fountain field, bind a method, or index a map."""
         obj = self._evaluate_impl(expr.obj)
         name = expr.member
+        if type(obj) is RangeValue:
+            if name in ("start", "stop", "step"):
+                return getattr(obj, name)
+            raise NameError(f"Range has no field '{name}'")
         if type(obj) is ResultValue:
             if name == "is_ok":
                 return obj.is_ok

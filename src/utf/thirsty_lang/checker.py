@@ -87,6 +87,7 @@ from utf.thirsty_lang.flow_facts import (
     guard_facts,
     merge_facts,
 )
+from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
@@ -100,7 +101,9 @@ from utf.thirsty_lang.typesys import (
     FunctionUnionType,
     InterfaceType,
     IntType,
+    ModuleType,
     QuenchedType,
+    RangeType,
     ReservoirType,
     ResultType,
     StringType,
@@ -1191,6 +1194,8 @@ class Checker:
             element_type = iterable_type.inner_type
         elif isinstance(iterable_type, DictType):
             element_type = iterable_type.key_type
+        elif isinstance(iterable_type, RangeType):
+            element_type = IntType()
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
         elif not isinstance(iterable_type, (AnyType, ErrorType)):
@@ -1370,8 +1375,21 @@ class Checker:
 
     def _check_import_stmt(self, stmt: ImportStmt):
         alias = stmt.alias or stmt.module_path
+        descriptor: Type = AnyType()
+        if stmt.module_path == RANGE_MODULE:
+            descriptor = ModuleType(
+                RANGE_MODULE,
+                {
+                    "between": FunctionType(
+                        [IntType(), IntType(), IntType()],
+                        RangeType(),
+                        effects=frozenset(),
+                        required=2,
+                    )
+                },
+            )
         if not self.scope.declare(
-            alias, {"type": AnyType(), "is_mut": False, "kind": "module"}
+            alias, {"type": descriptor, "is_mut": False, "kind": "module"}
         ):
             self.errors.append(make_error("E010", span=stmt.span, name=alias))
 
@@ -1629,6 +1647,24 @@ class Checker:
         """Member access respects constructor/instance identity through choices."""
         if isinstance(object_type, (AnyType, TaskType)):
             return AnyType()
+        if isinstance(object_type, ModuleType):
+            member_type = object_type.exports.get(expr.member)
+            if member_type is not None and not assignment:
+                return member_type
+            self._unsupported(
+                expr, f"Cannot assign or access module export '{expr.member}'"
+            )
+            return ErrorType()
+        if isinstance(object_type, RangeType):
+            if not assignment and expr.member in ("start", "stop", "step"):
+                return IntType()
+            self._unsupported(
+                expr,
+                f"Range has no writable member '{expr.member}'"
+                if assignment
+                else f"Range has no field '{expr.member}'",
+            )
+            return ErrorType()
         if isinstance(object_type, ResultType):
             if assignment:
                 self._unsupported(expr, "Result fields are read-only")
