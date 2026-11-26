@@ -108,6 +108,7 @@ from utf.thirsty_lang.mutable_contracts import (
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
+from utf.thirsty_lang.stdin_input import read_stdin_line
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
@@ -1040,7 +1041,7 @@ class Interpreter:
         if self.mode == "pure":
             raise RuntimeError("I/O ('sip') is not allowed in a 'pure' module")
         self._gate_capability("read", "stdin")
-        value = self._invoke(input)
+        value = self._invoke(read_stdin_line, self._execution_domain.checkpoint)
         if isinstance(stmt.target, Identifier):
             self.env.set(stmt.target.name, value)
         return value

@@ -210,7 +210,7 @@ def _serve(
         allowed = (
             _PRIVATE_OPS
             if private_json
-            else ("bind", "check-write", "write", "import", "source-import")
+            else ("bind", "check-write", "write", "import", "source-import", "check-read-stdin")
         )
         if op not in allowed or set(request) != keys:
             raise ValueError("unexpected Node broker request")
@@ -228,6 +228,8 @@ def _serve(
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
             output = request["text"].encode("utf-8") + b"\n"
+        elif op == "check-read-stdin":
+            action, target = "read", "stdin"
         elif op == "import":
             module = request["module"]
             if type(module) is not str or module not in NODE_MODULES:

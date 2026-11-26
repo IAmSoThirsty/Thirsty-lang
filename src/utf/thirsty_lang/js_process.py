@@ -8,6 +8,7 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, suppress
+from pathlib import Path
 from time import monotonic_ns, sleep
 from typing import IO
 
@@ -25,9 +26,16 @@ def _remaining_seconds(deadline: int) -> float:
 
 
 def run_with_deadline(
-    command: list[str], code: bytes, env: dict[str, str], timeout: float
+    command: list[str],
+    code: bytes | None,
+    env: dict[str, str],
+    timeout: float,
+    *,
+    publication: tuple[Path, Path] | None = None,
 ) -> int:
     """Keep the deadline independent of blocked program input and broker calls."""
+    if (code is None) == (publication is None):
+        raise ValueError("Node launch requires exactly one program transport")
     numerator, denominator = timeout.as_integer_ratio()
     deadline = monotonic_ns() + (numerator * 10**9 + denominator - 1) // denominator
     child_env = {**env, "THIRSTY_JS_DEADLINE_NS": str(deadline)}
@@ -35,22 +43,26 @@ def run_with_deadline(
         ThreadPoolExecutor(max_workers=1) as sender,
         subprocess.Popen(
             command,
-            stdin=subprocess.PIPE,
+            stdin=subprocess.PIPE if code is not None else None,
             env=child_env,
             start_new_session=sys.platform != "win32",
         ) as process,
     ):
-        assert process.stdin is not None
+        written = None
         close_job = None
         owns_group = True
         try:
-            # The child starts with an empty pipe. Assign it to the Windows
-            # Job Object before sending any of the verified program bytes.
+            # Assign the child to the Windows Job Object before making the
+            # verified program available to it.
             if sys.platform == "win32":
                 close_job = _assign_windows_job(process.pid)
             if monotonic_ns() >= deadline:
                 raise subprocess.TimeoutExpired(command, timeout)
-            written = sender.submit(_send_program, process.stdin, code)
+            if publication is not None:
+                os.replace(*publication)
+            else:
+                assert process.stdin is not None and code is not None
+                written = sender.submit(_send_program, process.stdin, code)
             if sys.platform == "win32":
                 while (remaining := _remaining_seconds(deadline)) > 0:
                     try:
@@ -86,10 +98,11 @@ def run_with_deadline(
             status = process.wait()
         # Wait for the writer after teardown, when every descendant holding a
         # copy of stdin has been stopped. A closed reader unblocks a pipe write.
-        try:
-            written.result(timeout=_remaining_seconds(deadline))
-        except TimeoutError as exc:
-            raise ExecutionError("execution stopped: Node deadline exceeded") from exc
+        if written is not None:
+            try:
+                written.result(timeout=_remaining_seconds(deadline))
+            except TimeoutError as exc:
+                raise ExecutionError("execution stopped: Node deadline exceeded") from exc
         return status
 
 

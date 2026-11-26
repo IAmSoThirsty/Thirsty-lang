@@ -551,6 +551,14 @@ determines the count. Both hosts meter iteration and preserve effect denials,
 cleanup, and transfers. Portable count conversion includes Unicode decimal
 text without adding a broker operation.
 
+[Governed standard input](GENERAL_PURPOSE_LANGUAGE.md#reading-standard-input-with-sip)
+lets the reference and Node launchers read bounded UTF-8 lines from redirected
+stdin. Each line requires an independent TARL admission. Both launchers leave
+unadmitted pipe bytes unread, including after an earlier allowed line.
+Reference pipe deadlines assume a single active reader. Interrupting a
+reference read after a competing reader takes the ready byte requires
+separate follow-up work. The Node process deadline covers a blocked read.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

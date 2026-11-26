@@ -627,6 +627,45 @@ Normal cleanup runs before the transfer. An effect denied while evaluating the
 count stops execution before the body and bypasses guest recovery and cleanup.
 
 
+## Reading standard input with `sip`
+
+Use `sip` to read one line into a mutable text binding. The reference
+and governed Node launchers support the same UTF-8 pipe and file inputs.
+
+```thirsty
+drink mut message: String
+sip message
+pour message
+```
+
+With a line containing `ready`, this prints `ready`. A host-selected
+TARL policy can allow `read stdin` and `write stdout` independently.
+Both launchers authorize each line before reading any of its bytes. If a
+later read is refused, its line remains in the input stream. A function
+with explicit effects must include `read "stdin"` to perform the read.
+A denial bypasses guest handlers and finalizers.
+
+For redirected input, the launchers accept LF, CRLF, and a final line without
+a terminator. They read up to 65,536 bytes before the LF, counting a CR
+toward the limit. An oversized line disables further reads in the same run.
+Malformed UTF-8 and exhausted input are ordinary errors. A failed read leaves
+the destination binding intact.
+
+Give the reference launcher exclusive read access to a redirected pipe for
+the duration of a run. It checks the deadline while waiting for an idle
+producer. If another reader takes a byte between the readiness check and the
+reference read, that read can remain blocked until the producer writes or
+closes the pipe. The Node launcher enforces its deadline at the process level,
+including during a blocked pipe read. The reference REPL, terminal and
+embedding APIs use their normal host input behavior.
+
+For a Node artifact that contains `sip`, the launcher publishes an
+exact copy of the verified program inside a private directory after setting
+up process containment. The child verifies the copy before running it.
+The OS input stream supplies the lines, and the policy subprocess
+authorizes them without receiving their contents.
+
+
 ## A complete report application
 
 From the repository root:

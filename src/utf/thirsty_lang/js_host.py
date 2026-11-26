@@ -9,6 +9,7 @@ from pathlib import Path
 from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_input import INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
+from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
     JSON_INTEGER_DIGITS,
@@ -150,6 +151,8 @@ def launch_verified(
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
+    if uses_stdin(expected):
+        return launch_with_stdin(node, code, env, limits.timeout_seconds)
     return run_with_deadline(
         [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
     )

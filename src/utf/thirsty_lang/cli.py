@@ -42,6 +42,7 @@ from utf.thirsty_lang.ast import (
     ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
+    SipStmt,
     SliceExpr,
     SpillageStmt,
     StringLiteral,
@@ -599,6 +600,7 @@ def _cmd_run(args, resources):
     from utf.thirsty_lang.module_system import LockedImports
     from utf.thirsty_lang.parser import Parser
     from utf.thirsty_lang.shield import ShieldDenied, ShieldRun
+    from utf.thirsty_lang.stdin_input import governed_stdin
 
     unsafe_core = getattr(args, "unsafe_core", False)
     run_id = getattr(args, "shield_run_id", None)
@@ -872,6 +874,8 @@ result
             ) as run:
                 interpreter.interpret_shield(source, run, mode=args.thirst_level)
             return
+        if governance_required:
+            resources.enter_context(governed_stdin())
         result = interpreter.interpret(ast, mode=args.thirst_level)
         if result is not None:
             print(result)
@@ -1155,6 +1159,7 @@ main
 
 def cmd_build(args):
     """Build a .thirsty project."""
+    from utf.thirsty_lang.js_stdin import uses_stdin
 
     if not args.file:
         # Try to find main.thirsty
@@ -1238,6 +1243,7 @@ def cmd_build(args):
         source_root=source_root,
         source_modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
+        governed_stdin=uses_stdin(compiled_code),
     )
 
     if target.startswith("llvm-"):
@@ -1440,6 +1446,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
+    from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
     from utf.thirsty_lang.js_times import times_runtime
     from utf.thirsty_lang.range_value import RANGE_MODULE
@@ -1465,7 +1472,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         if isinstance(stmt, ImportStmt)
     }
     reads = bool(imported_paths & input_modules)
-    uses_times = False
+    runtime_statements: set[type] = set()
     if policy is not None:
         mode = ast.header.mode if ast.header else None
         lines.append(
@@ -1488,15 +1495,15 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             lines.append(f"function __sourceModule{index}() {{")
             flags = f"{json.dumps(mode == 'pure')}, {json.dumps(mode == 'strict')}"
             lines.append(f"return __inMode({flags}, () => {{")
-            uses_times |= _emit_js_module(
-                module.program, lines, True, modules, module.imports, index
+            runtime_statements.update(
+                _emit_js_module(module.program, lines, True, modules, module.imports, index)
             )
             _emit_js_exports(module.program, lines)
             lines.append("});")
             lines.append("}")
         lines.append("function __executeGuest() {")
-    uses_times |= _emit_js_module(
-        ast, lines, guarded, modules, modules[0].imports if modules else {}, 0
+    runtime_statements.update(
+        _emit_js_module(ast, lines, guarded, modules, modules[0].imports if modules else {}, 0)
     )
     main_expr = any(
         isinstance(stmt, VariableDecl) and stmt.name == "main" and stmt.init_expr
@@ -1506,9 +1513,12 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     if guarded:
         if main_expr:
             lines.append(f"return {_js_name('main')};")
-        lines.extend(
-            ["}", "try {", "  __broker('bind');", "  const value = __executeGuest();"]
-        )
+        lines.append("}")
+        if SipStmt in runtime_statements:
+            lines.insert(1, STDIN_MARKER)
+            lines.append(STDIN_RUNTIME)
+            reads = True
+        lines.extend(["try {", "  __broker('bind');", "  const value = __executeGuest();"])
         if main_expr:
             lines.extend(
                 [
@@ -1531,7 +1541,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         )
     elif main_expr:
         lines.append(f"console.log(__display({_js_name('main')}));")
-    if uses_times:
+    if TimesStmt in runtime_statements:
         lines.append(times_runtime())
     return "\n".join(lines)
 
@@ -1591,6 +1601,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 QuenchedLiteral,
                 ReservoirComprehension,
                 ResultLiteral,
+                SipStmt,
                 SliceExpr,
                 SpillageStmt,
                 StructDecl,
@@ -1609,13 +1620,15 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     }
 
     visited = 0
-    uses_times = False
+    runtime_statements: set[type] = set()
 
     def validate_calls(node, depth=0):
-        nonlocal visited, uses_times
+        nonlocal visited
         visited += 1
-        if isinstance(node, TimesStmt):
-            uses_times = True
+        if isinstance(node, (SipStmt, TimesStmt)):
+            runtime_statements.add(type(node))
+        if isinstance(node, SipStmt) and not isinstance(node.target, Identifier):
+            raise ValueError("Governed Node sip requires a named mutable target")
         if visited > 5000 or depth > 64:
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
@@ -1736,7 +1749,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 stmt, lines, indent=0, contracts=globals_, contract_for=contract_for, pure=pure
             )
             lines.append("")
-    return uses_times
+    return runtime_statements
 
 
 def _emit_js_exports(ast, lines):
@@ -2484,6 +2497,16 @@ def _js_stmt(
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ThrowStmt):
         lines.append(f"{prefix}__raiseGuest({emit(stmt.value)});")
+    elif contracts is not None and isinstance(stmt, SipStmt):
+        if pure:
+            raise ValueError("I/O ('sip') is not allowed in a 'pure' module")
+        binding_target = stmt.target
+        if not isinstance(binding_target, Identifier):
+            raise ValueError("Governed Node sip requires a named mutable target")
+        value = bind_expression(
+            f"__sip('{loc}')", contracts.get(binding_target.name), stmt.span
+        )
+        lines.append(f"{prefix}{remember}{_js_expression(binding_target, names)} = {value};")
     elif contracts is not None and isinstance(stmt, PourStmt):
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")
@@ -2910,6 +2933,7 @@ def _emit_manifest(
     source_root: Path | None = None,
     source_modules=(),
     lock_identity: str | None = None,
+    governed_stdin: bool = False,
 ):
     """Emit governance manifest."""
     from utf.thirsty_lang.file_output import WRITE_MODULE, WRITE_TARGET_PREFIX
@@ -2976,6 +3000,7 @@ def _emit_manifest(
                     if WRITE_MODULE in modules
                     else []
                 ),
+                *([{"action": "read", "target": "stdin"}] if governed_stdin else []),
                 {"action": "write", "target": "stdout"},
             ],
             main_output_requires_stdout_permission=True,
