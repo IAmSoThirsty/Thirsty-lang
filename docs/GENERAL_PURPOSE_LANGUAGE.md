@@ -476,8 +476,41 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
 Collections are not globally resource-bounded. Slicing was added in the M3.1
-increment above. Iterators/generators, comprehensions, named/default
-parameters, and complete static container typing remain language milestones.
+increment above. Iterator and generator syntax and complete static collection
+typing remain language milestones. Local development supports reservoir
+comprehensions, including filters and nested construction.
+
+## Reservoir comprehensions
+
+On the reference and governed Node hosts, a comprehension builds a fresh
+reservoir from an iterable. The optional `thirsty` clause filters entries.
+
+```thirsty
+drink values = [1, 4, 6]
+drink selected: Reservoir[Int] = [value * 3 for value in values thirsty value > 2]
+pour selected
+```
+
+The example prints `[12, 18]`. The source expression runs once in the
+enclosing scope. Each iteration creates a fresh, immutable binding, evaluates
+the filter, and evaluates the projection only for a selected entry. A closure
+created in an iteration retains that iteration's binding. A comprehension
+can contain another comprehension, and its output shares any objects
+returned by the projection.
+
+Iteration follows `for` semantics. Lists yield their elements, strings yield
+Unicode code points, and dictionaries yield keys in insertion order.
+`E025` identifies a known noniterable. A filter follows the usual condition
+rules, including `E024` for a known non-Boolean value and truthiness for
+`Any`. A Boolean guard can narrow the projection's type, for example when
+selecting the successful members of a reservoir of `Result` values.
+
+A comprehension uses the current policy, callable effect bounds, and the
+host's execution budget, including iterations that produce no output entry.
+An error leaves its partial reservoir unavailable to the caller. Effects the
+host already admitted retain their own outcomes. Standalone JavaScript
+compilation and Shadow equivalence reject the new syntax until those
+targets model its iteration and result.
 
 ## A complete report application
 

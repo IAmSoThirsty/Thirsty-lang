@@ -50,6 +50,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
@@ -872,8 +873,10 @@ class Checker:
                 expr,
                 (
                     ArrayLiteral,
+                    ReservoirComprehension,
                     DictLiteral,
                     QuenchedLiteral,
+                    ReservoirComprehension,
                     ResultLiteral,
                     SliceExpr,
                     CascadeCall,
@@ -910,6 +913,13 @@ class Checker:
         elif isinstance(expr, ResultLiteral) and isinstance(expected, ResultType):
             payload = expected.ok_type if expr.is_ok else expected.err_type
             pairs = [(expr.value, payload)]
+        elif (
+            isinstance(expr, ReservoirComprehension)
+            and isinstance(actual, ReservoirType)
+            and isinstance(expected, ReservoirType)
+        ):
+            # The outer list is fresh; projected collection children can be shared.
+            return is_assignable(actual.inner_type, expected.inner_type)
         elif isinstance(expr, ArrayLiteral) and isinstance(expected, ReservoirType):
             pairs = [(element, expected.inner_type) for element in expr.elements]
         elif isinstance(expr, DictLiteral) and isinstance(expected, DictType):
@@ -1054,14 +1064,15 @@ class Checker:
         finally:
             self.scope = previous
 
-    def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
-        cond_type = self._check_expr(stmt.condition)
-        if not isinstance(cond_type, BoolType) and not isinstance(cond_type, AnyType):
+    def _check_condition(self, condition: Expr) -> None:
+        cond_type = self._check_expr(condition)
+        if not isinstance(cond_type, (BoolType, AnyType)):
             self.errors.append(
-                make_error(
-                    "E024", span=stmt.condition.span, found=type_to_string(cond_type)
-                )
+                make_error("E024", span=condition.span, found=type_to_string(cond_type))
             )
+
+    def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
+        self._check_condition(stmt.condition)
         yes, no = guard_facts(stmt.condition)
         incoming = self._assigned.copy()
         after_then = self._check_block(stmt.then_block, yes)
@@ -1115,22 +1126,13 @@ class Checker:
         return {}
 
     def _check_while_stmt(self, stmt: WhileStmt):
-        cond_type = self._check_expr(stmt.condition)
-        if not isinstance(cond_type, BoolType) and not isinstance(cond_type, AnyType):
-            self.errors.append(
-                make_error(
-                    "E024", span=stmt.condition.span, found=type_to_string(cond_type)
-                )
-            )
+        self._check_condition(stmt.condition)
         yes, _ = guard_facts(stmt.condition)
         with self._isolated_assignments():
             self._check_block(stmt.body, yes)
 
     def _check_for_stmt(self, stmt: ForStmt):
-        iterable_type = self._check_expr(stmt.iterable)
-        element_type = _join_types(
-            [self._iterated_type(item, stmt) for item in _alternatives(iterable_type)]
-        )
+        element_type = self._check_iteration(stmt.iterable)
         self.enter_scope()
         self.scope.declare(
             stmt.variable.name,
@@ -1140,7 +1142,34 @@ class Checker:
             self._check_block(stmt.body)
         self.exit_scope()
 
-    def _iterated_type(self, iterable_type: Type, stmt: ForStmt) -> Type:
+    def _check_iteration(self, iterable: Expr) -> Type:
+        iterable_type = self._check_expr(iterable)
+        return _join_types(
+            [
+                self._iterated_type(item, iterable)
+                for item in _alternatives(iterable_type)
+            ]
+        )
+
+    def _check_comprehension(self, expr: ReservoirComprehension) -> ReservoirType:
+        element_type = self._check_iteration(expr.iterable)
+        self.enter_scope()
+        try:
+            self.scope.declare(
+                expr.variable,
+                {"type": element_type, "is_mut": False, "kind": "loop_var"},
+            )
+            with self._isolated_assignments():
+                facts: GuardFacts = {}
+                if expr.condition is not None:
+                    self._check_condition(expr.condition)
+                    facts, _ = guard_facts(expr.condition)
+                with self._under_guard(facts):
+                    return ReservoirType(self._check_expr(expr.projection))
+        finally:
+            self.exit_scope()
+
+    def _iterated_type(self, iterable_type: Type, iterable: Expr) -> Type:
         element_type: Type = AnyType()
         if isinstance(iterable_type, ReservoirType):
             element_type = iterable_type.inner_type
@@ -1151,7 +1180,7 @@ class Checker:
         elif not isinstance(iterable_type, (AnyType, ErrorType)):
             self.errors.append(
                 make_error(
-                    "E025", span=stmt.iterable.span, found=type_to_string(iterable_type)
+                    "E025", span=iterable.span, found=type_to_string(iterable_type)
                 )
             )
         return element_type
@@ -1926,6 +1955,8 @@ class Checker:
             for element_type in element_types[1:]:
                 elem = unify(elem, element_type)
             return ReservoirType(elem)
+        elif isinstance(expr, ReservoirComprehension):
+            return self._check_comprehension(expr)
         elif isinstance(expr, DictLiteral):
             key_types = []
             value_types = []

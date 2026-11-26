@@ -32,24 +32,36 @@ def validate_defaults(
 ) -> None:
     if len(defaults) > parameter_count:
         raise ValueError("Default count exceeds the parameter count")
-    pending: list[tuple[object, int]] = [(default, 0) for default in defaults]
+    blocked = frozenset(unavailable)
+    pending: list[tuple[object, int, frozenset[str]]] = [
+        (default, 0, blocked) for default in defaults
+    ]
     visited = 0
     while pending:
-        node, depth = pending.pop()
+        node, depth, blocked = pending.pop()
         visited += 1
         if visited > 5000 or depth > 64:
             raise ValueError("Parameter default expression exceeds the analysis budget")
-        if isinstance(node, ast.Identifier) and node.name in unavailable:
+        if isinstance(node, ast.Identifier) and node.name in blocked:
             raise ValueError(
                 "Receiver is unavailable to a constructor parameter default"
             )
-        if is_dataclass(node):
+        if type(node) is ast.ReservoirComprehension:
+            inner = blocked.difference((node.variable,))
+            pending.extend(
+                [
+                    (node.iterable, depth + 1, blocked),
+                    (node.condition, depth + 1, inner),
+                    (node.projection, depth + 1, inner),
+                ]
+            )
+        elif is_dataclass(node):
             if type(node) not in _DEFAULT_NODES:
                 raise ValueError(
                     "Parameter defaults must be data expressions without calls or assignments"
                 )
             pending.extend(
-                (getattr(node, field.name), depth + 1)
+                (getattr(node, field.name), depth + 1, blocked)
                 for field in fields(node)
                 if field.name != "span"
             )
@@ -58,7 +70,7 @@ def validate_defaults(
                 raise ValueError(
                     "Parameter default expression exceeds the analysis budget"
                 )
-            pending.extend((item, depth + 1) for item in node)
+            pending.extend((item, depth + 1, blocked) for item in node)
 
 
 def argument_order(

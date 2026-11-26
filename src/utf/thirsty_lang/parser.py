@@ -48,6 +48,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
@@ -1288,11 +1289,39 @@ class Parser:
         return QuenchedLiteral(type_param=type_param, value=value, span=self._span(t))
 
     def _parse_reservoir_literal(self) -> Expr:
-        """Parse [elem1, elem2, ...] reservoir literal."""
+        """Parse a reservoir literal or a reservoir comprehension."""
         start = self._advance()
         elements = []
         if not self._check(TokenType.RBRACKET):
-            elements.append(self._parse_expr())
+            first = self._parse_expr()
+            if self._match(TokenType.FOR):
+                variable = self._expect(
+                    TokenType.IDENTIFIER,
+                    "E901",
+                    detail="Expected comprehension variable after 'for'",
+                )
+                self._expect(
+                    TokenType.IN,
+                    "E901",
+                    detail="Expected 'in' after comprehension variable",
+                )
+                iterable = self._parse_expr()
+                condition = (
+                    self._parse_expr() if self._match(TokenType.THIRSTY) else None
+                )
+                self._expect(
+                    TokenType.RBRACKET,
+                    "E901",
+                    detail="Expected ']' after comprehension",
+                )
+                return ReservoirComprehension(
+                    projection=first,
+                    variable=variable.lexeme,
+                    iterable=iterable,
+                    condition=condition,
+                    span=self._span(start),
+                )
+            elements.append(first)
             while self._match(TokenType.COMMA):
                 elements.append(self._parse_expr())
         self._expect(

@@ -56,6 +56,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
@@ -951,6 +952,21 @@ class Interpreter:
             finally:
                 self.env = old_env
         return result
+
+    def _evaluate_comprehension(self, expr: ReservoirComprehension) -> list:
+        iterable = self._evaluate(expr.iterable)
+        values = []
+        for item in iterable:
+            self._execution_domain.checkpoint(step=True)
+            outer = self.env
+            self.env = outer.enter_scope()
+            self.env.define(expr.variable, item, is_mut=False)
+            try:
+                if expr.condition is None or self._evaluate(expr.condition):
+                    values.append(self._evaluate(expr.projection))
+            finally:
+                self.env = outer
+        return values
 
     def _execute_times(self, stmt: TimesStmt) -> object:
         count = self._evaluate(stmt.count)
@@ -2621,6 +2637,8 @@ class Interpreter:
             return self._evaluate_evaporate(expr)
         elif isinstance(expr, CondenseExpr):
             return self._evaluate_condense(expr)
+        elif isinstance(expr, ReservoirComprehension):
+            return self._evaluate_comprehension(expr)
         elif isinstance(expr, ArrayLiteral):
             return [self._evaluate_impl(e) for e in expr.elements]
         elif isinstance(expr, DictLiteral):

@@ -197,6 +197,16 @@ class ArrayLiteral(Expr):
 
 
 @dataclass
+class ReservoirComprehension(Expr):
+    """A fresh reservoir built by one scoped iteration with an optional filter."""
+
+    projection: Expr
+    variable: str
+    iterable: Expr
+    condition: Expr | None = None
+
+
+@dataclass
 class MemberAccess(Expr):
     """obj.member — field read or (as a CallExpr callee) method dispatch."""
 

@@ -46,6 +46,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
@@ -529,6 +530,14 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, ArrayLiteral):
         return "[" + ", ".join(format_expr(e, 0) for e in node.elements) + "]"
+
+    elif isinstance(node, ReservoirComprehension):
+        projection = format_expr(node.projection, 0)
+        iterable = format_expr(node.iterable, 0)
+        condition = (
+            f" thirsty {format_expr(node.condition, 0)}" if node.condition else ""
+        )
+        return f"[{projection} for {node.variable} in {iterable}{condition}]"
 
     elif isinstance(node, DictLiteral):
         return (
