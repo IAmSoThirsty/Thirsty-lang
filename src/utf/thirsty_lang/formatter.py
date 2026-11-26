@@ -224,7 +224,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
 
     elif isinstance(node, ExprStmt):
         expression = format_expr(node.expr, 0)
-        if isinstance(node.expr, DictLiteral):
+        if isinstance(node.expr, (CascadeCall, DictLiteral)):
             expression = f"({expression})"
         return f"{prefix}{expression}"
 
@@ -271,7 +271,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}throw {val}"
 
     elif isinstance(node, CascadeCall):
-        return f"{prefix}cascade {format_expr(node.expr, 0)}"
+        return f"{prefix}{format_expr(node, 0)}"
 
     elif isinstance(node, GovernedFunctionDecl):
         params = _format_parameters(node.params, node.defaults)
@@ -503,6 +503,11 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         if precedence > operator_precedence:
             result = f"({result})"
         return result
+
+    elif isinstance(node, CascadeCall):
+        result = f"cascade {format_expr(node.expr, 0)}"
+        # A cascade consumes a full expression. Keep outer operators outside it.
+        return f"({result})" if precedence > 0 else result
 
     elif isinstance(node, CallExpr):
         callee = format_expr(node.callee, 9)

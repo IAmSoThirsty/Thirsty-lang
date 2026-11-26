@@ -1,5 +1,7 @@
 """Full coverage of the AST formatter via direct node construction."""
 
+import pytest
+
 from utf.thirsty_lang import formatter as F
 from utf.thirsty_lang.ast import (
     ArmorExpr,
@@ -59,6 +61,8 @@ from utf.thirsty_lang.ast import (
 )
 from utf.thirsty_lang.token import TokenType
 
+from .test_compiler_semantics import parse
+
 N = None
 
 
@@ -75,6 +79,36 @@ def fexpr(e, prec=0):
 
 
 # === expressions ===========================================================
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        'cascade fetch(key: "row")',
+        "cascade fetch() + 2",
+        "(cascade fetch()) + 2",
+        "1 + (cascade fetch()) * 2",
+        "(cascade fetch())[0]",
+        "(cascade fetch()).value",
+        "(cascade factory())(4)",
+        "fetch(cascade load())",
+        "(cascade fetch()) | publish",
+    ],
+)
+def test_cascade_expression_round_trip(expression):
+    source = f"drink value = {expression}"
+    rendered = F.format_program(parse(source))
+    assert rendered == source
+    assert F.format_program(parse(rendered)) == rendered
+
+
+def test_cascade_expression_statement_retains_parentheses():
+    source = "(cascade fetch())"
+    rendered = F.format_program(parse(source))
+    (reparsed,) = parse(rendered).stmts
+    assert isinstance(reparsed, ExprStmt)
+    assert isinstance(reparsed.expr, CascadeCall)
+    assert F.format_program(parse(rendered)) == rendered
 
 
 def test_format_literals():
