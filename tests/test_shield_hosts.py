@@ -44,13 +44,25 @@ TWICE = module('pour "ready"', 'pour "ready"')
 SURRENDER = module("surrender()", 'pour "ready"')
 
 
-def signed(source=READY, site=SITE, text="ready", *, now=None, ttl=300):
+def signed(
+    source=READY,
+    site=SITE,
+    text="ready",
+    *,
+    now=None,
+    ttl=300,
+    run_id=None,
+    generation=None,
+):
     issuer = AuthorityIssuer("local-issuer", Ed25519PrivateKey.generate())
     verifier = AuthorityVerifier().add_ed25519_key(
         issuer.key_id, issuer.public_key_bytes()
     )
     claim = issuer.issue(
-        "status-worker", [stdout_grant(source, site, text)], ttl_seconds=ttl, now=now
+        "status-worker",
+        [stdout_grant(source, site, text, run_id=run_id, generation=generation)],
+        ttl_seconds=ttl,
+        now=now,
     )
     result = verifier.verify(claim, now=now)
     assert result.valid and result.authority is not None
@@ -223,10 +235,10 @@ def prepare(request, host_program):
     return partial(host_program, request.param)
 
 
-def stop_from_operator_process(run_id):
+def run_operator(*arguments):
     source = Path(__file__).resolve().parents[1] / "src"
     result = subprocess.run(
-        [sys.executable, "-m", "utf.thirsty_lang.cli", "shield-stop", run_id],
+        [sys.executable, "-m", "utf.thirsty_lang.cli", *arguments],
         env={**os.environ, "PYTHONPATH": str(source)},
         capture_output=True,
         timeout=20,
@@ -378,11 +390,18 @@ def test_surrender_leaves_sibling_eligible(prepare):
     assert sink.getvalue() == b"ready\n"
 
 
-@pytest.mark.parametrize("cause", ["operator", "policy", "operator_process"])
+@pytest.mark.parametrize(
+    "cause", ["operator", "policy", "operator_process", "renew_process"]
+)
 def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
     execute = prepare(READY)
-    authority, _ = signed()
-    run_id = uuid4().hex if cause == "operator_process" else None
+    run_id = uuid4().hex if cause in {"operator_process", "renew_process"} else None
+    generation = uuid4().hex if cause == "renew_process" else None
+    if generation is not None:
+        run_operator("shield-renew", run_id, generation)
+    authority, _ = signed(
+        run_id=run_id if generation is not None else None, generation=generation
+    )
     checked = threading.Event()
     release = threading.Event()
     dispatch = ShieldRun.dispatch
@@ -400,7 +419,13 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
     sink = io.BytesIO()
     with (
         ShieldRun(
-            READY, SITE, authority, sink, policy_refusal_limit=1, run_id=run_id
+            READY,
+            SITE,
+            authority,
+            sink,
+            policy_refusal_limit=1,
+            run_id=run_id,
+            generation=generation,
         ) as run,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
@@ -410,7 +435,11 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
                 timeout=30
             ), "worker never reached the authorized handoff"
             if cause == "operator_process":
-                stop_from_operator_process(run_id)
+                run_operator("shield-stop", run_id)
+            elif cause == "renew_process":
+                run_operator(
+                    "shield-renew", run_id, uuid4().hex, "--previous", generation
+                )
             elif cause == "operator":
                 pool.submit(run.stop).result(timeout=10)
             else:
@@ -419,7 +448,7 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
                         timeout=10
                     )
             status = run.snapshot()
-            assert status.stopped == (cause != "operator_process")
+            assert status.stopped == (cause in {"operator", "policy"})
             assert status.outcome == "unused"
             assert status.policy_refusals == int(cause == "policy")
         finally:
@@ -436,11 +465,18 @@ def change_issuer(verifier, operation):
         verifier.add_ed25519_key(replacement.key_id, replacement.public_key_bytes())
 
 
-@pytest.mark.parametrize("operation", ["stop", "revoke", "rotate", "operator_process"])
+@pytest.mark.parametrize(
+    "operation", ["stop", "revoke", "rotate", "operator_process", "renew_process"]
+)
 def test_revocation_acknowledges_in_flight_write(prepare, operation):
     execute = prepare(READY)
-    authority, verifier = signed()
-    run_id = uuid4().hex if operation == "operator_process" else None
+    run_id = uuid4().hex if operation in {"operator_process", "renew_process"} else None
+    generation = uuid4().hex if operation == "renew_process" else None
+    if generation is not None:
+        run_operator("shield-renew", run_id, generation)
+    authority, verifier = signed(
+        run_id=run_id if generation is not None else None, generation=generation
+    )
     writing = threading.Event()
     release = threading.Event()
 
@@ -453,14 +489,20 @@ def test_revocation_acknowledges_in_flight_write(prepare, operation):
 
     sink = PausingSink()
     with (
-        ShieldRun(READY, SITE, authority, sink, run_id=run_id) as run,
+        ShieldRun(
+            READY, SITE, authority, sink, run_id=run_id, generation=generation
+        ) as run,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         pending = pool.submit(execute, run)
         try:
             assert writing.wait(timeout=30), "trusted sink did not receive the record"
             if operation == "operator_process":
-                stop_from_operator_process(run_id)
+                run_operator("shield-stop", run_id)
+            elif operation == "renew_process":
+                run_operator(
+                    "shield-renew", run_id, uuid4().hex, "--previous", generation
+                )
             elif operation == "stop":
                 pool.submit(run.stop).result(timeout=10)
             else:

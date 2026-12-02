@@ -45,6 +45,21 @@ The development hosts share a durable spend ledger. When the two run commands ab
 
 By default, both hosts use `~/.thirsty-lang/shield/stdout.sqlite3`. A trusted operator can set `THIRSTY_SHIELD_STATE_DIR` to an absolute directory before launching either host. An embedding supervisor can pass the same directory as `ShieldRun(..., state_dir=directory)`. Keep this directory on a persistent local filesystem under the host's control. Every participating host must retain and use the same ledger. Separate ledgers, restored older copies, and hosts from the V0.9.1 release cannot enforce each other's spends. Uses made before upgrading have no ledger entry.
 
+### Recovering a shield run with fresh authority
+
+An operator can give a named run an active generation. Choose a fresh 32-digit lowercase hexadecimal ID for each generation, using the same method as for run IDs.
+
+```sh
+thirsty shield-renew RUN_ID GENERATION
+thirsty shield-renew RUN_ID NEXT_GENERATION --previous GENERATION
+```
+
+Register the first generation before starting a recovery-managed run. After supervisor recovery, commit the renewal before allowing workers to publish. Issue fresh signed scopes with `stdout_grant(source, site, record, run_id=RUN_ID, generation=NEXT_GENERATION)` and pass `--shield-run-id RUN_ID --shield-generation NEXT_GENERATION` to either launcher. The embedding API takes the same values as `ShieldRun(..., run_id=RUN_ID, generation=NEXT_GENERATION)`. The signed scope binds the run ID, generation, source, site and exact record.
+
+Both hosts consult the shared ledger immediately before dispatch. Renewal and admission serialize in that ledger. Grants for a retired generation lose admission even if they were unspent and their policy evaluation had already started. A write admitted before renewal can finish. Generation-bound grants share the same one-use ledger across host restarts. The ledger also requires a generation for grants presented under a managed run ID. Existing unbound grants serve their original independent scopes.
+
+Retrying the same renewal is idempotent while its target remains active. An incorrect predecessor or a request to reactivate a retired generation fails. A stopped run ID stays closed and requires a new run ID for recovery. Preserve the trusted persistent ledger for this guarantee. Setup and renewal are trusted operator actions over the same control boundary as `shield-stop`.
+
 ### Stop from a separate process
 
 In local development, the supervisor can choose a fresh ID for a run. Use 32 lowercase hexadecimal digits. For example, generate the ID with `python -c "import uuid; print(uuid.uuid4().hex)"` and pass it as `--shield-run-id ID` to either launch command above. From a second process using the same shield state directory, run `thirsty shield-stop ID`. For embedded hosts, pass `run_id=ID` to `ShieldRun` and call `stop_shield_run(ID, state_dir=directory)` from the operator process.
@@ -118,6 +133,6 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 ## Delivery order
 
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
-2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Invalidation of grants from an old run generation, required audit under failure, and OS worker isolation are later milestones.
+2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation and invalidate its unspent grants. Required audit under failure and OS worker isolation are later milestones.
 3. Add labeled inputs and recipient-specific release, then the bounded peer-report channel and one read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
 4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.

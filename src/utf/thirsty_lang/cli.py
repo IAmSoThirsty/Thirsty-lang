@@ -164,6 +164,11 @@ def main():
     run_parser.add_argument(
         "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
     )
+    run_parser.add_argument(
+        "--shield-generation",
+        metavar="ID",
+        help="Bind dispatch to the active shield generation",
+    )
     run_parser.add_argument("--demo", action="store_true", help="Run demo program")
     run_parser.add_argument(
         "--locked",
@@ -325,6 +330,11 @@ def main():
     js_runner.add_argument(
         "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
     )
+    js_runner.add_argument(
+        "--shield-generation",
+        metavar="ID",
+        help="Bind dispatch to the active shield generation",
+    )
 
     js_runner.add_argument(
         "--locked",
@@ -337,6 +347,15 @@ def main():
         "shield-stop", help="Stop new dispatches for a shield run"
     )
     shield_stop.add_argument("run_id", metavar="ID", help="Host-selected shield run ID")
+
+    shield_renew = subparsers.add_parser(
+        "shield-renew", help="Register or replace the active generation of a shield run"
+    )
+    shield_renew.add_argument("run_id", metavar="RUN_ID")
+    shield_renew.add_argument("generation", metavar="GENERATION")
+    shield_renew.add_argument(
+        "--previous", metavar="GENERATION", help="Expected active generation"
+    )
 
     # prove
     prove_parser = subparsers.add_parser(
@@ -448,6 +467,8 @@ def main():
             cmd_run_js(args)
         elif args.command == "shield-stop":
             cmd_shield_stop(args)
+        elif args.command == "shield-renew":
+            cmd_shield_renew(args)
         elif args.command == "prove":
             cmd_prove(args)
         elif args.command == "explain-denial":
@@ -612,6 +633,13 @@ def _cmd_run(args, resources):
 
     unsafe_core = getattr(args, "unsafe_core", False)
     run_id = getattr(args, "shield_run_id", None)
+    generation = getattr(args, "shield_generation", None)
+    if generation is not None and run_id is None:
+        print(
+            "Governance denied: --shield-generation requires --shield-run-id",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     execution_limits = _execution_limits(args)
     security_options = (
         "locked",
@@ -627,6 +655,7 @@ def _cmd_run(args, resources):
         "audit_db",
         "require_audit",
         "shield_run_id",
+        "shield_generation",
         "path_guard_root",
     )
     if unsafe_core and (
@@ -692,6 +721,7 @@ result
                 "audit_db",
                 "require_audit",
                 "shield_run_id",
+                "shield_generation",
                 "path_guard_root",
             )
             if (
@@ -889,7 +919,12 @@ result
         if shield is not None:
             _check_shield_subject(authority, signed)
             with ShieldRun(
-                source, shield.span[:2], signed, sys.stdout.buffer, run_id=run_id
+                source,
+                shield.span[:2],
+                signed,
+                sys.stdout.buffer,
+                run_id=run_id,
+                generation=generation,
             ) as run:
                 interpreter.interpret_shield(source, run, mode=args.thirst_level)
             return
@@ -1302,6 +1337,13 @@ def cmd_run_js(args):
     )
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
+    generation = getattr(args, "shield_generation", None)
+    if generation is not None and run_id is None:
+        print(
+            "Governance denied: --shield-generation requires --shield-run-id",
+            file=sys.stderr,
+        )
+        sys.exit(2)
     if block is not None:
         if any(
             getattr(args, option, None) is not None
@@ -1314,7 +1356,12 @@ def cmd_run_js(args):
         try:
             _check_shield_subject(args.authority, signed)
             with ShieldRun(
-                text, block.span[:2], signed, sys.stdout.buffer, run_id=run_id
+                text,
+                block.span[:2],
+                signed,
+                sys.stdout.buffer,
+                run_id=run_id,
+                generation=generation,
             ) as run:
                 status = _launch_shield(
                     artifact, expected, text, block.span[:2], policy, run
@@ -1355,6 +1402,16 @@ def cmd_shield_stop(args):
 
     try:
         stop_shield_run(args.run_id)
+    except ShieldDenied as error:
+        print(f"Governance denied: {error}", file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_shield_renew(args):
+    from utf.thirsty_lang.shield import ShieldDenied, renew_shield_run
+
+    try:
+        renew_shield_run(args.run_id, args.generation, previous=args.previous)
     except ShieldDenied as error:
         print(f"Governance denied: {error}", file=sys.stderr)
         sys.exit(2)

@@ -18,6 +18,7 @@ from utf.thirsty_lang import shield
 from utf.thirsty_lang.shield import (
     ShieldDenied,
     ShieldRun,
+    renew_shield_run,
     stdout_grant,
     stop_shield_run,
 )
@@ -36,14 +37,20 @@ def credential():
     )
 
 
-def new_run(credential, directory, sink, *, run_id=None):
+def new_run(credential, directory, sink, *, run_id=None, generation=None):
     encoded, key = credential
     claim = AuthorityClaim.from_dict(encoded)
     verifier = AuthorityVerifier().add_ed25519_key(claim.key_id, key)
     result = verifier.verify(claim)
     assert result.valid
     return ShieldRun(
-        SOURCE, SITE, result.authority, sink, state_dir=directory, run_id=run_id
+        SOURCE,
+        SITE,
+        result.authority,
+        sink,
+        state_dir=directory,
+        run_id=run_id,
+        generation=generation,
     )
 
 
@@ -149,8 +156,8 @@ def test_stop_during_reservation_rolls_back_the_provisional_spend(
     reserve = shield._reserve_grant
 
     @contextmanager
-    def wait_before_handoff(directory, spend_id, run_id):
-        with reserve(directory, spend_id, run_id) as fresh:
+    def wait_before_handoff(directory, spend_id, run_id, generation):
+        with reserve(directory, spend_id, run_id, generation) as fresh:
             reserved.set()
             assert resume.wait(20)
             yield fresh
@@ -179,8 +186,8 @@ def test_uncertain_commit_acknowledgement_never_reaches_sink(
     reserve = shield._reserve_grant
 
     @contextmanager
-    def lose_acknowledgement(directory, spend_id, run_id):
-        with reserve(directory, spend_id, run_id) as fresh:
+    def lose_acknowledgement(directory, spend_id, run_id, generation):
+        with reserve(directory, spend_id, run_id, generation) as fresh:
             yield fresh
         raise sqlite3.OperationalError("lost acknowledgement")
 
@@ -202,6 +209,7 @@ def test_stop_upgrades_previous_ledger_without_losing_spends(credential, tmp_pat
         run.dispatch("ready", lambda: True)
     with closing(sqlite3.connect(ledger)) as db, db:
         db.execute("DROP TABLE stopped_runs")
+        db.execute("DROP TABLE run_generations")
         db.execute("PRAGMA user_version = 0")
     stopped_id = uuid4().hex
     stop_shield_run(stopped_id, state_dir=tmp_path)
@@ -263,3 +271,82 @@ def test_broken_ledger_denies_output(credential, tmp_path, damage):
         with pytest.raises(ShieldDenied, match="ledger"):
             restarted.dispatch("ready", lambda: True)
     assert sink.getvalue() == b""
+
+
+def test_generation_rotation_is_retryable_and_cannot_reactivate_retired_grants(
+    tmp_path,
+):
+    run_id, first, second, third = (uuid4().hex for _ in range(4))
+    renew_shield_run(run_id, first, state_dir=tmp_path)
+    renew_shield_run(run_id, first, state_dir=tmp_path)
+    renew_shield_run(run_id, second, previous=first, state_dir=tmp_path)
+    renew_shield_run(run_id, second, previous=first, state_dir=tmp_path)
+    with pytest.raises(ShieldDenied, match="does not match"):
+        renew_shield_run(run_id, third, previous=first, state_dir=tmp_path)
+    with pytest.raises(ShieldDenied, match="retired"):
+        renew_shield_run(run_id, first, previous=second, state_dir=tmp_path)
+    renew_shield_run(run_id, third, previous=second, state_dir=tmp_path)
+    stop_shield_run(run_id, state_dir=tmp_path)
+    with pytest.raises(ShieldDenied, match="stopped by operator"):
+        renew_shield_run(run_id, uuid4().hex, previous=third, state_dir=tmp_path)
+
+
+def test_competing_renewals_commit_one_successor(tmp_path):
+    run_id, first = uuid4().hex, uuid4().hex
+    choices = [uuid4().hex, uuid4().hex]
+    renew_shield_run(run_id, first, state_dir=tmp_path)
+    start = threading.Barrier(2)
+
+    def renew(generation):
+        start.wait(timeout=15)
+        try:
+            renew_shield_run(run_id, generation, previous=first, state_dir=tmp_path)
+        except ShieldDenied as error:
+            assert "does not match" in str(error)
+            return None
+        return generation
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(renew, choices))
+    (winner,) = [value for value in results if value is not None]
+    renew_shield_run(run_id, winner, previous=first, state_dir=tmp_path)
+
+
+def test_generation_scope_cannot_publish_without_its_ledger(tmp_path):
+    run_id, generation = uuid4().hex, uuid4().hex
+    issuer = AuthorityIssuer("fixture", Ed25519PrivateKey.generate())
+    scope = stdout_grant(SOURCE, SITE, "ready", run_id=run_id, generation=generation)
+    signed = (
+        issuer.issue("worker", [scope], ttl_seconds=600).to_dict(),
+        issuer.public_key_bytes(),
+    )
+    correct = tmp_path / "active"
+    renew_shield_run(run_id, generation, state_dir=correct)
+    sink = io.BytesIO()
+
+    with new_run(
+        signed, tmp_path / "empty", sink, run_id=run_id, generation=generation
+    ) as missing:
+        with pytest.raises(ShieldDenied, match="generation is no longer active"):
+            missing.dispatch("ready", lambda: True)
+    assert sink.getvalue() == b""
+    with new_run(signed, correct, sink, run_id=run_id, generation=generation) as active:
+        active.dispatch("ready", lambda: True)
+    assert sink.getvalue() == b"ready\n"
+
+
+def test_upgrade_from_stop_ledger_keeps_stops_and_debits(credential, tmp_path):
+    stopped_id = uuid4().hex
+    stop_shield_run(stopped_id, state_dir=tmp_path)
+    with new_run(credential, tmp_path, io.BytesIO()) as old:
+        old.dispatch("ready", lambda: True)
+    with closing(sqlite3.connect(tmp_path / "stdout.sqlite3")) as db, db:
+        db.execute("DROP TABLE run_generations")
+        db.execute("PRAGMA user_version = 1")
+
+    renew_shield_run(uuid4().hex, uuid4().hex, state_dir=tmp_path)
+    with pytest.raises(ShieldDenied, match="stopped by operator"):
+        renew_shield_run(stopped_id, uuid4().hex, state_dir=tmp_path)
+    with new_run(credential, tmp_path, io.BytesIO()) as replay:
+        with pytest.raises(ShieldDenied, match="already spent"):
+            replay.dispatch("ready", lambda: True)
