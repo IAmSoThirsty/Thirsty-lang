@@ -359,7 +359,11 @@ def _make_reservoir_module() -> dict:
 
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
-    from utf.thirsty_lang.file_output import write_canonical_file, write_file_atomic
+    from utf.thirsty_lang.file_output import (
+        create_canonical_directories,
+        write_canonical_file,
+        write_file_atomic,
+    )
     from utf.thirsty_lang.js_input import (
         canonical_exists,
         file_path_string,
@@ -413,7 +417,19 @@ def _make_fs_module() -> dict:
             else os.listdir(path)
         )
 
-    def mkdir(path: str) -> bool:
+    def mkdir(
+        path: str,
+        *,
+        confined_path: str | None = None,
+        missing: tuple[Path, ...] = (),
+        checkpoint: Callable[[], None] | None = None,
+    ) -> bool:
+        if confined_path is not None:
+            if checkpoint is None:
+                raise ValueError(
+                    "Guarded directory creation requires an execution checkpoint"
+                )
+            return create_canonical_directories(confined_path, missing, checkpoint)
         os.makedirs(path, exist_ok=True)
         return True
 

@@ -1117,7 +1117,7 @@ class Interpreter:
         path: str | None = None,
         freeze_path: bool = False,
         expected_canonical: str | None = None,
-        prepare_guarded_path: Callable[[], None] | None = None,
+        prepare_guarded_path: Callable[[str], None] | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
@@ -1194,8 +1194,12 @@ class Interpreter:
                     owner._gate_capability_local(action, target, path=path)
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
-            if guarded_path and prepare_guarded_path is not None:
-                self._invoke(prepare_guarded_path)
+            if (
+                guarded_path
+                and selected_path is not None
+                and prepare_guarded_path is not None
+            ):
+                self._invoke(prepare_guarded_path, selected_path)
             # Policy and preparation callbacks cannot revoke or replace an
             # earlier binding and still release this authorization.
             for owner, snapshot in snapshots:
@@ -1387,6 +1391,35 @@ class Interpreter:
                         )
 
                     return __fn(*args, authorize_path=authorize_output)
+                if __is_fs and __name == "mkdir":
+                    from utf.thirsty_lang.file_output import missing_directories
+
+                    missing: tuple[Path, ...] = ()
+
+                    def prepare_creation(destination: str) -> None:
+                        nonlocal missing
+                        missing = missing_directories(destination)
+                        # The outer gate already admitted the final name.
+                        for parent in missing[:-1]:
+                            self._gate_capability(
+                                __action, target, expected_canonical=str(parent)
+                            )
+
+                    selected = self._gate_capability(
+                        __action,
+                        target,
+                        path=path,
+                        freeze_path=True,
+                        prepare_guarded_path=prepare_creation,
+                    )
+                    if selected is not None:
+                        return __fn(
+                            *args,
+                            confined_path=selected,
+                            missing=missing,
+                            checkpoint=self._execution_domain.checkpoint,
+                        )
+                    return __fn(*args)
                 self._gate_capability(__action, target, path=path)
                 return __fn(*args)
 
@@ -1421,7 +1454,7 @@ class Interpreter:
         cyclic = source_path in self._import_stack
         expected_digest = None
 
-        def check_inventory() -> None:
+        def check_inventory(_destination: str) -> None:
             nonlocal expected_digest
             for locked in self._active_import_locks():
                 lookup = getattr(locked, "source_integrity", None)
@@ -2044,9 +2077,9 @@ class Interpreter:
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
         brokered on the canonical path. Guarded reads, existence checks,
-        directory listings, file writes and local source imports use held
-        handles for the authorized name. Other filesystem adapters retain
-        the canonical check before dispatch. With no guard, file operation
+        directory listings, file writes, directory creation and local source
+        imports use held handles. Removal retains the canonical check before
+        dispatch. With no guard, file operation
         targets keep their operation-prefixed form."""
         from utf.tarl.pathguard import PathGuard
 

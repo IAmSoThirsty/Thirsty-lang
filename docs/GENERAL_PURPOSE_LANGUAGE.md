@@ -837,7 +837,7 @@ all guarded frames. On Linux and Windows, `read_file` then opens that name
 through held directory handles, refuses links during the open, and reads the
 regular file through its held handle. The example caps the input at 1 MiB.
 Concurrent writers can still change the file's contents. Atomic output uses a
-held parent directory. Directory mutations use the path guard's canonical
+held parent directory. Removal uses the path guard's canonical
 check before dispatch.
 
 For a mixed-action policy with an automatically derived context schema,
@@ -880,6 +880,29 @@ On governed Node, paths are relative to the launch directory. A single
 `.` selects that directory. Links encountered during opening are refused.
 Each listing is limited to 4,096 entries and 1 MiB of UTF-8 filename bytes.
 Exceeding either limit fails the operation with no partial listing.
+
+## Guarded directory creation
+
+With an existing `outputs` directory, save this program as `create.thirsty`.
+
+```thirsty
+import "thirst::fs" as fs
+fs.mkdir("outputs/reports/daily")
+```
+
+Run it with `thirsty run create.thirsty --policy mkdir.tarl --path-guard-root outputs`.
+In `mkdir.tarl`, allow the `thirst::fs` import and allow `write` on the
+canonical absolute path of `outputs/reports/daily`. If `outputs/reports`
+is missing, also allow `write` on its canonical absolute path. Every
+active path guard and policy must approve each newly created directory.
+The reference host checks all of those permissions before the first
+creation. Repeating the call on an existing directory succeeds.
+
+Linux creates each directory relative to a held parent descriptor. Windows
+pins the parent directory chain and requires OS list access to those
+directories. The host checks for cancellation before each creation.
+A cancellation or an OS error during execution can leave earlier,
+authorized directories in place.
 
 ## Network operations
 

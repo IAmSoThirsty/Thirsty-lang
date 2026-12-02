@@ -39,7 +39,50 @@ def _parent(root: Path, parts: tuple[str, ...]) -> Iterator[tuple[Path, int | No
                 raise ValueError("Output must use the exact directory names")
             yield Path("."), fd
     else:
-        raise ValueError("Atomic file output is unavailable on this host")
+        raise ValueError("Held directory access is unavailable on this host")
+
+
+def missing_directories(path: str) -> tuple[Path, ...]:
+    """Plan the exact names a recursive mkdir would have to create."""
+    expected, parts = js_input._canonical_parts(path)
+    root = Path(expected.anchor)
+    try:
+        with _parent(root, parts):
+            return ()
+    except FileNotFoundError:
+        pass
+
+    existing, missing = 0, len(parts)
+    while missing - existing > 1:
+        middle = (existing + missing) // 2
+        try:
+            with _parent(root, parts[:middle]):
+                existing = middle
+        except FileNotFoundError:
+            missing = middle
+    return tuple(
+        root.joinpath(*parts[:depth]) for depth in range(missing, len(parts) + 1)
+    )
+
+
+def create_canonical_directories(
+    path: str, missing: tuple[Path, ...], checkpoint: Callable[[], None]
+) -> bool:
+    """Create only the admitted names through verified parent directories."""
+    expected, parts = js_input._canonical_parts(path)
+    root = Path(expected.anchor)
+    for candidate in missing:
+        with _parent(root, candidate.parts[1:-1]) as (directory, fd):
+            if fd is not None:
+                js_input._check_input_spelling(fd, candidate.parent)
+            checkpoint()
+            try:
+                os.mkdir(directory / candidate.name, dir_fd=fd)
+            except FileExistsError:
+                # Confirm the winner through a held no-follow open below.
+                pass
+    with _parent(root, parts):
+        return True
 
 
 def _existing_file(target: Path, expected: Path, dir_fd: int | None) -> bool:
