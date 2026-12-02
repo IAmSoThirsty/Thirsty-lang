@@ -283,11 +283,12 @@ thirsty new sample-project
 thirsty doctor
 ```
 
-The REPL and new projects default to governed execution. The scaffold performs
-a calculation; CLI presentation of its result is a trusted host operation.
-Guest `print`/`pour` still requires an output grant. The tutorial's authority is
-self-asserted and its proofs are unsigned; use the hardened profile below for
-authenticated identities and signed proofs.
+The REPL and new projects default to governed execution. The REPL echoes the
+result of an interactive submission. A governed batch run of the scaffold
+completes with empty stdout. To display its result, change the last line to
+`pour main` and run with `--policy stdout.tarl` using the tutorial policy above.
+The tutorial uses self-asserted authority and unsigned proofs. Use the hardened
+profile below for authenticated identities and signed proofs.
 
 Trusted host compatibility execution requires `--unsafe-core` (or the Python
 embedding option `Interpreter(allow_ungoverned=True)`). The CLI discloses the
@@ -1429,7 +1430,8 @@ Additional target limits:
 - JavaScript supports scalar/array expressions, directly declared functions,
   declarations, assignments, and returns. Unsupported statements and host calls
   fail before emission. Sequence repetition has a 1,000,000-element/code-unit
-  limit; generated `main` display is not full Python value formatting.
+  limit. Standalone compatibility JavaScript retains its own display formatting
+  for `main`. Governed batch runs require explicit `pour` and stdout permission.
 - All targets reject uninitialized strict-mode declarations before emission.
 - `wasm-pyodide` emits an HTML/Pyodide wrapper that retrieves an exact package
   version and checks the expected bundled `utf` Python-source fingerprint before

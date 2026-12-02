@@ -117,9 +117,14 @@ def verify(work: Path) -> None:
             fixture = FIXTURES / f"{collection}-alias-{kind}.thirsty"
             shutil.copyfile(fixture, work / fixture.name)
 
-        valid = build(work / f"{collection}-alias-valid.thirsty")
-        launch(valid, stdout="2\n")
-        launch(valid, "visitor", code=2, errors=("denied",))
+        valid_source = work / f"{collection}-alias-valid.thirsty"
+        with valid_source.open("a", encoding="utf-8") as stream:
+            stream.write(
+                '\nthirsty (main != 2) { throw "collection alias result changed" }\n'
+            )
+        valid = build(valid_source)
+        launch(valid, stdout="")
+        launch(valid, "visitor", stdout="")
         invalid = work / f"{collection}-alias-invalid.thirsty"
         check(
             "build",
@@ -644,7 +649,10 @@ def verify(work: Path) -> None:
         {"action": "import", "target": "thirst::fs"},
         {"action": "import", "target": "thirst::json"},
         {"action": "read", "target_prefix": "thirst::fs.read_file:"},
+        {"action": "read", "target_prefix": "thirst::fs.exists:"},
+        {"action": "read", "target_prefix": "thirst::fs.list_dir:"},
         {"action": "read", "target_prefix": "thirst::env.get:"},
+        {"action": "write", "target_prefix": "thirst::fs.write_file_atomic:"},
         {"action": "write", "target": "stdout"},
     ]:
         raise AssertionError("Unexpected report effect manifest")

@@ -9,6 +9,7 @@ import sys
 
 import pytest
 
+from utf.tarl.pathguard import canonical_path
 from utf.thirsty_lang import cli
 from utf.thirsty_lang.js_modules import compile_source_closure
 
@@ -77,6 +78,51 @@ def run(project, program, policy, **expected):
         "--authority",
         "module-runner",
         **expected,
+    )
+
+
+@pytest.mark.parametrize("host", ["run", "run-js"])
+def test_batch_output_requires_an_explicit_governed_write(project, host):
+    workspace = project.parent
+    fixture = write(workspace / "fixture.txt", "synthetic fixture record")
+    read_targets = json.dumps(
+        [canonical_path(str(fixture)), "thirst::fs.read_file:fixture.txt"]
+    )
+    import_allow = 'when action == "import" and target == "thirst::fs" => ALLOW\n'
+    read_allow = f'when action == "read" and target in {read_targets} => ALLOW\n'
+    stdout_allow = 'when action == "write" and target == "stdout" => ALLOW\n'
+    source = 'module report: governed\nimport "thirst::fs" as fs\n'
+    read = 'fs.read_file("fixture.txt", 1024)\n'
+
+    def invoke(name, expression, write_rule="", *, allow_read=True, **expected):
+        program = write(project / f"{name}.thirsty", source + expression)
+        input_rules = import_allow + (read_allow if allow_read else "")
+        policy = write(
+            project / f"{name}.tarl", input_rules + write_rule + "when true => DENY\n"
+        )
+        args = ["--policy", policy, "--authority", "fixture-reader"]
+        if host == "run-js":
+            program = build(project, program, policy)
+            manifest = json.loads(
+                program.with_suffix(".manifest.json").read_text(encoding="utf-8")
+            )
+            assert manifest["build"]["implicit_main_output"] is False
+        else:
+            args.extend(["--path-guard-root", workspace])
+        return launch(workspace, host, program, *args, **expected)
+
+    invoke("implicit", read, output="")
+    invoke("implicit_with_permission", read, stdout_allow, output="")
+    invoke("main_binding", "drink main = " + read, output="")
+    invoke("main_binding_with_permission", "drink main = " + read, stdout_allow, output="")
+    invoke("implicit_read_denied", read, allow_read=False, code=2, output="")
+    denied = invoke("explicit_denied", "pour " + read, code=2, output="")
+    assert fixture.read_text(encoding="utf-8") not in denied.stderr
+    invoke(
+        "explicit_allowed",
+        "pour " + read,
+        stdout_allow,
+        output="synthetic fixture record\n",
     )
 
 

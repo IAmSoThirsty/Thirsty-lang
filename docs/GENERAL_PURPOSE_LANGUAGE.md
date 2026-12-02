@@ -68,10 +68,12 @@ audit, or an explicit governed request. Stronger source/caller restrictions
 still apply. `--thirst-level core` by itself does not opt out.
 
 `thirsty new project` creates governed source and matching project metadata.
-Its example returns a computed value for trusted CLI presentation, without
-granting guest output capability. This distinction also applies to REPL result
-display. Policies, authenticated credentials, proof signers, and required audit
-archives remain explicit host configuration, not silently provisioned privileges.
+Its calculation runs with empty stdout. To publish the result, make the last
+line `pour main` and supply a policy allowing `write` on `stdout`. Reference
+and Node batch runs both require an explicit effect to publish guest values.
+The REPL echoes the final value for the interactive operator. Policies,
+authenticated credentials, proof signers, and required audit archives are
+explicit host configuration.
 
 Lexical and parser failures retain failure provenance and cannot become a
 successful partial program, including in explicit compatibility execution.
@@ -1807,8 +1809,11 @@ including aliases reached through arguments or returns. Invalid values leave the
 target and its attached constraints intact. List indices retain the reference rules
 for negative offsets and bounds. Dictionaries reject duplicate literal keys,
 non-string keys and reads of missing entries. Other container annotations and
-unmodeled effects are rejected at build time. Rebuild existing Node artifacts after
-upgrading the compiler so their runtime matches the installed launcher.
+unmodeled effects are rejected at build time. Rebuild existing governed Node
+artifacts after upgrading the compiler so their runtime matches the installed
+launcher. To preserve intentional output from a program that relied on
+automatic `main` display, add `pour main` and keep the `write stdout` permission.
+The governed manifest records `implicit_main_output: false`.
 
 The compatibility JS, LLVM and Pyodide targets require the explicit loss flag
 and store the disclosure before executable output.
@@ -1819,8 +1824,8 @@ headerless/Core input; a governed declaration still requires governance and
 denies effects without policy. The manifest records the opt-out request and
 the artifact's effective governance separately. A manifest may remain after a
 later build failure; it does not certify successful artifact production.
-JS sequence repetition is capped at 1,000,000 elements or UTF-16 code units;
-its generated `main` display is not a complete Python formatting contract.
+JS sequence repetition is capped at 1,000,000 elements or UTF-16 code units.
+Standalone compatibility JS retains its own formatting for generated `main` output.
 Pyodide pins the package version and checks all bundled `utf` Python source
 files before importing the language. This fingerprint excludes the Python ABI,
 native libraries, and downloaded dependencies. A wheel with different source is

@@ -141,7 +141,7 @@ Only a trusted host can request compatibility execution through
 The CLI rejects conflicting security controls. An explicit governed declaration
 or active governed caller retains its restrictions. `--thirst-level core`
 alone does not disable governance. New projects default to governed source and
-metadata, with a computation-only example returned for host CLI presentation.
+metadata, with a computation-only example that runs with empty stdout.
 
 Lexical/parser failures cannot execute as partial programs in any mode;
 formatting rejects malformed source before writing. Pure and caller/definer
@@ -189,8 +189,10 @@ standard-library function is sensitive: `module_system.py` is the authority for
 the current capability map. Every standard-library export must match either
 that effect map or an explicit no-ambient-effect classification before guest
 exposure. Import permission does not grant sensitive-operation permission.
-Pure computation needs no policy; source `pour`/`print` requests `write` to
-`stdout`, while trusted CLI result presentation is a host operation.
+Pure computation needs no policy. Governed batch execution publishes guest
+values to `stdout` through explicit `pour` statements with `write` permission.
+The reference host also mediates its `print` builtin. The interactive REPL echoes
+its result for the operator. The bundled `run --demo` prints its fixed greeting.
 
 The governed Node host supports checked list aliases and brokers stdout against
 the bound TARL policy and a host-supplied subject. The installed launcher verifies

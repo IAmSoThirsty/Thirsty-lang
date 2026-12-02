@@ -896,7 +896,7 @@ result
         if governance_required:
             resources.enter_context(governed_stdin())
         result = interpreter.interpret(ast, mode=args.thirst_level)
-        if result is not None:
+        if result is not None and (args.demo or not governance_required):
             print(result)
     except ShieldDenied as e:
         print(f"Governance denied: {e}", file=sys.stderr)
@@ -1519,11 +1519,6 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     runtime_features.update(
         _emit_js_module(ast, lines, guarded, modules, modules[0].imports if modules else {}, 0)
     )
-    main_expr = any(
-        isinstance(stmt, VariableDecl) and stmt.name == "main" and stmt.init_expr
-        for stmt in ast.stmts
-    )
-
     if policy is not None:
         mode = ast.header.mode if ast.header else None
         lines[prelude_index] = host_prelude(
@@ -1535,23 +1530,14 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
         )
-        if main_expr:
-            lines.append(f"return {_js_name('main')};")
         lines.append("}")
         if SipStmt in runtime_features:
             lines.insert(1, STDIN_MARKER)
             lines.append(STDIN_RUNTIME)
             reads = True
-        lines.extend(["try {", "  __broker('bind');", "  const value = __executeGuest();"])
+        lines.extend(["try {", "  __broker('bind');", "  __executeGuest();"])
         if GeneratorDecl in runtime_features:
             lines.append("  if (__terminalError) throw __terminalError;")
-        if main_expr:
-            lines.extend(
-                [
-                    "  __broker('check-write');",
-                    "  __broker('write', {text: __display(value)});",
-                ]
-            )
         lines.append("} catch (error) {")
         if GeneratorDecl in runtime_features:
             lines.append("  error = __terminalError ?? error;")
@@ -1567,7 +1553,10 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
                 "}",
             ]
         )
-    elif main_expr:
+    elif any(
+        isinstance(stmt, VariableDecl) and stmt.name == "main" and stmt.init_expr
+        for stmt in ast.stmts
+    ):
         lines.append(f"console.log(__display({_js_name('main')}));")
     if TimesStmt in runtime_features:
         lines.append(times_runtime())
@@ -3070,7 +3059,8 @@ def _emit_manifest(
                 *([{"action": "read", "target": "stdin"}] if governed_stdin else []),
                 {"action": "write", "target": "stdout"},
             ],
-            main_output_requires_stdout_permission=True,
+            implicit_main_output=False,
+            main_output_requires_stdout_permission=False,
         )
         block = module_shield(ast)
         if block is not None:
@@ -3090,7 +3080,6 @@ def _emit_manifest(
                 supported_effects=(
                     [{"action": "write", "target": "stdout"}] if grants else []
                 ),
-                main_output_requires_stdout_permission=False,
                 shield={
                     "site": list(site),
                     "grants": grants,

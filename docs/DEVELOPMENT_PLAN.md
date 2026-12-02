@@ -292,8 +292,10 @@ flag. Source `core`, `strict`, and `pure` headers retain their language semantic
 without granting ungoverned execution. Pure computation remains usable without
 policy; imports, input/output, and mapped sensitive operations require an
 allowing decision. Standard-library exports must have an explicit classification.
-New projects demonstrate pure calculation under governed metadata, returning a
-value for trusted CLI presentation rather than silently granting output rights.
+New projects demonstrate pure calculation under governed metadata. Governed
+batch launchers retain the final value internally and require an explicit
+stdout operation with policy approval to publish it. The reference REPL keeps
+interactive result display.
 
 Compatibility execution is an explicit trusted-host decision through
 `Interpreter(allow_ungoverned=True)` or disclosed `--unsafe-core`. CLI security

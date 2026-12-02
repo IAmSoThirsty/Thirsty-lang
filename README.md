@@ -125,12 +125,10 @@ message
 thirsty run hello.thirsty
 ```
 
-The final expression returns a value for the trusted CLI to display. This host
-presentation does not grant the program a `write` capability. `pour message`
-instead requests `write` to `stdout` and needs an explicit policy, for example
-`when action == "write" and target == "stdout" => ALLOW` in a `.tarl` file
-passed with `--policy`. Imports require their own permission before a module
-is exposed; allowing an import does not allow its sensitive operations.
+This calculation completes with empty stdout. To publish the message, change
+the final line to `pour message` and pass `--policy stdout.tarl` with a rule
+such as `when action == "write" and target == "stdout" => ALLOW`. Imports and
+their sensitive operations require separate permissions.
 
 `thirsty new project` uses the same governed computation-only pattern. Trusted
 hosts can deliberately choose compatibility execution with `--unsafe-core`,

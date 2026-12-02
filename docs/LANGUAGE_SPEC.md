@@ -46,9 +46,13 @@ allowing policy decision, including import, `write` to `stdout` for
 `pour`/`print`, `read` from `stdin` for `sip`, and mapped sensitive stdlib
 operations. Import permission does not grant operation permission. Stdlib
 exports require an explicit effect or no-ambient-effect classification before
-guest exposure. Trusted CLI result display is host presentation, not guest
-output authorization. Authenticated authority, signed proofs, and durable
-required auditing remain explicit host configurations with their own gates.
+guest exposure. Governed batch runs on the reference and Node hosts emit guest
+values only through explicit mediated output. The reference REPL echoes final
+values for the operator, `run --demo` displays its bundled greeting, and
+`run --unsafe-core` displays the final value when compatibility execution is
+active. The Python interpreter API still returns the computed value.
+Authenticated authority, signed proofs, and durable required auditing remain
+explicit host configurations with their own gates.
 
 Input with lexer/parser failures must not execute as a recovered partial
 program, including under compatibility opt-out. Failure provenance is retained
@@ -438,9 +442,10 @@ Broader M3-M7 implementation remains open and ecological robotics is deferred.
 Governed Node execution requires the adjacent `.thirsty` source, the installed language
 package, Node.js, the host-selected policy and a host-asserted subject. The launcher
 recompiles with that policy, compares the complete artifact and passes the verified
-bytes to Node. The canonical TARL broker authorizes source `pour` and the CLI display
-of `main` as `write` to `stdout`. Only an explicit ALLOW permits output. A policy can
-restrict `authority` or `authority_subject`; these bare subjects are unauthenticated.
+bytes to Node. The canonical TARL broker authorizes source output such as `pour`
+as `write` to `stdout`. Only an explicit ALLOW permits the write. A binding
+named `main` is an ordinary variable in this host. A policy can restrict
+`authority` or `authority_subject`. These bare subjects are unauthenticated.
 The host accepts scalar and flat typed reservoir annotations, including indexed reads
 and checked writes through aliases. Unsupported effects, source constructs and policy
 features fail closed. The policy profile accepts one optional `policy NAME` header and
