@@ -842,9 +842,26 @@ Concurrent writers can still change the file's contents. Atomic output uses a
 held parent directory. Directory creation and removal also use held
 filesystem handles.
 
-For a mixed-action policy with an automatically derived context schema,
-use the canonical `target` condition above. Referencing `within_root` makes
-that field required even for operations like imports that do not supply it.
+A mixed-action policy can authorize both guarded reads and operations without
+a path. For the reference host, a policy can use the root check directly:
+
+```tarl
+when action == "read" and IS_TRUE(within_root) => ALLOW
+when action == "import" and target == "thirst::fs" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+Run with `--path-guard-root inputs` to bind the host’s root check to the input
+directory. `IS_TRUE(field)` matches only a present Boolean true. An absent
+field and a Boolean false both return false. Invalid types and conflicting
+context representations fail closed. A derived schema marks the field optional
+when all its uses are through `IS_TRUE`; a direct reference such as
+`within_root == true` makes it required. A policy can also match a canonical
+`target` to limit reads to one file. Governed Node accepts the predicate for
+its supported Boolean policy fields, such as `authority_authenticated`.
+Runtime decisions support this predicate. Symbolic policy analysis reports
+policies using `IS_TRUE` as unsupported.
 
 ## Guarded file and directory metadata
 

@@ -1081,6 +1081,17 @@ class SafeExpr:
 
     def _parse_function_body(self, name: str):
         """Parse arg1, arg2, ...) — opening ( already consumed."""
+        if name.upper() == "IS_TRUE":
+            reference = self.parse_primary()
+            if reference[0] == "ident" and reference[1] not in _TEMPORAL_BUILTINS:
+                path = [reference[1]]
+            elif reference[0] == "attr" and reference[1][0] not in _TEMPORAL_BUILTINS:
+                path = reference[1]
+            else:
+                raise self.ParseError("IS_TRUE requires one context field path")
+            self.expect(RPAREN)
+            return ("is_true", path)
+
         args = []
         while self.current().type not in (RPAREN, EOF):
             args.append(self.parse_expr())
@@ -1127,6 +1138,12 @@ class SafeExpr:
         # Dot-access: missing/invalid is not the ordinary boolean value False.
         if tag == "attr":
             return resolve_context_path(context, node[1]).require_value()
+
+        if tag == "is_true":
+            field = resolve_context_path(context, node[1])
+            if field.state is ContextResolutionState.MISSING:
+                return False
+            return _require_boolean(field.require_value(), "IS_TRUE")
 
         # Dynamic source (list injected by TarlRuntime as "source:<name>")
         if tag == "source":

@@ -56,6 +56,7 @@ _FIELDS = {
     "authority_grants": "list",
 }
 _STATIC_FUNCTIONS = {
+    "IS_TRUE",
     "LOWER",
     "UPPER",
     "LEN",
@@ -90,6 +91,8 @@ class _DelimitedExpression(SafeExpr):
         return ("set", self._arguments("RBRACKET", self.parse_primary))
 
     def _parse_function_body(self, name):
+        if name.upper() == "IS_TRUE":
+            return super()._parse_function_body(name)
         arguments = self._arguments("RPAREN", self.parse_expr)
         arity = 1 if name.upper() in {"LOWER", "UPPER", "LEN"} else 2
         if len(arguments) != arity:

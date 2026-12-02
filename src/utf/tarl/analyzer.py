@@ -18,7 +18,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-from utf.tarl.core import PolicyParser, SafeExpr
+from utf.tarl.core import IDENT, LPAREN, PolicyParser, SafeExpr
 from utf.tarl.spec import TarlPolicy, TarlRule, TarlVerdict
 
 # ── Z3 availability ───────────────────────────────────────────────────────────
@@ -165,6 +165,30 @@ class AnalysisResult:
 
 def _unavailable(kind: str) -> AnalysisResult:
     return AnalysisResult(kind=kind, available=False, passed=False, message=_Z3_MSG)
+
+
+def _analysis_unavailable(kind: str, *policies: TarlPolicy) -> AnalysisResult | None:
+    for policy in policies:
+        for rule in policy.rules:
+            try:
+                tokens = PolicyParser._tokenize(rule.condition)
+            except (SafeExpr.ParseError, ValueError):
+                continue
+            if any(
+                token.type == IDENT
+                and token.value.upper() == "IS_TRUE"
+                and following.type == LPAREN
+                for token, following in zip(tokens, tokens[1:], strict=False)
+            ):
+                return AnalysisResult(
+                    kind=kind,
+                    available=False,
+                    passed=False,
+                    message="Symbolic analysis does not model IS_TRUE",
+                )
+    if not _Z3_AVAILABLE:
+        return _unavailable(kind)
+    return None
 
 
 # ── Condition → Z3 translator ─────────────────────────────────────────────────
@@ -533,8 +557,8 @@ class PolicyAnalyzer:
         SAT  → coverage gap exists (DEFAULT-DENY reachable)
         UNSAT → full coverage (every context matches a rule)
         """
-        if not _Z3_AVAILABLE:
-            return _unavailable("coverage")
+        if unavailable := _analysis_unavailable("coverage", self.policy):
+            return unavailable
         if not self.policy.rules:
             return AnalysisResult(
                 kind="coverage",
@@ -584,8 +608,8 @@ class PolicyAnalyzer:
 
         UNSAT → rule k is dead (shadowed by earlier rules).
         """
-        if not _Z3_AVAILABLE:
-            return _unavailable("shadows")
+        if unavailable := _analysis_unavailable("shadows", self.policy):
+            return unavailable
         if len(self.policy.rules) < 2:
             return AnalysisResult(
                 kind="shadows",
@@ -640,8 +664,8 @@ class PolicyAnalyzer:
         SAT → both rules can fire for the same context (first-match-wins
         resolves it, but it may be unintentional).
         """
-        if not _Z3_AVAILABLE:
-            return _unavailable("conflicts")
+        if unavailable := _analysis_unavailable("conflicts", self.policy):
+            return unavailable
         tr, formulas = self._translate()
         rules = self.policy.rules
         found: list[ConflictPair] = []
@@ -691,8 +715,8 @@ class PolicyAnalyzer:
         SAT(V(P₁,c) ≠ V(P₂,c)) — not equivalent if satisfiable.
         Uses a shared translator so both policies range over the same context.
         """
-        if not _Z3_AVAILABLE:
-            return _unavailable("equiv")
+        if unavailable := _analysis_unavailable("equiv", p1, p2):
+            return unavailable
         tr = _ConditionToZ3()
         tr.infer_types(p1.rules + p2.rules)
         f1 = _build_formulas(tr, p1.rules)
@@ -734,8 +758,8 @@ class PolicyAnalyzer:
         strict ⊑ permissive iff SAT(strict_allows ∧ ¬permissive_allows) is UNSAT.
         I.e. strict never ALLOWs something that permissive would not ALLOW.
         """
-        if not _Z3_AVAILABLE:
-            return _unavailable("refines")
+        if unavailable := _analysis_unavailable("refines", strict, permissive):
+            return unavailable
         tr = _ConditionToZ3()
         tr.infer_types(strict.rules + permissive.rules)
         fs = _build_formulas(tr, strict.rules)
