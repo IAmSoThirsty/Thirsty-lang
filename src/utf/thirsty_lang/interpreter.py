@@ -1420,6 +1420,22 @@ class Interpreter:
                             checkpoint=self._execution_domain.checkpoint,
                         )
                     return __fn(*args)
+                if __is_fs and __name == "remove":
+                    # Removal addresses the directory entry itself. Authorize
+                    # this absolute spelling without following an alias.
+                    destination = Path(target_detail)
+                    if not destination.is_absolute():
+                        destination = Path.cwd() / destination
+                    selected = self._gate_capability(
+                        __action, target, expected_canonical=str(destination)
+                    )
+                    if selected is not None:
+                        return __fn(
+                            *args,
+                            confined_path=selected,
+                            checkpoint=self._execution_domain.checkpoint,
+                        )
+                    return __fn(*args)
                 self._gate_capability(__action, target, path=path)
                 return __fn(*args)
 
@@ -2077,9 +2093,8 @@ class Interpreter:
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
         brokered on the canonical path. Guarded reads, existence checks,
-        directory listings, file writes, directory creation and local source
-        imports use held handles. Removal retains the canonical check before
-        dispatch. With no guard, file operation
+        directory listings, file writes, creation, removal and local source
+        imports use held handles. With no guard, file operation
         targets keep their operation-prefixed form."""
         from utf.tarl.pathguard import PathGuard
 

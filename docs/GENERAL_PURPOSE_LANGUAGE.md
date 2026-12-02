@@ -837,8 +837,8 @@ all guarded frames. On Linux and Windows, `read_file` then opens that name
 through held directory handles, refuses links during the open, and reads the
 regular file through its held handle. The example caps the input at 1 MiB.
 Concurrent writers can still change the file's contents. Atomic output uses a
-held parent directory. Removal uses the path guard's canonical
-check before dispatch.
+held parent directory. Directory creation and removal also use held
+filesystem handles.
 
 For a mixed-action policy with an automatically derived context schema,
 use the canonical `target` condition above. Referencing `within_root` makes
@@ -903,6 +903,30 @@ pins the parent directory chain and requires OS list access to those
 directories. The host checks for cancellation before each creation.
 A cancellation or an OS error during execution can leave earlier,
 authorized directories in place.
+
+## Guarded removal
+
+With a disposable file at `outputs/temporary.txt`, save this program as
+`remove.thirsty`.
+
+```thirsty
+import "thirst::fs" as fs
+fs.remove("outputs/temporary.txt")
+```
+
+Run it with `thirsty run remove.thirsty --policy remove.tarl --path-guard-root outputs`.
+In `remove.tarl`, allow the `thirst::fs` import and allow `write` on the
+canonical absolute path of `outputs/temporary.txt`. Guarded removal accepts
+a regular file or an empty directory and returns false for an absent
+name. The guard refuses symlink aliases, nonempty directories, and a
+destination ending in `.` or `..`. A trailing slash requires a directory.
+
+On Windows, removal uses the verified entry handle and requires OS list
+access on the parent chain. On Linux, the host checks the held entry and
+removes its name relative to the held parent directory. The Linux system
+call does not follow the final name as a link. A concurrent replacement
+at that same name after the final check can change which entry the kernel
+removes. The host checks for cancellation before dispatch on both platforms.
 
 ## Network operations
 

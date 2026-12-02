@@ -117,11 +117,13 @@ if sys.platform == "win32":
         *,
         directory: bool | None = False,
         write: bool = False,
+        delete: bool = False,
     ) -> Iterator[int]:
         """Hold a file descriptor or a native directory/metadata handle.
 
-        Directory None opens attributes only. Write mode opens or creates the
-        regular leaf without truncating it.
+        Directory None returns a native handle. Delete mode opens the leaf
+        with delete access and pins its parents. Write mode opens or creates
+        the regular leaf without truncating it.
         """
         import ctypes as c
         import msvcrt
@@ -198,7 +200,10 @@ if sys.platform == "win32":
         read_attributes = 0x0080
         read_data_or_list = 0x0001
         write_data = 0x0002
-        list_directories = read_data_or_list if directory is True or write else 0
+        delete_access = 0x00010000
+        list_directories = (
+            read_data_or_list if directory is True or write or delete else 0
+        )
         synchronize = 0x00100000
         share_read_write = 0x0003
         open_reparse = 0x00200000
@@ -255,7 +260,9 @@ if sys.platform == "win32":
                 result = w.HANDLE()
                 status = IoStatusBlock()
                 data_access = list_directories
-                if expected_kind is False:
+                if leaf and delete:
+                    data_access = delete_access
+                elif expected_kind is False:
                     data_access = write_data if writing else read_data_or_list
                 code = open_relative(
                     c.byref(result),

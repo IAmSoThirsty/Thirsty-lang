@@ -361,6 +361,7 @@ def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
     from utf.thirsty_lang.file_output import (
         create_canonical_directories,
+        remove_canonical_entry,
         write_canonical_file,
         write_file_atomic,
     )
@@ -433,7 +434,22 @@ def _make_fs_module() -> dict:
         os.makedirs(path, exist_ok=True)
         return True
 
-    def remove(path: str) -> bool:
+    def remove(
+        path: str,
+        *,
+        confined_path: str | None = None,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> bool:
+        if confined_path is not None:
+            if checkpoint is None:
+                raise ValueError("Guarded removal requires an execution checkpoint")
+            spelling = path.replace(os.altsep, os.sep) if os.altsep else path
+            tail = spelling.rstrip(os.sep).rsplit(os.sep, 1)[-1]
+            if tail in {".", ".."}:
+                raise ValueError("Removal requires a named entry")
+            return remove_canonical_entry(
+                confined_path, checkpoint, directory_only=spelling.endswith(os.sep)
+            )
         if os.path.isfile(path):
             os.remove(path)
             return True

@@ -113,6 +113,37 @@ def _existing_file(target: Path, expected: Path, dir_fd: int | None) -> bool:
 
 if sys.platform == "linux":
 
+    def _remove_linux_entry(
+        parts: tuple[str, ...],
+        expected: Path,
+        checkpoint: Callable[[], None],
+        directory_only: bool,
+    ) -> bool:
+        name = parts[-1]
+        with (
+            js_input._open_linux_directory(parts[:-1], expected.anchor) as parent,
+            ExitStack() as handles,
+        ):
+            leaf = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=parent)
+            handles.callback(os.close, leaf)
+            identity = os.fstat(leaf)
+            if stat.S_ISLNK(identity.st_mode):
+                raise ValueError("Removal path contains a link")
+            if stat.S_ISDIR(identity.st_mode):
+                remove = os.rmdir
+            elif stat.S_ISREG(identity.st_mode) and not directory_only:
+                remove = os.unlink
+            else:
+                return False
+            js_input._check_input_spelling(parent, expected.parent)
+            js_input._check_input_spelling(leaf, expected)
+            observed = os.stat(name, dir_fd=parent, follow_symlinks=False)
+            if not os.path.samestat(identity, observed):
+                raise ValueError("Removal entry changed before dispatch")
+            checkpoint()
+            remove(name, dir_fd=parent)
+        return True
+
     @contextmanager
     def _open_linux_output(parts: tuple[str, ...], expected: Path) -> Iterator[int]:
         with (
@@ -140,6 +171,58 @@ if sys.platform == "linux":
                 if not os.path.samestat(identity, os.fstat(fd)):
                     raise ValueError("Output file identity changed")
             yield fd
+
+
+if sys.platform == "win32":
+
+    def _remove_windows_entry(
+        parts: tuple[str, ...],
+        expected: Path,
+        checkpoint: Callable[[], None],
+        directory_only: bool,
+    ) -> bool:
+        import ctypes as c
+        from ctypes import wintypes as w
+
+        set_info = c.WinDLL("kernel32", use_last_error=True).SetFileInformationByHandle
+        set_info.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
+        set_info.restype = w.BOOL
+        file_disposition_info = 4
+        delete_file = c.c_ubyte(1)  # FILE_DISPOSITION_INFO.DeleteFile (BOOLEAN)
+        with js_input._open_windows(
+            parts,
+            expected.anchor,
+            directory=True if directory_only else None,
+            delete=True,
+        ) as handle:
+            if js_input._windows_handle_path(handle) != str(expected):
+                raise ValueError("Removal must use the exact file and directory names")
+            checkpoint()
+            if not set_info(
+                handle,
+                file_disposition_info,
+                c.byref(delete_file),
+                c.sizeof(delete_file),
+            ):
+                raise c.WinError(c.get_last_error())
+        return True
+
+
+def remove_canonical_entry(
+    path: str, checkpoint: Callable[[], None], *, directory_only: bool = False
+) -> bool:
+    """Remove one admitted file or empty directory without following a link."""
+    expected, parts = js_input._canonical_parts(path)
+    if not parts:
+        raise ValueError("Removal requires a name within the filesystem")
+    try:
+        if sys.platform == "linux":
+            return _remove_linux_entry(parts, expected, checkpoint, directory_only)
+        if sys.platform == "win32":
+            return _remove_windows_entry(parts, expected, checkpoint, directory_only)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    raise ValueError("Held entry removal is unavailable on this host")
 
 
 def write_canonical_file(
