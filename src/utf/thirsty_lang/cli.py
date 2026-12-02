@@ -1284,6 +1284,7 @@ def cmd_run_js(args):
     """Verify the source/policy binding before executing a compiled Node artifact."""
     from utf.thirsty_lang.js_host import _launch_shield, launch_verified
     from utf.thirsty_lang.shield import ShieldDenied, ShieldRun
+    from utf.thirsty_lang.shield_node import ShieldTransportError
 
     artifact = Path(args.file)
     if artifact.suffix != ".js":
@@ -1321,6 +1322,9 @@ def cmd_run_js(args):
         except ShieldDenied as error:
             print(f"Governance denied: {error}", file=sys.stderr)
             sys.exit(2)
+        except ShieldTransportError as error:
+            print(f"Node shield transport error: {error}", file=sys.stderr)
+            sys.exit(1)
     else:
         if run_id is not None:
             print(

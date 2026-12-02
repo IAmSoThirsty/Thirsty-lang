@@ -33,6 +33,8 @@ Use a host-selected policy such as `when authority_authenticated == true and act
 
 Each CLI invocation starts a fresh host run. For concurrent workers, create one `ShieldRun(source, site, verified_authority, binary_sink)` and pass it or a derived handle to each worker. On the reference host attach the TARL runtime, bind the same verified authority, then call `interpreter.interpret_shield(source, handle)`. On Node call `js_host.run_shield(artifact, policy_text, handle)`. A successful first publication produces exact bytes once. A denied publication exits the CLI with status 2. Surrender itself succeeds and subsequent dispatches through the surrendered lineage are denied.
 
+The Node shield CLI exits with status 1 for worker startup failures, exceeded deadlines, unexpected worker exits, and invalid private-channel messages. The supervisor reports the reason without forwarding worker stderr. An embedded `js_host.run_shield` call returns status 1 for these transport failures.
+
 An embedding host can call `stop()` from another thread. Its return acknowledges closure of admission for all handles sharing that run. Inspect `outcome` for `unused`, `in_flight`, `published` or `unknown`. A sink reporting a partial write or failure leaves the allowance spent. [Dual-host regression tests](../tests/test_shield_hosts.py) · [Installed CLI verification](../scripts/verify_installed_shield.py)
 
 The issuer can also withdraw its key from the live verifier with `revoke_key(key_id)`. When that call returns, a pending write using the withdrawn key can finish only if the supervisor had already admitted it. Revocation can return while that write is still in the sink. Re-registering a key requires a freshly verified credential for a new shield run.

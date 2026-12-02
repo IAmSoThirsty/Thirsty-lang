@@ -245,6 +245,7 @@ def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -
         _node_project_lock,
     )
     from utf.thirsty_lang.js_modules import read_locked_source
+    from utf.thirsty_lang.shield_node import ShieldTransportError
     from utf.thirsty_lang.shield_profile import module_shield
 
     if artifact.suffix != ".js":
@@ -265,7 +266,10 @@ def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -
         policy_text,
         lock_identity=lock.fingerprint if lock is not None else None,
     )
-    return _launch_shield(artifact, expected, source, block.span[:2], policy_text, run)
+    try:
+        return _launch_shield(artifact, expected, source, block.span[:2], policy_text, run)
+    except ShieldTransportError:
+        return 1
 
 
 def _launch_shield(

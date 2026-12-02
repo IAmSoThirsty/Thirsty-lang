@@ -98,6 +98,84 @@ def test_cli_run_id_requires_a_shield(host, tmp_path, monkeypatch, capfd):
     assert "--shield-run-id requires a shield module" in output.err
 
 
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("start", "could not start the Node shield worker"),
+        ("exit", "Node shield worker exited with status 17"),
+        ("deadline", "Node shield worker exceeded its execution deadline"),
+        ("frame", "invalid Node shield request header"),
+    ],
+)
+def test_node_transport_failure_is_reported_without_worker_output(
+    fault, diagnostic, tmp_path, monkeypatch, capfd
+):
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is required for the shield transport")
+    path = tmp_path / "status.thirsty"
+    path.write_text(READY, encoding="utf-8")
+    policy = tmp_path / "stdout.tarl"
+    policy.write_text(ALLOW, encoding="utf-8")
+    tree, source = cli._checked_build_source(path)
+    artifact = path.with_suffix(".js")
+    artifact.write_bytes(cli._compile_governed_js(tree, source, ALLOW).encode())
+
+    bootstrap, separator, _ = shield_node._BOOTSTRAP.partition(
+        "new (require('node:module').Module)"
+    )
+    assert separator
+    if fault == "start":
+
+        def fail_start(*args, **kwargs):
+            raise OSError("fixture-only host error")
+
+        monkeypatch.setattr(shield_node.subprocess, "Popen", fail_start)
+    elif fault == "exit":
+        monkeypatch.setattr(
+            shield_node,
+            "_BOOTSTRAP",
+            bootstrap + "fs.writeSync(2, 'fixture-only worker stderr'); process.exit(17)",
+        )
+    elif fault == "deadline":
+
+        class ExpiredTimer:
+            def __init__(self, seconds, function):
+                self.function = function
+
+            def start(self):
+                self.function()
+
+            def cancel(self):
+                pass
+
+            def join(self):
+                pass
+
+        monkeypatch.setattr(shield_node, "Timer", ExpiredTimer)
+    else:
+        monkeypatch.setattr(
+            shield_node,
+            "_BOOTSTRAP",
+            bootstrap + "fs.writeSync(1, Buffer.from([255, 0, 0]))",
+        )
+
+    monkeypatch.setattr(
+        sys, "argv", ["thirsty", "run-js", str(artifact), "--policy", str(policy)]
+    )
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 1
+    output = capfd.readouterr()
+    assert output.out == ""
+    assert output.err == f"Node shield transport error: {diagnostic}\n"
+
+    authority, _ = signed()
+    with ShieldRun(READY, SITE, authority, io.BytesIO()) as handle:
+        assert js_host.run_shield(artifact, ALLOW, handle) == 1
+        assert handle.outcome == "unused"
+    assert capfd.readouterr() == ("", "")
+
 @pytest.fixture
 def host_program(tmp_path):
     def program(host, source, policy=ALLOW):

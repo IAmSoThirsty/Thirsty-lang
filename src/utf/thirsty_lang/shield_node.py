@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable, Mapping
 from contextlib import suppress
-from threading import Timer
+from threading import Event, Timer
 from time import monotonic
 
 from utf.thirsty_lang.shield import MAX_RECORD_BYTES, ShieldDenied, ShieldRun
@@ -75,6 +75,10 @@ function __shield(op, text) {
 JS_CHANNEL = f"const __shieldLimit = {MAX_RECORD_BYTES};\n" + JS_CHANNEL
 
 
+class ShieldTransportError(Exception):
+    """The trusted host could not complete the private Node transport."""
+
+
 def invoke_node(
     node: str,
     code: bytes,
@@ -84,7 +88,9 @@ def invoke_node(
 ) -> int:
     """Execute caller-verified bytes with private child stdio and bounded frames."""
     if type(code) is not bytes or len(code) > _MAX_CODE_BYTES:
-        return 1
+        raise ShieldTransportError(
+            "verified program exceeds the Node shield transport limit"
+        )
     # The trusted launcher selects Node and compares the program bytes. Never
     # let environment preloads replace the fixed bootstrap or its imports.
     child_env = {
@@ -99,9 +105,9 @@ def invoke_node(
             stderr=subprocess.DEVNULL,
             env=child_env,
         )
-    except OSError:
+    except OSError as exc:
         channel.close()
-        return 1
+        raise ShieldTransportError("could not start the Node shield worker") from exc
 
     def terminate() -> None:
         # Serialize loss of this private channel with its pending handoff.
@@ -120,7 +126,13 @@ def invoke_node(
             if monotonic() >= deadline or child.poll() is not None:
                 channel.close()
 
-    watchdog = Timer(_TIMEOUT_SECONDS, terminate)
+    expired = Event()
+
+    def expire() -> None:
+        expired.set()
+        terminate()
+
+    watchdog = Timer(_TIMEOUT_SECONDS, expire)
     watchdog.daemon = True
     with child:
         assert child.stdin is not None and child.stdout is not None
@@ -134,10 +146,16 @@ def invoke_node(
                 header = child.stdout.read(3)
                 if not header:
                     status = child.wait()
-                    return status if status in (0, 2) else 1
+                    if status in (0, 2):
+                        return status
+                    raise ShieldTransportError(
+                        f"Node shield worker exited with status {status}"
+                    )
                 count += 1
-                if len(header) != 3 or count > _MAX_REQUESTS:
-                    return 1
+                if len(header) != 3:
+                    raise ShieldTransportError("incomplete Node shield request header")
+                if count > _MAX_REQUESTS:
+                    raise ShieldTransportError("Node shield request limit exceeded")
                 op = header[0]
                 size = int.from_bytes(header[1:], "big")
                 if (
@@ -145,10 +163,10 @@ def invoke_node(
                     or size >= MAX_RECORD_BYTES
                     or (op == 3 and size)
                 ):
-                    return 1
+                    raise ShieldTransportError("invalid Node shield request header")
                 payload = child.stdout.read(size)
                 if len(payload) != size:
-                    return 1
+                    raise ShieldTransportError("incomplete Node shield request payload")
                 if op == 3:
                     # A voluntary surrender is for the guest's actual lineage.
                     run.surrender()
@@ -167,8 +185,16 @@ def invoke_node(
                 child.stdin.write(b"\x02")
                 child.stdin.flush()
             raise
-        except (OSError, UnicodeError):
-            return 1
+        except (OSError, UnicodeError, ShieldTransportError) as exc:
+            if expired.is_set():
+                raise ShieldTransportError(
+                    "Node shield worker exceeded its execution deadline"
+                ) from exc
+            if isinstance(exc, ShieldTransportError):
+                raise
+            raise ShieldTransportError(
+                "Node shield channel could not exchange a valid record"
+            ) from exc
         finally:
             terminate()
             watchdog.cancel()
