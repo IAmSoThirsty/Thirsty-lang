@@ -18,7 +18,12 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any
 
-from utf.tarl.core import IDENT, LPAREN, PolicyParser, SafeExpr
+from utf.tarl.core import PolicyParser, SafeExpr
+from utf.tarl.optional_analysis import (
+    UnsupportedOptionalAnalysis,
+    partition_cases,
+    uses_optional_boolean,
+)
 from utf.tarl.spec import TarlPolicy, TarlRule, TarlVerdict
 
 # ── Z3 availability ───────────────────────────────────────────────────────────
@@ -150,15 +155,15 @@ class AnalysisResult:
         lines = [str(self)]
         for g in self.gaps:
             lines.append(f"  gap: {g.description}")
-            if g.example_context:
+            if g.example_context is not None:
                 lines.append(f"    example: {g.example_context}")
         for s in self.shadows:
             lines.append(f"  dead: {s.description}")
         for c in self.conflicts:
             lines.append(f"  conflict: {c.description}")
-            if c.example_context:
+            if c.example_context is not None:
                 lines.append(f"    example: {c.example_context}")
-        if self.counterexample:
+        if self.counterexample is not None:
             lines.append(f"  counterexample: {self.counterexample}")
         return "\n".join(lines)
 
@@ -167,28 +172,121 @@ def _unavailable(kind: str) -> AnalysisResult:
     return AnalysisResult(kind=kind, available=False, passed=False, message=_Z3_MSG)
 
 
-def _analysis_unavailable(kind: str, *policies: TarlPolicy) -> AnalysisResult | None:
-    for policy in policies:
-        for rule in policy.rules:
-            try:
-                tokens = PolicyParser._tokenize(rule.condition)
-            except (SafeExpr.ParseError, ValueError):
-                continue
-            if any(
-                token.type == IDENT
-                and token.value.upper() == "IS_TRUE"
-                and following.type == LPAREN
-                for token, following in zip(tokens, tokens[1:], strict=False)
-            ):
+def _optional_result(kind: str, *policies: TarlPolicy) -> AnalysisResult | None:
+    if not uses_optional_boolean(policies):
+        return None
+    try:
+        cases = partition_cases(*policies)
+    except UnsupportedOptionalAnalysis as exc:
+        return AnalysisResult(kind, available=False, passed=False, message=str(exc))
+
+    if kind in {"equiv", "refines"}:
+        left, right = policies
+        for case in cases:
+            first = _matched_verdict(left, case.matches[0])
+            second = _matched_verdict(right, case.matches[1])
+            if kind == "equiv":
+                failed = first != second
+            else:
+                failed = first == TarlVerdict.ALLOW and second != TarlVerdict.ALLOW
+            if failed:
                 return AnalysisResult(
-                    kind=kind,
-                    available=False,
-                    passed=False,
-                    message="Symbolic analysis does not model IS_TRUE",
+                    kind,
+                    True,
+                    False,
+                    f"'{left.name}' returns {first}; '{right.name}' returns {second}",
+                    counterexample=case.context,
                 )
-    if not _Z3_AVAILABLE:
-        return _unavailable(kind)
-    return None
+        message = (
+            "Both policies return the same verdict in every modeled context"
+            if kind == "equiv"
+            else "The strict policy never allows what the permissive policy refuses"
+        )
+        return AnalysisResult(kind, True, True, message)
+
+    valid = [
+        (case.context, row) for case in cases if (row := case.matches[0]) is not None
+    ]
+    rules = policies[0].rules
+    if kind == "coverage":
+        if not valid:
+            return AnalysisResult(
+                kind, True, False, "No context satisfies the derived schema"
+            )
+        for context, matches in valid:
+            if not any(matches):
+                return AnalysisResult(
+                    kind,
+                    True,
+                    False,
+                    "A schema-valid context falls through to DEFAULT-DENY",
+                    gaps=[CoverageGap("No rule matched", context)],
+                )
+        return AnalysisResult(
+            kind, True, True, "Every schema-valid context matches a rule"
+        )
+
+    if kind == "shadows":
+        reached = set()
+        blockers: list[set[int]] = [set() for _ in rules]
+        for _, matches in valid:
+            first_match = next((i for i, match in enumerate(matches) if match), None)
+            if first_match is None:
+                continue
+            reached.add(first_match)
+            for i in range(first_match + 1, len(matches)):
+                if matches[i]:
+                    blockers[i].add(first_match)
+        dead = [
+            ShadowedRule(
+                i,
+                rule.condition,
+                rule.verdict,
+                sorted(blockers[i]),
+                f"Rule [{i}] `when {rule.condition}` can never be selected",
+            )
+            for i, rule in enumerate(rules)
+            if i not in reached
+        ]
+        return AnalysisResult(
+            kind, True, not dead, f"{len(dead)} unreachable rule(s)", shadows=dead
+        )
+
+    conflicts = []
+    for i, first_rule in enumerate(rules):
+        for j in range(i + 1, len(rules)):
+            second_rule = rules[j]
+            if first_rule.verdict == second_rule.verdict:
+                continue
+            example = next(
+                (context for context, row in valid if row[i] and row[j]), None
+            )
+            if example is not None:
+                conflicts.append(
+                    ConflictPair(
+                        i,
+                        j,
+                        first_rule.verdict,
+                        second_rule.verdict,
+                        example,
+                        f"Rules [{i}] and [{j}] match the same context with different verdicts",
+                    )
+                )
+    return AnalysisResult(
+        kind,
+        True,
+        not conflicts,
+        f"{len(conflicts)} conflicting rule pair(s)",
+        conflicts=conflicts,
+    )
+
+
+def _matched_verdict(policy: TarlPolicy, row: tuple[bool, ...] | None) -> TarlVerdict:
+    if row is not None:
+        for rule, matched in zip(policy.rules, row, strict=True):
+            if matched:
+                return rule.verdict
+    return TarlVerdict.DENY
 
 
 # ── Condition → Z3 translator ─────────────────────────────────────────────────
@@ -534,8 +632,8 @@ class PolicyAnalyzer:
     """
     Static analysis engine for a single T.A.R.L. policy.
 
-    All methods return AnalysisResult.  When z3-solver is not installed every
-    result has available=False and carries an installation hint.
+    All methods return AnalysisResult. Policies with IS_TRUE use finite context
+    partitions. The remaining policies use the optional Z3 solver.
     """
 
     def __init__(self, policy: TarlPolicy) -> None:
@@ -557,8 +655,10 @@ class PolicyAnalyzer:
         SAT  → coverage gap exists (DEFAULT-DENY reachable)
         UNSAT → full coverage (every context matches a rule)
         """
-        if unavailable := _analysis_unavailable("coverage", self.policy):
-            return unavailable
+        if optional := _optional_result("coverage", self.policy):
+            return optional
+        if not _Z3_AVAILABLE:
+            return _unavailable("coverage")
         if not self.policy.rules:
             return AnalysisResult(
                 kind="coverage",
@@ -608,8 +708,10 @@ class PolicyAnalyzer:
 
         UNSAT → rule k is dead (shadowed by earlier rules).
         """
-        if unavailable := _analysis_unavailable("shadows", self.policy):
-            return unavailable
+        if optional := _optional_result("shadows", self.policy):
+            return optional
+        if not _Z3_AVAILABLE:
+            return _unavailable("shadows")
         if len(self.policy.rules) < 2:
             return AnalysisResult(
                 kind="shadows",
@@ -664,8 +766,10 @@ class PolicyAnalyzer:
         SAT → both rules can fire for the same context (first-match-wins
         resolves it, but it may be unintentional).
         """
-        if unavailable := _analysis_unavailable("conflicts", self.policy):
-            return unavailable
+        if optional := _optional_result("conflicts", self.policy):
+            return optional
+        if not _Z3_AVAILABLE:
+            return _unavailable("conflicts")
         tr, formulas = self._translate()
         rules = self.policy.rules
         found: list[ConflictPair] = []
@@ -715,8 +819,10 @@ class PolicyAnalyzer:
         SAT(V(P₁,c) ≠ V(P₂,c)) — not equivalent if satisfiable.
         Uses a shared translator so both policies range over the same context.
         """
-        if unavailable := _analysis_unavailable("equiv", p1, p2):
-            return unavailable
+        if optional := _optional_result("equiv", p1, p2):
+            return optional
+        if not _Z3_AVAILABLE:
+            return _unavailable("equiv")
         tr = _ConditionToZ3()
         tr.infer_types(p1.rules + p2.rules)
         f1 = _build_formulas(tr, p1.rules)
@@ -758,8 +864,10 @@ class PolicyAnalyzer:
         strict ⊑ permissive iff SAT(strict_allows ∧ ¬permissive_allows) is UNSAT.
         I.e. strict never ALLOWs something that permissive would not ALLOW.
         """
-        if unavailable := _analysis_unavailable("refines", strict, permissive):
-            return unavailable
+        if optional := _optional_result("refines", strict, permissive):
+            return optional
+        if not _Z3_AVAILABLE:
+            return _unavailable("refines")
         tr = _ConditionToZ3()
         tr.infer_types(strict.rules + permissive.rules)
         fs = _build_formulas(tr, strict.rules)

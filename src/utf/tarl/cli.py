@@ -371,7 +371,7 @@ def main():
 
     # analyze
     analyze_parser = subparsers.add_parser(
-        "analyze", help="Static analysis (requires z3-solver)"
+        "analyze", help="Analyze TARL policy rules"
     )
     analyze_parser.add_argument(
         "mode",
@@ -948,7 +948,6 @@ def _cmd_test(args):
 
 def _cmd_analyze(args):
     from utf.tarl.analyzer import PolicyAnalyzer  # lazy: z3 optional
-    from utf.tarl.spec import TarlPolicy
 
     mode = args.mode
     policies = []
@@ -956,13 +955,7 @@ def _cmd_analyze(args):
         try:
             with open(path) as f:
                 text = f.read()
-            items = PolicyParser.parse_all(text)
-            for item in items:
-                if isinstance(item, TarlPolicy):
-                    policies.append(item)
-                    break
-            else:
-                policies.append(PolicyParser.parse(text))
+            policies.append(PolicyParser.parse(text))
         except OSError as e:
             print(f"Error reading {path}: {e}", file=sys.stderr)
             sys.exit(1)

@@ -860,8 +860,17 @@ when all its uses are through `IS_TRUE`; a direct reference such as
 `within_root == true` makes it required. A policy can also match a canonical
 `target` to limit reads to one file. Governed Node accepts the predicate for
 its supported Boolean policy fields, such as `authority_authenticated`.
-Runtime decisions support this predicate. Symbolic policy analysis reports
-policies using `IS_TRUE` as unsupported.
+
+TARL can check coverage, unreachable rules, conflicts, equivalence, and
+refinement for standalone policies that use `IS_TRUE` with Boolean and
+string conditions. It considers missing, true, false, and wrong-type
+fields. Coverage, reachability, and conflicts use contexts accepted by
+the derived schema. Comparisons also account for contexts denied during
+schema validation. Counterexamples use nested JSON-compatible values.
+String tests can compare a field to a literal or test membership in a
+literal list. Time-dependent rules, policy composition, and conditions
+outside the supported fragment report analysis as unavailable. The same
+happens when the number of context classes exceeds the analysis budget.
 
 ## Guarded file and directory metadata
 
