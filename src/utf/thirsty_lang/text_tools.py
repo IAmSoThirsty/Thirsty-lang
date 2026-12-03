@@ -1,11 +1,13 @@
 """Bounded operations on Unicode scalar strings."""
 
 import unicodedata
+from typing import Literal, cast
 
 TEXT_MODULE = "thirst::text"
 MAX_TEXT_BYTES = 1_048_576
 MAX_PARTS = 65_536
-NORMALIZATION_FORMS = ("NFC", "NFD", "NFKC", "NFKD")
+_NormalizationForm = Literal["NFC", "NFD", "NFKC", "NFKD"]
+NORMALIZATION_FORMS: tuple[_NormalizationForm, ...] = ("NFC", "NFD", "NFKC", "NFKD")
 _MAX_NORMALIZATION_NONSTARTERS = 30
 # Unicode 17.0 PropList.txt, White_Space (25 scalar values).
 WHITE_SPACE = (
@@ -101,7 +103,7 @@ def normalize(value: str, form: str = "NFC") -> str:
     if value.isascii():
         return value
 
-    decomposition = "NFKD" if form in ("NFKC", "NFKD") else "NFD"
+    decomposition: _NormalizationForm = "NFKD" if form in ("NFKC", "NFKD") else "NFD"
     nonstarters = 0
     # Check single-scalar decompositions before normalizing the whole string.
     # Bounding a combining run also bounds the work of canonical reordering.
@@ -114,6 +116,6 @@ def normalize(value: str, form: str = "NFC") -> str:
             else:
                 nonstarters = 0
 
-    result = unicodedata.normalize(form, value)
+    result = unicodedata.normalize(cast(_NormalizationForm, form), value)
     text_size(result)
     return result
