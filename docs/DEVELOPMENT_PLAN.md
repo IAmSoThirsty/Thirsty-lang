@@ -584,6 +584,11 @@ explicit structural schema before returning the decoded data. The same validator
 checks required and additional fields, nested values, array items, and bounds.
 The existing JSON namespace import governs both hosts' access to the operation.
 
+Exact Decimal totals, arithmetic means and medians now run on both hosts.
+The functions accept bounded reservoirs or tuples, preserve Decimal precision,
+round only where requested, and charge sample processing and sorting to the
+active run.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

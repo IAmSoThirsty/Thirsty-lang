@@ -1694,6 +1694,32 @@ Format decimals as text before writing JSON or passing a decimal value to a
 TARL context. The import requires an `import thirst::decimal` policy grant.
 Arithmetic has no ambient effects, so pure modules can perform it.
 
+### Exact decimal summaries
+
+`thirst::decimal` can summarize a reservoir or tuple of up to 4,096 Decimal
+values. Convert integer values with `from_int` and base-10 text with `parse`
+before adding them to the sample.
+
+| Function | Result |
+|---|---|
+| `sum(values)` | Exact sum, including zero for an empty sample. |
+| `mean(values, scale, rounding)` | Arithmetic mean rounded once at the requested scale. |
+| `median(values, scale, rounding)` | Middle sorted value, or the mean of the two middle values for an even sample, rounded once at the requested scale. |
+
+Mean and median require at least one value. They use the same scale and
+rounding modes as `divide`. All three apply the Decimal coefficient and scale
+limits to the result after internal exact arithmetic. The original sample
+keeps its order. Both hosts charge each sample to the active execution budget.
+For a sample of size n, median reserves `n * ceil(log2(n))` steps before
+sorting and charges one more step before returning.
+
+~~~thirsty
+import "thirst::decimal" as decimal
+drink readings: Reservoir[Decimal] = [decimal.parse("1.2"), decimal.parse("1.6"), decimal.parse("5")]
+pour decimal.format(decimal.mean(readings, 2, "half_even"), 2, "half_even")
+pour decimal.format(decimal.median(readings, 2, "half_even"), 2, "half_even")
+~~~
+
 ### Guarded in-place text output
 
 This reference-host program writes a report in an existing `outputs` directory.

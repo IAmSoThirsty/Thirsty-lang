@@ -6,10 +6,13 @@ import re
 from dataclasses import dataclass
 from functools import total_ordering
 
+from utf.thirsty_lang.execution import checkpoint_execution
+
 MODULE = "thirst::decimal"
 MAX_DIGITS = 128
 MAX_SCALE = 38
 MAX_TEXT = 256
+MAX_SAMPLES = 4_096
 ROUNDINGS = ("half_even", "half_up", "down", "up", "floor", "ceiling")
 _LIMIT = 10**MAX_DIGITS
 _NUMBER = re.compile(r"([+-]?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?")
@@ -193,6 +196,59 @@ def format_decimal(value: DecimalValue, scale: int, rounding: str) -> str:
     return _render(value.coefficient * 10 ** (scale - value.scale), scale)
 
 
+def _sample_coefficients(values: object) -> list[int]:
+    if type(values) is not list and type(values) is not tuple:
+        raise TypeError("Expected a list or tuple of Decimal values")
+    if len(values) > MAX_SAMPLES:
+        raise ValueError("Decimal sample count exceeds 4096")
+    result = []
+    for item in values:
+        checkpoint_execution(step=True)
+        value = _expect(item)
+        result.append(value.coefficient * 10 ** (MAX_SCALE - value.scale))
+    return result
+
+
+def sum_values(values: object) -> DecimalValue:
+    """Sum at full input precision and apply the Decimal limit to the result."""
+    return _make(sum(_sample_coefficients(values)), MAX_SCALE)
+
+
+def mean(values: object, scale: int, rounding: str) -> DecimalValue:
+    """Divide the exact sum by sample count, rounding once."""
+    scale = _scale(scale)
+    coefficients = _sample_coefficients(values)
+    if not coefficients:
+        raise ValueError("Decimal mean requires at least one sample")
+    return _make(
+        _round_ratio(sum(coefficients), len(coefficients), scale - MAX_SCALE, rounding),
+        scale,
+    )
+
+
+def median(values: object, scale: int, rounding: str) -> DecimalValue:
+    """Return the middle sample or exact midpoint, rounded once."""
+    scale = _scale(scale)
+    coefficients = _sample_coefficients(values)
+    count = len(coefficients)
+    if not count:
+        raise ValueError("Decimal median requires at least one sample")
+
+    # Charge each element of a merge pass before invoking the bounded host sort.
+    for _ in range(count * (count - 1).bit_length()):
+        checkpoint_execution(step=True)
+    coefficients.sort()
+    checkpoint_execution(step=True)
+
+    middle = count // 2
+    numerator = coefficients[middle]
+    divisor = 1
+    if count % 2 == 0:
+        numerator += coefficients[middle - 1]
+        divisor = 2
+    return _make(_round_ratio(numerator, divisor, scale - MAX_SCALE, rounding), scale)
+
+
 def exports() -> dict:
     return {
         "parse": parse,
@@ -201,4 +257,7 @@ def exports() -> dict:
         "divide": divide,
         "quantize": quantize,
         "format": format_decimal,
+        "sum": sum_values,
+        "mean": mean,
+        "median": median,
     }

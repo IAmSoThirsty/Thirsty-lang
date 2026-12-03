@@ -2,11 +2,18 @@
 
 import json
 
-from utf.thirsty_lang.decimal_value import MAX_DIGITS, MAX_SCALE, MAX_TEXT, ROUNDINGS
+from utf.thirsty_lang.decimal_value import (
+    MAX_DIGITS,
+    MAX_SAMPLES,
+    MAX_SCALE,
+    MAX_TEXT,
+    ROUNDINGS,
+)
 
 DECIMAL_RUNTIME = (
     f"const __decimalDigits = {MAX_DIGITS}, __decimalScale = {MAX_SCALE}, "
-    f"__decimalText = {MAX_TEXT};\nconst __decimalRoundings = {json.dumps(ROUNDINGS)};\n"
+    f"__decimalText = {MAX_TEXT}, __decimalMaxSamples = {MAX_SAMPLES};\n"
+    f"const __decimalRoundings = {json.dumps(ROUNDINGS)};\n"
     + r"""
 const __decimalValues = new WeakMap();
 const __decimalBound = 10n ** BigInt(__decimalDigits);
@@ -101,9 +108,57 @@ function __quantizeDecimal(value, scale, rounding) {
   const input = __expectDecimal(value);
   return __makeDecimal(__roundDecimalRatio(input.coefficient, 1n, scale - input.scale, rounding), scale);
 }
+function __decimalSampleCoefficients(values) {
+  const tuple = __immutableSequences.get(values);
+  const items = tuple?.kind === 'tuple' ? tuple.items : values;
+  if (!Array.isArray(items)) throw new TypeError('Expected a list or tuple of Decimal values');
+  if (items.length > __decimalMaxSamples) throw new RangeError('Decimal sample count exceeds 4096');
+  const coefficients = [];
+  for (const item of items) {
+    __step('decimal sample');
+    const {coefficient, scale} = __expectDecimal(item);
+    coefficients.push(coefficient * __decimalPow(__decimalScale - scale));
+  }
+  return coefficients;
+}
+function __sumDecimalCoefficients(coefficients) {
+  return coefficients.reduce((total, coefficient) => total + coefficient, 0n);
+}
+function __meanDecimal(values, places, mode) {
+  const scale = __checkedDecimalScale(places);
+  const coefficients = __decimalSampleCoefficients(values);
+  if (!coefficients.length) throw new RangeError('Decimal mean requires at least one sample');
+  const total = __sumDecimalCoefficients(coefficients);
+  return __makeDecimal(
+    __roundDecimalRatio(total, BigInt(coefficients.length), scale - __decimalScale, mode), scale
+  );
+}
+function __medianDecimal(values, places, mode) {
+  const scale = __checkedDecimalScale(places);
+  const coefficients = __decimalSampleCoefficients(values);
+  const count = coefficients.length;
+  if (!count) throw new RangeError('Decimal median requires at least one sample');
+  // The reference host charges the same per-element merge passes.
+  for (let width = 1; width < count; width *= 2) {
+    for (let i = 0; i < count; i++) __step('decimal median sort');
+  }
+  coefficients.sort((a, b) => a < b ? -1 : a > b ? 1 : 0);
+  __step('decimal median result');
+  const middle = Math.floor(count / 2);
+  let numerator = coefficients[middle], divisor = 1n;
+  if (count % 2 === 0) {
+    numerator += coefficients[middle - 1];
+    divisor = 2n;
+  }
+  return __makeDecimal(__roundDecimalRatio(numerator, divisor, scale - __decimalScale, mode), scale);
+}
 function __decimalModule() {
   return new Map([
     ['parse', __stdlibFunction(__parseDecimal, 1)],
+    ['sum', __stdlibFunction(values =>
+      __makeDecimal(__sumDecimalCoefficients(__decimalSampleCoefficients(values)), __decimalScale), 1)],
+    ['mean', __stdlibFunction(__meanDecimal, 3)],
+    ['median', __stdlibFunction(__medianDecimal, 3)],
     ['from_int', __stdlibFunction(value => {
       if (typeof value !== 'bigint') throw new TypeError('Expected an Int');
       return __makeDecimal(value, 0);

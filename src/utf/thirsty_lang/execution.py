@@ -130,6 +130,13 @@ class _ExecutionRun:
                 self.reason = reason
 
 
+def checkpoint_execution(*, step: bool = False) -> None:
+    """Check or charge the active logical run from a runtime helper."""
+    run = _CURRENT_RUN.get()
+    if run is not None:
+        run.check(step=step)
+
+
 class ExecutionDomain:
     """Owned state and scheduler for an interpreter and its file imports.
 
@@ -185,9 +192,7 @@ class ExecutionDomain:
                         domain._active = None
 
     def checkpoint(self, *, step=False):
-        run = _CURRENT_RUN.get()
-        if run is not None:
-            run.check(step=step)
+        checkpoint_execution(step=step)
 
     def remaining_steps(self) -> int | None:
         """Read the current logical run's unspent step allowance."""
