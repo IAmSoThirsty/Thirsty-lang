@@ -22,8 +22,11 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
+    MKDIR_TARGET_PREFIX,
     WRITE_MODULE,
     WRITE_TARGET_PREFIX,
+    create_canonical_directories,
+    missing_directories,
     output_parts,
     write_file_atomic,
 )
@@ -82,11 +85,12 @@ _DATA_IMPORTS = {
     "normalize-text": TEXT_MODULE,
     **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
 }
-_PRIVATE_OPS = (*_DATA_IMPORTS, *READ_TARGETS, *CLOCK_TARGETS, *PATH_READS, "write-file")
+_FILE_WRITES = {"write-file": WRITE_TARGET_PREFIX, "make-directory": MKDIR_TARGET_PREFIX}
+_PRIVATE_OPS = (*_DATA_IMPORTS, *READ_TARGETS, *CLOCK_TARGETS, *PATH_READS, *_FILE_WRITES)
 
 
 class _OutputDeadline(TimeoutError):
-    """Execution expired before a staged file could be published."""
+    """Execution expired before a filesystem change could occur."""
 
 
 class _DelimitedExpression(SafeExpr):
@@ -306,15 +310,20 @@ def _serve(
                 parts = () if name == "." else file_parts(name)
                 metadata_path = str(Path.cwd().joinpath(*parts))
                 target = prefix + name
-        elif op == "write-file":
+        elif op in _FILE_WRITES:
             try:
-                relative = "/".join(output_parts(request["value"]))
-                file_text = text_input(request["text"])
-            except ValueError:
+                parts = output_parts(request["value"])
+                relative = "/".join(parts)
+                if op == "write-file":
+                    file_text = text_input(request["text"])
+                else:
+                    workdir = Path.cwd()
+                    destination = str(workdir.joinpath(*parts))
+            except (OSError, ValueError):
                 print("Invalid file output path or text", file=stderr)
                 return GUEST_OPERATION_FAILED
             operation_module = WRITE_MODULE
-            target = WRITE_TARGET_PREFIX + relative
+            target = _FILE_WRITES[op] + relative
         policy = parse_js_policy(request["policy"])
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
@@ -344,6 +353,26 @@ def _serve(
             if operation_module is not None:
                 broker.require("import", operation_module)
             broker.require(action, target)
+            if op == "make-directory":
+                try:
+                    missing = missing_directories(destination)
+                    planned = tuple(path.relative_to(workdir) for path in missing)
+                    if planned and not planned[0].parts:
+                        raise ValueError("Cannot create the working directory")
+                except (OSError, ValueError):
+                    print("Governed Node directory planning failed", file=stderr)
+                    return GUEST_OPERATION_FAILED
+                for parent in planned[:-1]:
+                    parent_target = MKDIR_TARGET_PREFIX + parent.as_posix()
+                    if bound is not None and ("write", parent_target) not in bound:
+                        print(
+                            f"Governance denied: write {parent_target} (effect outside declared bound)",
+                            file=stderr,
+                        )
+                        return 2
+                    broker.require("write", parent_target)
+                    if expired():
+                        return 124
         except CapabilityDenied as denial:
             denied_action, denied_target = denial.action, denial.target
             print(
@@ -400,22 +429,29 @@ def _serve(
             except (OSError, ValueError):
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        elif op == "write-file":
+        elif op in _FILE_WRITES:
 
-            def before_publish():
+            def before_mutation():
                 if expired():
                     raise _OutputDeadline
 
             try:
-                count = write_file_atomic(
-                    relative, file_text, before_publish=before_publish
-                )
+                if op == "write-file":
+                    count = write_file_atomic(
+                        relative, file_text, before_publish=before_mutation
+                    )
+                    output = str(count).encode("ascii")
+                else:
+                    created = create_canonical_directories(
+                        destination, missing, before_mutation
+                    )
+                    output = json.dumps(created).encode("ascii")
             except _OutputDeadline:
                 return 124
             except (OSError, ValueError):
-                print("Governed Node file publication failed", file=stderr)
+                verb = "file publication" if op == "write-file" else "directory creation"
+                print(f"Governed Node {verb} failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-            output = str(count).encode("ascii")
         if op == "write" or private_json:
             if expired():
                 return 124

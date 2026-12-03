@@ -526,6 +526,9 @@ The reference and Node hosts publish bounded UTF-8 output through
 `thirst::fs.write_file_atomic`. Policy authorizes the exact output target.
 Tests cover preserving an existing file on denial, cancellation and failed
 staging, and concurrent creation without overwriting a successful publisher.
+Both hosts also support guarded directory creation. Each missing ancestor
+requires its own write grant before the first creation. Node uses
+launch-relative targets and checks any declared function effect bound.
 
 Both hosts support bounded exact `Decimal` values with explicit rounding.
 The parity fixture calculates a report in a pure imported module, uses the

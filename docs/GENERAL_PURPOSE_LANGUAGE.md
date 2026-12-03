@@ -966,6 +966,18 @@ directories. The host checks for cancellation before each creation.
 A cancellation or an OS error during execution can leave earlier,
 authorized directories in place.
 
+Run the same program on governed Node after
+`thirsty build create.thirsty --target js --policy mkdir.tarl` and launch it
+with `thirsty run-js create.js --policy mkdir.tarl --authority reporter`.
+Use a forward-slash relative path from the launch directory. Allow the
+`thirst::fs` import and `write` on the exact target
+`thirst::fs.mkdir:outputs/reports/daily`. If `outputs/reports` is missing,
+also allow `write` on `thirst::fs.mkdir:outputs/reports`. Apply the same
+target rules to any declared function effect bound. The Node host checks
+the requested directory and all missing ancestors before creating any of
+them. The call returns `True` when the requested directory exists after
+execution. Use an explicit `pour` and a stdout grant to display the result.
+
 ## Guarded removal
 
 With a disposable file at `outputs/temporary.txt`, save this program as

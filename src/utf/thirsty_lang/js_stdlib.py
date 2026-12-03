@@ -501,6 +501,10 @@ function __files() {
   }, 1, 2)],
   ['exists', __stdlibFunction(path => __readInput('file-exists', {value: __inputPath(path)}), 1)],
   ['list_dir', __stdlibFunction(path => __readInput('list-directory', {value: __inputPath(path)}), 1)],
+  ['mkdir', __stdlibFunction(path => {
+    if (__pure) throw new Error('Output effects are not allowed in a pure module');
+    return __broker('make-directory', {value: __inputPath(path)});
+  }, 1)],
   ['write_file_atomic', __stdlibFunction((path, text) => {
     if (__pure) throw new Error('Output effects are not allowed in a pure module');
     if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096 ||

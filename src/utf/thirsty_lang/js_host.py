@@ -369,7 +369,7 @@ function __broker(op, fields = {}) {
   const reply = op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
-    op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms' ||
+    op === 'write-file' || op === 'make-directory' || op === 'clock-now' || op === 'clock-epoch-ms' ||
     op === 'normalize-text' || op.startsWith('path-');
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
@@ -404,7 +404,7 @@ function __brokerResult(op, reply, result) {
       }
       const value = JSON.parse(result.stdout.toString('ascii'));
       if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
-      if (op === 'file-exists') {
+      if (op === 'file-exists' || op === 'make-directory') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
       }
