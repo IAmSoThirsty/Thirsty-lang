@@ -48,11 +48,11 @@ def test_cli_checks_every_missing_ancestor_before_creating_any(tmp_path):
     assert not parent.exists()
 
     allow(leaf, parent, middle)
-    launch(tmp_path, *args, output="True\n")
+    launch(tmp_path, *args, output="")
     assert leaf.is_dir()
 
     allow(leaf)
-    launch(tmp_path, *args, output="True\n")
+    launch(tmp_path, *args, output="")
     assert leaf.is_dir()
 
 
