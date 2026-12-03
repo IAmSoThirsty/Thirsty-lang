@@ -1025,6 +1025,49 @@ services were not contacted to establish these results.
   A lock is integrity evidence relative to its trusted baseline, not proof that
   an attacker-controlled replacement lock or runtime should be trusted.
 
+### Schema-checked JSON input
+
+Use `thirst::json.parse_checked(document, schema)` when a program needs to check an
+input record before using it. Both arguments are JSON text. The function returns
+the decoded document after checking the entire schema and document. Failure
+raises a recoverable data error, with the failed rule and a path when a value
+does not match. An undeclared field rejected by a closed object is reported at
+the containing object's path.
+
+~~~thirsty
+import "thirst::json" as json
+
+drink schema = '{"type":"object","properties":{"name":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0}},"required":["name","count"],"additionalProperties":false}'
+drink input = json.parse_checked('{"name":"inventory","count":4}', schema)
+pour json.get(input, "count")
+~~~
+
+Use Boolean schemas or typed objects. A typed object requires `type` (a single
+name or a list of distinct alternatives) and accepts only the keywords applicable
+to the declared types.
+
+| Type | Supported keywords |
+|---|---|
+| `object` | `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties` |
+| `array` | `items`, `minItems`, `maxItems` |
+| `string` | `minLength`, `maxLength` |
+| `integer`, `number` | `minimum`, `maximum` |
+| `boolean`, `null` | `type` only |
+
+An omitted `additionalProperties` accepts extra fields. Use `false` to close a
+record, or supply a schema to check each extra value. An omitted `items` accepts
+any array elements. Length counts Unicode scalars. An `integer` is a JSON token
+decoded into Thirsty-Lang `Int`, so `1` is accepted and `1.0` is decoded as a
+floating-point number. `number` accepts both representations. This structural
+profile rejects unknown keywords, including references, instead of silently
+skipping their assertions.
+
+A schema is limited to 64 KiB, depth 32 and 4,096 value nodes. A document is
+limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate
+object keys, invalid Unicode scalars and non-finite numbers. Both hosts
+use the same validator under the existing `import thirst::json` permission.
+The operation can run inside `effects []`.
+
 ## Security posture and execution targets
 
 Pure mode blocks mediated external effects through imports, aliases, callbacks,

@@ -68,6 +68,7 @@ _STATIC_FUNCTIONS = {
 }
 _DATA_IMPORTS = {
     "json-parse": "thirst::json",
+    "json-parse-checked": "thirst::json",
     "json-stringify": "thirst::json",
     "normalize-text": TEXT_MODULE,
 }
@@ -219,6 +220,8 @@ def _serve(
                 keys.add("text")
             elif op == "normalize-text":
                 keys.add("form")
+            elif op == "json-parse-checked":
+                keys.add("schema")
         allowed = (
             _PRIVATE_OPS
             if private_json
@@ -341,7 +344,7 @@ def _serve(
                 return GUEST_OPERATION_FAILED
         elif op in _DATA_IMPORTS:
             try:
-                output = json_response(op, request["value"])
+                output = json_response(op, request["value"], request.get("schema"))
             except GuestOperationError as error:
                 print(f"JSON operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED

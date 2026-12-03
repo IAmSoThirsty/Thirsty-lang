@@ -579,6 +579,11 @@ when another reader took the available input. The reference launcher bounds
 each admitted reader by the remaining step allowance and reaps it when the
 run stops.
 
+The reference and governed Node hosts can validate incoming JSON against an
+explicit structural schema before returning the decoded data. The same validator
+checks required and additional fields, nested values, array items, and bounds.
+The existing JSON namespace import governs both hosts' access to the operation.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.

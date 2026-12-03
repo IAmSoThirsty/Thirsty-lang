@@ -366,7 +366,8 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
+  const reply = op === 'json-parse' || op === 'json-parse-checked' ||
+    op === 'json-stringify' || op === 'read-file' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms' || op === 'normalize-text';
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
@@ -401,7 +402,7 @@ function __brokerResult(op, reply, result) {
         throw new Error('Invalid JSON transport');
       }
       const value = JSON.parse(result.stdout.toString('ascii'));
-      if (op === 'json-parse') return __decodeJson(value);
+      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;

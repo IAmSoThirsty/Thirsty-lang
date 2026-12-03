@@ -7,6 +7,7 @@ import re
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
 from utf.thirsty_lang.js_time import TIME_RUNTIME
+from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
 from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
@@ -29,9 +30,7 @@ NODE_MODULES = (
     *dict.fromkeys(module for module, _ in READ_TARGETS.values()),
 )
 NODE_BUILTINS = {"length": "__length", "size": "__length", "push": "__push"}
-JSON_TEXT_LIMIT = 1_048_576
 JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
-JSON_INTEGER_DIGITS = 4_300
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 
 
@@ -104,7 +103,7 @@ class GuestOperationError(ValueError):
     """A data failure from a valid admitted private operation."""
 
 
-def json_response(operation: str, value: object) -> bytes:
+def json_response(operation: str, value: object, schema: object = None) -> bytes:
     """Use the reference codec and return a bounded private Node reply."""
     from utf.thirsty_lang.module_system import (
         NO_AMBIENT_STDLIB_EXPORTS,
@@ -115,17 +114,26 @@ def json_response(operation: str, value: object) -> bytes:
     namespace = "thirst::json"
     codec = resolve_import(namespace)
     validate_stdlib_exports(namespace, codec)
-    if not {"parse", "stringify"} <= NO_AMBIENT_STDLIB_EXPORTS[namespace]:
+    methods = {"parse", "stringify"}
+    if operation == "json-parse-checked":
+        methods.add("parse_checked")
+    if not methods <= NO_AMBIENT_STDLIB_EXPORTS[namespace]:
         raise ValueError("Portable JSON requires a codec without ambient effects")
     if type(codec) is not dict:
         raise TypeError("reference JSON namespace unavailable")
-    if operation == "json-parse":
-        if type(value) is not str:
+    if operation in ("json-parse", "json-parse-checked"):
+        if type(value) is not str or (
+            operation == "json-parse-checked" and type(schema) is not str
+        ):
             raise ValueError("invalid private JSON parse request")
         try:
             if len(value.encode("utf-8")) > JSON_TEXT_LIMIT:
                 raise ValueError("JSON parse requires text of at most 1 MiB")
-            result = _json_value(codec["parse"](value), encode=True)
+            if operation == "json-parse-checked":
+                parsed = codec["parse_checked"](value, schema)
+            else:
+                parsed = codec["parse"](value)
+            result = _json_value(parsed, encode=True)
         except (ValueError, RecursionError) as error:
             raise GuestOperationError(str(error)) from error
     elif operation == "json-stringify":
@@ -453,6 +461,11 @@ function __json() {
       }
       return __broker('json-parse', {value});
     }, 1)],
+    ['parse_checked', __stdlibFunction((value, schema) => {
+      __textSize(value);
+      __textSize(schema);
+      return __broker('json-parse-checked', {value, schema});
+    }, 2)],
     ['stringify', __stdlibFunction(value => __broker('json-stringify', {value: __encodeJson(value)}), 1)],
     ['get', __stdlibFunction((value, key, fallback = null) => {
       const mapping = __mapping(value);

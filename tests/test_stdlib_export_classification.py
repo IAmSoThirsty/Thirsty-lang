@@ -43,7 +43,8 @@ def test_reviewed_inventory_covers_the_shipped_registry():
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::range"] == {"between"}
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::iter"] == {"unfold"}
     assert "normalize" in NO_AMBIENT_STDLIB_EXPORTS["thirst::text"]
-    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 81
+    assert "parse_checked" in NO_AMBIENT_STDLIB_EXPORTS["thirst::json"]
+    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 82
     assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 44
     assert all(
         isinstance(names, frozenset) for names in NO_AMBIENT_STDLIB_EXPORTS.values()
