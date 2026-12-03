@@ -586,8 +586,10 @@ The first [stdout shield milestone](DEFENSIVE_COMPARTMENTS.md#running-the-first-
 ships in 0.9.1 on the reference and Node hosts. Local development adds a durable
 stdout grant ledger shared by both hosts across restarts and independent
 operator stop for new stdout dispatches. Trusted operators can replace a generation.
-Both hosts refuse retired-generation grants at dispatch. Required audit
-under failure and OS isolation remain open.
+Both hosts refuse retired-generation grants at dispatch. Trusted operators
+can require durable audit per managed run. An archive failure denies a new
+stdout dispatch and leaves independent stop available through the shield ledger.
+OS worker isolation remains open.
 
 1. **Effect types and capability attenuation.** Local development implements
    [exact function effect bounds](GENERAL_PURPOSE_LANGUAGE.md#function-effect-bounds)

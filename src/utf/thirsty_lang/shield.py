@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from threading import Lock
 from typing import BinaryIO
+from uuid import uuid4
 
+from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.authority import AuthorityVerifier, VerifiedAuthority
 from utf.tarl.broker import BrokerDecision
 
@@ -133,8 +135,28 @@ def _ledger_transaction(directory: Path) -> Iterator[sqlite3.Connection]:
                 "CREATE UNIQUE INDEX active_run_generation "
                 "ON run_generations(run_id) WHERE active = 1"
             )
-            db.execute("PRAGMA user_version = 2")
-        elif version != 2:
+        if version in (0, 1, 2):
+            db.execute("ALTER TABLE run_generations ADD COLUMN audit_db TEXT")
+            db.execute(
+                "CREATE TABLE shield_admissions ("
+                "sequence INTEGER PRIMARY KEY, intent_id TEXT NOT NULL UNIQUE, "
+                "run_id TEXT NOT NULL, generation TEXT NOT NULL, "
+                "scope_hash TEXT NOT NULL, "
+                "admitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, "
+                "outcome TEXT NOT NULL DEFAULT 'unknown' "
+                "CHECK (outcome IN ('unknown', 'published')))"
+            )
+            db.execute(
+                "CREATE INDEX shield_run_admissions ON shield_admissions(run_id, sequence)"
+            )
+            db.execute(
+                "CREATE TABLE shield_audit_gaps ("
+                "run_id TEXT PRIMARY KEY, generation TEXT NOT NULL, "
+                "occurrences INTEGER NOT NULL, recorded_at TEXT NOT NULL "
+                "DEFAULT CURRENT_TIMESTAMP) WITHOUT ROWID"
+            )
+            db.execute("PRAGMA user_version = 3")
+        elif version != 3:
             raise ShieldDenied("unsupported shield ledger schema")
         yield db
 
@@ -160,14 +182,57 @@ def _require_unstopped(db: sqlite3.Connection, run_id: str) -> None:
         raise ShieldDenied("shield run stopped by operator")
 
 
-def _active_generation(
-    db: sqlite3.Connection, run_id: str
-) -> tuple[str, str | None] | None:
-    return db.execute(
-        "SELECT generation, previous_generation FROM run_generations "
+@dataclass(frozen=True, slots=True)
+class _Generation:
+    id: str
+    previous: str | None
+    audit_db: str | None
+
+
+def _active_generation(db: sqlite3.Connection, run_id: str) -> _Generation | None:
+    row = db.execute(
+        "SELECT generation, previous_generation, audit_db FROM run_generations "
         "WHERE run_id = ? AND active = 1",
         (run_id,),
     ).fetchone()
+    return _Generation(*row) if row is not None else None
+
+
+def _required_archive(
+    db: sqlite3.Connection, run_id: str, generation: str | None
+) -> str | None:
+    _require_unstopped(db, run_id)
+    active = _active_generation(db, run_id)
+    if (active.id if active is not None else None) != generation:
+        raise ShieldDenied("shield run generation is no longer active")
+    return active.audit_db if active is not None else None
+
+
+def _sqlite_files(path: Path) -> tuple[set[Path], set[tuple[int, int]]]:
+    paths = {
+        base.with_name(base.name + suffix).resolve()
+        for base in {path, path.resolve()}
+        for suffix in ("", "-journal", "-wal", "-shm")
+    }
+    identities = set()
+    for file in paths:
+        try:
+            stat = file.stat()
+        except FileNotFoundError:
+            continue
+        identities.add((stat.st_dev, stat.st_ino))
+    return paths, identities
+
+
+def _audit_path(path: str | Path, directory: Path) -> str:
+    archive = Path(path).resolve()
+    archive_paths, archive_ids = _sqlite_files(archive)
+    ledger_paths, ledger_ids = _sqlite_files(directory / "stdout.sqlite3")
+    if archive_paths & ledger_paths or archive_ids & ledger_ids:
+        raise ShieldDenied(
+            "shield audit archive must be separate from the shield ledger"
+        )
+    return str(archive)
 
 
 def renew_shield_run(
@@ -176,6 +241,7 @@ def renew_shield_run(
     *,
     previous: str | None = None,
     state_dir: str | Path | None = None,
+    audit_db: str | Path | None = None,
 ) -> None:
     """Register or replace the active generation for a trusted operator."""
     _validate_run_id(run_id)
@@ -185,13 +251,21 @@ def renew_shield_run(
     if generation == previous:
         raise ShieldDenied("renewal requires a distinct shield generation")
 
+    directory = _state_directory(state_dir)
     try:
-        with _ledger_transaction(_state_directory(state_dir)) as db:
+        archive = _audit_path(audit_db, directory) if audit_db is not None else None
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ShieldDenied("invalid shield audit archive path") from exc
+
+    try:
+        with _ledger_transaction(directory) as db:
             _require_unstopped(db, run_id)
             active = _active_generation(db, run_id)
-            if active == (generation, previous):
+            if archive is None and active is not None:
+                archive = active.audit_db
+            if active == _Generation(generation, previous, archive):
                 return
-            current = active[0] if active is not None else None
+            current = active.id if active is not None else None
             if previous != current:
                 raise ShieldDenied(
                     "shield renewal does not match the active generation"
@@ -201,9 +275,10 @@ def renew_shield_run(
                 (run_id,),
             )
             cursor = db.execute(
-                "INSERT INTO run_generations (run_id, generation, previous_generation, active) "
-                "VALUES (?, ?, ?, 1) ON CONFLICT(run_id, generation) DO NOTHING",
-                (run_id, generation, previous),
+                "INSERT INTO run_generations "
+                "(run_id, generation, previous_generation, active, audit_db) "
+                "VALUES (?, ?, ?, 1, ?) ON CONFLICT(run_id, generation) DO NOTHING",
+                (run_id, generation, previous, archive),
             )
             if cursor.rowcount != 1:
                 raise ShieldDenied("a retired shield generation cannot be reactivated")
@@ -213,27 +288,109 @@ def renew_shield_run(
         ) from exc
 
 
+@dataclass(frozen=True, slots=True)
+class _AuditIntent:
+    archive: str
+    id: str
+    scope_hash: str
+
+
+def _persist_audit_intent(
+    directory: Path, run_id: str, generation: str, intent: _AuditIntent
+) -> None:
+    try:
+        with TarlAuditArchive(_audit_path(intent.archive, directory)) as archive:
+            archive.store_shield_intent(
+                intent.id, run_id, generation, intent.scope_hash
+            )
+    except (ShieldDenied, OSError, RuntimeError, ValueError, sqlite3.Error) as exc:
+        try:
+            with _ledger_transaction(directory) as db:
+                db.execute(
+                    "INSERT INTO shield_audit_gaps (run_id, generation, occurrences) "
+                    "VALUES (?, ?, 1) ON CONFLICT(run_id) DO UPDATE SET "
+                    "generation = excluded.generation, recorded_at = CURRENT_TIMESTAMP, "
+                    "occurrences = occurrences + (occurrences < ?)",
+                    (run_id, generation, _MAX_REFUSALS),
+                )
+        except (ShieldDenied, OSError, sqlite3.Error):
+            raise ShieldDenied(
+                "required shield audit unavailable; gap unconfirmed"
+            ) from exc
+        raise ShieldDenied("required shield audit unavailable; stdout denied") from exc
+
+
+def shield_audit_report(
+    run_id: str, *, state_dir: str | Path | None = None
+) -> dict[str, object]:
+    """Read operator observations from the ledger without opening the archive."""
+    _validate_run_id(run_id)
+    try:
+        with _ledger_transaction(_state_directory(state_dir)) as db:
+            db.row_factory = sqlite3.Row
+            active = _active_generation(db, run_id)
+            stopped = db.execute(
+                "SELECT 1 FROM stopped_runs WHERE run_id = ?", (run_id,)
+            ).fetchone()
+            admission = db.execute(
+                "SELECT intent_id, generation, scope_hash, admitted_at, outcome "
+                "FROM shield_admissions WHERE run_id = ? ORDER BY sequence DESC LIMIT 1",
+                (run_id,),
+            ).fetchone()
+            unconfirmed = db.execute(
+                "SELECT COUNT(*) FROM shield_admissions WHERE run_id = ? AND outcome = 'unknown'",
+                (run_id,),
+            ).fetchone()[0]
+            gap = db.execute(
+                "SELECT generation, occurrences, recorded_at, "
+                "'required_archive_unavailable' AS reason FROM shield_audit_gaps WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            return {
+                "run_id": run_id,
+                "active_generation": active.id if active is not None else None,
+                "audit_required": active is not None and active.audit_db is not None,
+                "unconfirmed_dispatches": unconfirmed,
+                "stopped": stopped is not None,
+                "last_audited_dispatch": dict(admission)
+                if admission is not None
+                else None,
+                "audit_gap": dict(gap) if gap is not None else None,
+            }
+    except (OSError, sqlite3.Error) as exc:
+        raise ShieldDenied(
+            "shield ledger unavailable; audit report unconfirmed"
+        ) from exc
+
+
 @contextmanager
 def _reserve_grant(
     directory: Path,
     spend_id: bytes,
     run_id: str | None = None,
     generation: str | None = None,
+    audit: _AuditIntent | None = None,
 ) -> Iterator[bool]:
-    """Order the generation and stop checks with the durable spend."""
+    """Order stop, generation, audit, and the durable spend at final admission."""
     with _ledger_transaction(directory) as db:
-        if run_id is not None:
-            _require_unstopped(db, run_id)
-            active = _active_generation(db, run_id)
-            current = active[0] if active is not None else None
-            if current != generation:
-                raise ShieldDenied("shield run generation is no longer active")
+        required = (
+            _required_archive(db, run_id, generation) if run_id is not None else None
+        )
+        if required != (audit.archive if audit is not None else None):
+            raise ShieldDenied("shield stdout has no confirmed required audit intent")
         cursor = db.execute(
             "INSERT INTO spent_stdout (spend_id) VALUES (?) "
             "ON CONFLICT(spend_id) DO NOTHING",
             (spend_id,),
         )
-        yield cursor.rowcount == 1
+        fresh = cursor.rowcount == 1
+        if fresh and audit is not None:
+            db.execute(
+                "INSERT INTO shield_admissions (intent_id, run_id, generation, scope_hash) "
+                "VALUES (?, ?, ?, ?)",
+                (audit.id, run_id, generation, audit.scope_hash),
+            )
+        yield fresh
 
 
 @dataclass(slots=True)
@@ -268,6 +425,7 @@ class _SharedRun:
     outcome: str = "unused"
     # A single adapter slot. Once it owns a record, admission can never reopen.
     admitted: bytes | None = None
+    audit_intent_id: str | None = None
 
 
 class ShieldRun:
@@ -427,11 +585,32 @@ class ShieldRun:
             b"thirsty.shield.stdout.v1\0" + credential_digest + grant.encode("ascii")
         ).digest()
         handed_off = False
+        audit = None
         try:
-            # Wait for the database writer without holding the run or issuer lock.
-            # A refused handoff rolls back the provisional debit.
+            if state.run_id is not None and state.generation is not None:
+                with _ledger_transaction(state.state_dir) as db:
+                    archive = _required_archive(db, state.run_id, state.generation)
+                    if (
+                        archive is not None
+                        and db.execute(
+                            "SELECT 1 FROM spent_stdout WHERE spend_id = ?", (spend_id,)
+                        ).fetchone()
+                    ):
+                        raise ShieldDenied("shield stdout grant already spent")
+                if archive is not None:
+                    # Keep the run, issuer and ledger unlocked during archive I/O.
+                    audit = _AuditIntent(
+                        archive,
+                        uuid4().hex,
+                        hashlib.sha256(grant.encode("ascii")).hexdigest(),
+                    )
+                    _persist_audit_intent(
+                        state.state_dir, state.run_id, state.generation, audit
+                    )
+
+            # A refused handoff rolls back the provisional debit and ledger entry.
             with _reserve_grant(
-                state.state_dir, spend_id, state.run_id, state.generation
+                state.state_dir, spend_id, state.run_id, state.generation, audit
             ) as fresh:
                 with state.lock:
                     self._require_live(grant)
@@ -441,6 +620,7 @@ class ShieldRun:
                         if error is not None:
                             raise ShieldDenied(f"shield credential denied: {error}")
                         state.admitted = record
+                        state.audit_intent_id = audit.id if audit is not None else None
                         state.outcome = "in_flight"
                         handed_off = True
             # Only a confirmed commit allows dispatch() to touch the sink.
@@ -479,6 +659,17 @@ class ShieldRun:
         finally:
             with state.lock:
                 state.outcome = outcome
+        if state.audit_intent_id is not None:
+            try:
+                with _ledger_transaction(state.state_dir) as db:
+                    db.execute(
+                        "UPDATE shield_admissions SET outcome = 'published' WHERE intent_id = ?",
+                        (state.audit_intent_id,),
+                    )
+            except (ShieldDenied, OSError, sqlite3.Error):
+                # The sink confirmed publication. Its durable outcome can remain
+                # unknown when the ledger cannot accept the confirmation.
+                pass
 
     def close(self) -> None:
         self.surrender()

@@ -83,7 +83,11 @@ class TarlAuditArchive:
         self._path = db_path
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
-        self._ensure_schema()
+        try:
+            self._ensure_schema()
+        except (OSError, sqlite3.Error):
+            self.close()
+            raise
 
     # ── Schema ────────────────────────────────────────────────────────────────
 
@@ -178,6 +182,27 @@ class TarlAuditArchive:
             except BaseException:
                 conn.rollback()
                 raise
+
+    def store_shield_intent(
+        self, intent_id: str, run_id: str, generation: str, scope_hash: str
+    ) -> None:
+        """Commit a redacted intent independently of the TARL proof chain."""
+        with self._lock:
+            conn = self._connect()
+            conn.execute("PRAGMA synchronous = EXTRA")
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS shield_dispatch_intents ("
+                    "intent_id TEXT PRIMARY KEY, run_id TEXT NOT NULL, "
+                    "generation TEXT NOT NULL, scope_hash TEXT NOT NULL, "
+                    "recorded_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP) WITHOUT ROWID"
+                )
+                conn.execute(
+                    "INSERT INTO shield_dispatch_intents "
+                    "(intent_id, run_id, generation, scope_hash) VALUES (?, ?, ?, ?)",
+                    (intent_id, run_id, generation, scope_hash),
+                )
 
     # ── Read ──────────────────────────────────────────────────────────────────
 

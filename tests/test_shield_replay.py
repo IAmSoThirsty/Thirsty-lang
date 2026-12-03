@@ -19,6 +19,7 @@ from utf.thirsty_lang.shield import (
     ShieldDenied,
     ShieldRun,
     renew_shield_run,
+    shield_audit_report,
     stdout_grant,
     stop_shield_run,
 )
@@ -54,12 +55,14 @@ def new_run(credential, directory, sink, *, run_id=None, generation=None):
     )
 
 
-def crash_in_sink(credential, directory):
+def crash_in_sink(credential, directory, run_id=None, generation=None):
     class CrashSink(io.BytesIO):
         def write(self, data):
             os._exit(37)
 
-    with new_run(credential, directory, CrashSink()) as run:
+    with new_run(
+        credential, directory, CrashSink(), run_id=run_id, generation=generation
+    ) as run:
         run.dispatch("ready", lambda: True)
 
 
@@ -156,8 +159,8 @@ def test_stop_during_reservation_rolls_back_the_provisional_spend(
     reserve = shield._reserve_grant
 
     @contextmanager
-    def wait_before_handoff(directory, spend_id, run_id, generation):
-        with reserve(directory, spend_id, run_id, generation) as fresh:
+    def wait_before_handoff(directory, spend_id, run_id, generation, audit):
+        with reserve(directory, spend_id, run_id, generation, audit) as fresh:
             reserved.set()
             assert resume.wait(20)
             yield fresh
@@ -186,8 +189,8 @@ def test_uncertain_commit_acknowledgement_never_reaches_sink(
     reserve = shield._reserve_grant
 
     @contextmanager
-    def lose_acknowledgement(directory, spend_id, run_id, generation):
-        with reserve(directory, spend_id, run_id, generation) as fresh:
+    def lose_acknowledgement(directory, spend_id, run_id, generation, audit):
+        with reserve(directory, spend_id, run_id, generation, audit) as fresh:
             yield fresh
         raise sqlite3.OperationalError("lost acknowledgement")
 
@@ -210,6 +213,8 @@ def test_stop_upgrades_previous_ledger_without_losing_spends(credential, tmp_pat
     with closing(sqlite3.connect(ledger)) as db, db:
         db.execute("DROP TABLE stopped_runs")
         db.execute("DROP TABLE run_generations")
+        db.execute("DROP TABLE shield_admissions")
+        db.execute("DROP TABLE shield_audit_gaps")
         db.execute("PRAGMA user_version = 0")
     stopped_id = uuid4().hex
     stop_shield_run(stopped_id, state_dir=tmp_path)
@@ -342,6 +347,8 @@ def test_upgrade_from_stop_ledger_keeps_stops_and_debits(credential, tmp_path):
         old.dispatch("ready", lambda: True)
     with closing(sqlite3.connect(tmp_path / "stdout.sqlite3")) as db, db:
         db.execute("DROP TABLE run_generations")
+        db.execute("DROP TABLE shield_admissions")
+        db.execute("DROP TABLE shield_audit_gaps")
         db.execute("PRAGMA user_version = 1")
 
     renew_shield_run(uuid4().hex, uuid4().hex, state_dir=tmp_path)
@@ -350,3 +357,116 @@ def test_upgrade_from_stop_ledger_keeps_stops_and_debits(credential, tmp_path):
     with new_run(credential, tmp_path, io.BytesIO()) as replay:
         with pytest.raises(ShieldDenied, match="already spent"):
             replay.dispatch("ready", lambda: True)
+
+
+def test_generation_ledger_upgrade_preserves_history_and_stop(credential, tmp_path):
+    run_id, first, current, stopped_id = (uuid4().hex for _ in range(4))
+    renew_shield_run(run_id, first, state_dir=tmp_path)
+    renew_shield_run(run_id, current, previous=first, state_dir=tmp_path)
+    stop_shield_run(stopped_id, state_dir=tmp_path)
+    with new_run(credential, tmp_path, io.BytesIO()) as run:
+        run.dispatch("ready", lambda: True)
+    with closing(sqlite3.connect(tmp_path / "stdout.sqlite3")) as db, db:
+        db.execute("DROP TABLE shield_admissions")
+        db.execute("DROP TABLE shield_audit_gaps")
+        db.execute("ALTER TABLE run_generations DROP COLUMN audit_db")
+        db.execute("PRAGMA user_version = 2")
+
+    report = shield_audit_report(run_id, state_dir=tmp_path)
+    assert report["active_generation"] == current
+    assert report["audit_required"] is False
+    assert shield_audit_report(stopped_id, state_dir=tmp_path)["stopped"] is True
+    with pytest.raises(ShieldDenied, match="retired shield generation"):
+        renew_shield_run(run_id, first, previous=current, state_dir=tmp_path)
+    with new_run(credential, tmp_path, io.BytesIO()) as replay:
+        with pytest.raises(ShieldDenied, match="already spent"):
+            replay.dispatch("ready", lambda: True)
+
+
+def test_audit_archive_must_be_independent_of_ledger(tmp_path):
+    run_id, generation = uuid4().hex, uuid4().hex
+    shield_audit_report(run_id, state_dir=tmp_path)
+    ledger = tmp_path / "stdout.sqlite3"
+    alias = tmp_path / "alias.db"
+    os.link(ledger, alias)
+    sidecar_archive = tmp_path / "with-aliased-sidecar.db"
+    os.link(ledger, sidecar_archive.with_name(sidecar_archive.name + "-journal"))
+    for archive in (
+        ledger,
+        tmp_path / "stdout.sqlite3-journal",
+        alias,
+        sidecar_archive,
+    ):
+        with pytest.raises(ShieldDenied, match="separate from the shield ledger"):
+            renew_shield_run(run_id, generation, state_dir=tmp_path, audit_db=archive)
+    stop_shield_run(run_id, state_dir=tmp_path)
+    assert shield_audit_report(run_id, state_dir=tmp_path)["stopped"] is True
+
+
+def test_archive_sidecar_alias_after_setup_leaves_operator_stop_available(tmp_path):
+    run_id, generation = uuid4().hex, uuid4().hex
+    archive = tmp_path / "archive.db"
+    renew_shield_run(run_id, generation, state_dir=tmp_path, audit_db=archive)
+    os.link(tmp_path / "stdout.sqlite3", tmp_path / "archive.db-journal")
+
+    issuer = AuthorityIssuer("fixture", Ed25519PrivateKey.generate())
+    grant = stdout_grant(SOURCE, SITE, "ready", run_id=run_id, generation=generation)
+    credential = (
+        issuer.issue("worker", [grant], ttl_seconds=600).to_dict(),
+        issuer.public_key_bytes(),
+    )
+    sink = io.BytesIO()
+    with new_run(
+        credential, tmp_path, sink, run_id=run_id, generation=generation
+    ) as run:
+        with pytest.raises(ShieldDenied, match="required shield audit unavailable"):
+            run.dispatch("ready", lambda: True)
+    assert sink.getvalue() == b""
+    assert not archive.exists()
+    stop_shield_run(run_id, state_dir=tmp_path)
+    report = shield_audit_report(run_id, state_dir=tmp_path)
+    assert report["stopped"] is True
+    assert report["last_audited_dispatch"] is None
+    assert report["audit_gap"]["occurrences"] == 1
+
+
+def test_crash_before_sink_confirmation_preserves_unknown_audited_outcome(tmp_path):
+    run_id, generation = uuid4().hex, uuid4().hex
+    renew_shield_run(
+        run_id, generation, state_dir=tmp_path, audit_db=tmp_path / "audit.db"
+    )
+    issuer = AuthorityIssuer("fixture", Ed25519PrivateKey.generate())
+    grant = stdout_grant(SOURCE, SITE, "ready", run_id=run_id, generation=generation)
+    credential = (
+        issuer.issue("worker", [grant], ttl_seconds=600).to_dict(),
+        issuer.public_key_bytes(),
+    )
+    child = multiprocessing.get_context("spawn").Process(
+        target=crash_in_sink, args=(credential, tmp_path, run_id, generation)
+    )
+    child.start()
+    try:
+        child.join(45)
+        assert child.exitcode == 37
+    finally:
+        if child.is_alive():
+            child.terminate()
+            child.join(10)
+        child.close()
+
+    sink = io.BytesIO()
+    with new_run(
+        credential, tmp_path, sink, run_id=run_id, generation=generation
+    ) as restarted:
+        with pytest.raises(ShieldDenied, match="already spent"):
+            restarted.dispatch("ready", lambda: True)
+    assert sink.getvalue() == b""
+    report = shield_audit_report(run_id, state_dir=tmp_path)
+    assert report["last_audited_dispatch"]["outcome"] == "unknown"
+    assert report["unconfirmed_dispatches"] == 1
+    assert report["audit_gap"] is None
+    with closing(sqlite3.connect(tmp_path / "audit.db")) as archive:
+        rows = archive.execute(
+            "SELECT intent_id FROM shield_dispatch_intents"
+        ).fetchall()
+    assert rows == [(report["last_audited_dispatch"]["intent_id"],)]

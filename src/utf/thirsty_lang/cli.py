@@ -357,6 +357,15 @@ def main():
         "--previous", metavar="GENERATION", help="Expected active generation"
     )
 
+    shield_renew.add_argument(
+        "--audit-db", metavar="FILE", help="Require durable shield audit in this archive"
+    )
+
+    shield_report = subparsers.add_parser(
+        "shield-report", help="Report durable shield audit and stop status"
+    )
+    shield_report.add_argument("run_id", metavar="RUN_ID")
+
     # prove
     prove_parser = subparsers.add_parser(
         "prove", help="Emit static proof-obligation report without executing effects"
@@ -469,6 +478,8 @@ def main():
             cmd_shield_stop(args)
         elif args.command == "shield-renew":
             cmd_shield_renew(args)
+        elif args.command == "shield-report":
+            cmd_shield_report(args)
         elif args.command == "prove":
             cmd_prove(args)
         elif args.command == "explain-denial":
@@ -908,6 +919,10 @@ result
         from utf.tarl.archive import TarlAuditArchive
 
         try:
+            if shield is not None:
+                from utf.thirsty_lang.shield import _audit_path, _state_directory
+
+                audit_path = _audit_path(audit_path, _state_directory(None))
             archive = TarlAuditArchive(audit_path)
             resources.callback(archive.close)
         except Exception as exc:
@@ -1411,7 +1426,19 @@ def cmd_shield_renew(args):
     from utf.thirsty_lang.shield import ShieldDenied, renew_shield_run
 
     try:
-        renew_shield_run(args.run_id, args.generation, previous=args.previous)
+        renew_shield_run(
+            args.run_id, args.generation, previous=args.previous, audit_db=args.audit_db
+        )
+    except ShieldDenied as error:
+        print(f"Governance denied: {error}", file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_shield_report(args):
+    from utf.thirsty_lang.shield import ShieldDenied, shield_audit_report
+
+    try:
+        print(json.dumps(shield_audit_report(args.run_id), sort_keys=True))
     except ShieldDenied as error:
         print(f"Governance denied: {error}", file=sys.stderr)
         sys.exit(2)

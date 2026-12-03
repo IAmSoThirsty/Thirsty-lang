@@ -4,9 +4,11 @@ import argparse
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sysconfig
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -240,6 +242,60 @@ def verify_hosts(work: Path, command: list[str], env: dict[str, str]) -> list[st
             results.append(
                 "PASS generation renewal retires unspent grants on both hosts; "
                 "fresh authority remains one-use"
+            )
+            audited, first, generation = (uuid4().hex for _ in range(3))
+            audit_db = work / "missing-archive" / "audit.sqlite3"
+            check(["shield-renew", audited, first, "--audit-db", str(audit_db)], 0, b"")
+            check(["shield-renew", audited, generation, "--previous", first], 0, b"")
+            scope = f"{prefix}:{audited}:{generation}:{record_digest}"
+            token = issue("required-audit", [scope])
+            flags = ["--shield-run-id", audited, "--shield-generation", generation]
+            launches = [
+                [*arguments(host, path, token), *flags] for host in ("run", "run-js")
+            ]
+            for request in launches:
+                denied = check(request, 2, b"")
+                if b"required shield audit unavailable" not in denied.stderr:
+                    raise AssertionError(f"Unexpected audit denial: {denied.stderr!r}")
+            gap = json.loads(check(["shield-report", audited], 0).stdout)
+            if (
+                not gap["audit_required"]
+                or gap["stopped"]
+                or gap["last_audited_dispatch"] is not None
+                or gap["audit_gap"]["occurrences"] != 2
+                or gap["audit_gap"]["generation"] != generation
+                or gap["audit_gap"]["reason"] != "required_archive_unavailable"
+            ):
+                raise AssertionError(f"Unexpected shield audit gap report: {gap!r}")
+            audit_db.parent.mkdir()
+            check(launches[1], 0, b"ready\n")
+            replay = check(launches[0], 2, b"")
+            if b"already spent" not in replay.stderr:
+                raise AssertionError(
+                    f"Unexpected audited replay denial: {replay.stderr!r}"
+                )
+            report = json.loads(check(["shield-report", audited], 0).stdout)
+            dispatch = report["last_audited_dispatch"]
+            if (
+                dispatch["generation"] != generation
+                or dispatch["outcome"] != "published"
+                or report["unconfirmed_dispatches"] != 0
+                or dispatch["scope_hash"]
+                != hashlib.sha256(scope.encode("ascii")).hexdigest()
+                or "ready" in json.dumps(report)
+            ):
+                raise AssertionError(f"Unexpected shield dispatch report: {report!r}")
+            with closing(sqlite3.connect(audit_db)) as db:
+                rows = db.execute(
+                    "SELECT intent_id, run_id, generation, scope_hash FROM shield_dispatch_intents"
+                ).fetchall()
+            if rows != [
+                (dispatch["intent_id"], audited, generation, dispatch["scope_hash"])
+            ]:
+                raise AssertionError(f"Unexpected archived shield intent: {rows!r}")
+            results.append(
+                "PASS required audit survives renewal, blocks both hosts during outage, "
+                "and records redacted publication after recovery"
             )
         results.append(f"PASS {name}: both hosts returned {code} and {output!r}")
     return results
