@@ -153,7 +153,8 @@ def test_node_transport_failure_is_reported_without_worker_output(
         monkeypatch.setattr(
             shield_node,
             "_BOOTSTRAP",
-            bootstrap + "fs.writeSync(2, 'fixture-only worker stderr'); process.exit(17)",
+            bootstrap
+            + "fs.writeSync(2, 'fixture-only worker stderr'); process.exit(17)",
         )
     elif fault == "deadline":
 

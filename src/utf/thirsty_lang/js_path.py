@@ -53,8 +53,7 @@ def path_response(operation: str, args: tuple[str, ...]) -> bytes:
 
 PATH_RUNTIME = (
     f"const __pathLexical = {json.dumps(PATH_LEXICAL)};\n"
-    f"const __pathReads = {json.dumps(PATH_READS)};\n"
-    + r"""
+    f"const __pathReads = {json.dumps(PATH_READS)};\n" + r"""
 function __localPathname(name, values) {
   const windows = process.platform === 'win32';
   const separator = windows ? '\\' : '/';

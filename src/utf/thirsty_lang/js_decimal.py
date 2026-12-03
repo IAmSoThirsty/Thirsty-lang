@@ -13,8 +13,7 @@ from utf.thirsty_lang.decimal_value import (
 DECIMAL_RUNTIME = (
     f"const __decimalDigits = {MAX_DIGITS}, __decimalScale = {MAX_SCALE}, "
     f"__decimalText = {MAX_TEXT}, __decimalMaxSamples = {MAX_SAMPLES};\n"
-    f"const __decimalRoundings = {json.dumps(ROUNDINGS)};\n"
-    + r"""
+    f"const __decimalRoundings = {json.dumps(ROUNDINGS)};\n" + r"""
 const __decimalValues = new WeakMap();
 const __decimalBound = 10n ** BigInt(__decimalDigits);
 function __decimalPow(scale) { return 10n ** BigInt(scale); }

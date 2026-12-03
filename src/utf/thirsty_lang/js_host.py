@@ -267,7 +267,9 @@ def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -
         lock_identity=lock.fingerprint if lock is not None else None,
     )
     try:
-        return _launch_shield(artifact, expected, source, block.span[:2], policy_text, run)
+        return _launch_shield(
+            artifact, expected, source, block.span[:2], policy_text, run
+        )
     except ShieldTransportError:
         return 1
 

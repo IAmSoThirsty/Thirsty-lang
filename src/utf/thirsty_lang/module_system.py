@@ -107,10 +107,29 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     RANGE_MODULE: frozenset({"between"}),
     UNFOLD_MODULE: frozenset({"unfold"}),
     decimal_value.MODULE: frozenset(
-        {"parse", "from_int", "to_int", "divide", "quantize", "format", "sum", "mean", "median"}
+        {
+            "parse",
+            "from_int",
+            "to_int",
+            "divide",
+            "quantize",
+            "format",
+            "sum",
+            "mean",
+            "median",
+        }
     ),
     text_tools.TEXT_MODULE: frozenset(
-        {"split", "join", "replace", "find", "starts_with", "ends_with", "trim", "normalize"}
+        {
+            "split",
+            "join",
+            "replace",
+            "find",
+            "starts_with",
+            "ends_with",
+            "trim",
+            "normalize",
+        }
     ),
     time_tools.TIME_MODULE: frozenset(
         {

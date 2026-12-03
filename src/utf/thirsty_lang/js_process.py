@@ -102,7 +102,9 @@ def run_with_deadline(
             try:
                 written.result(timeout=_remaining_seconds(deadline))
             except TimeoutError as exc:
-                raise ExecutionError("execution stopped: Node deadline exceeded") from exc
+                raise ExecutionError(
+                    "execution stopped: Node deadline exceeded"
+                ) from exc
         return status
 
 

@@ -80,6 +80,10 @@ mypy -p utf
 python -m pytest tests/ -q --cov=utf --cov-report=term-missing --cov-fail-under=90
 ```
 
+The coverage report includes Python subprocesses launched by the tests, such as
+the command-line entry points and the Node host's policy broker. Set up the
+development extra above to get the required coverage integration.
+
 The repository ships `.pre-commit-config.yaml`. Install the development extra
 and run every hook before delivery:
 

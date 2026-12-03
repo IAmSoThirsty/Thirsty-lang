@@ -42,10 +42,10 @@ tarl-lsp = "utf.tarl.lsp:main"
 shadow-thirst = "utf.shadow_thirst.cli:main"
 
 [project.optional-dependencies]
-test = ["pytest>=7.0", "pytest-cov>=4.0"]
+test = ["pytest>=7.0", "pytest-cov>=7.0"]
 dev = [
     "pytest>=7.0",
-    "pytest-cov>=4.0",
+    "pytest-cov>=7.0",
     "black>=23.0",
     "ruff>=0.1.0",
     "mypy>=1.0",
@@ -79,6 +79,7 @@ python_files = ["test_*.py"]
 
 [tool.coverage.run]
 source = ["utf"]
+patch = ["subprocess"]
 
 [tool.coverage.report]
 # Exclude only conventional non-executable markers — never the implemented

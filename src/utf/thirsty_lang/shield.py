@@ -352,9 +352,9 @@ def shield_audit_report(
                 "audit_required": active is not None and active.audit_db is not None,
                 "unconfirmed_dispatches": unconfirmed,
                 "stopped": stopped is not None,
-                "last_audited_dispatch": dict(admission)
-                if admission is not None
-                else None,
+                "last_audited_dispatch": (
+                    dict(admission) if admission is not None else None
+                ),
                 "audit_gap": dict(gap) if gap is not None else None,
             }
     except (OSError, sqlite3.Error) as exc:

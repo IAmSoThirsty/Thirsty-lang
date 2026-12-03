@@ -539,7 +539,10 @@ class Parser:
         self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after loop step")
         body = self._parse_block(loop_depth=self._loop_depth + 1)
         return CStyleForStmt(
-            initializer=init, condition=condition, update=step, body=body,
+            initializer=init,
+            condition=condition,
+            update=step,
+            body=body,
             span=self._span(start),
         )
 
@@ -634,7 +637,8 @@ class Parser:
             if generator:
                 self.errors.append(
                     make_error(
-                        "E901", span=self._span(start),
+                        "E901",
+                        span=self._span(start),
                         detail="Generator declarations support effects clauses only",
                     )
                 )
@@ -690,7 +694,8 @@ class Parser:
                 if isinstance(method, GeneratorDecl):
                     self.errors.append(
                         make_error(
-                            "E901", span=method.span,
+                            "E901",
+                            span=method.span,
                             detail="Declare generators as named functions outside fountains",
                         )
                     )
@@ -1040,7 +1045,11 @@ class Parser:
                     span=expr.span,
                 )
             self.errors.append(
-                make_error("E901", span=expr.span, detail=f"'{operation}' requires an enclosing loop")
+                make_error(
+                    "E901",
+                    span=expr.span,
+                    detail=f"'{operation}' requires an enclosing loop",
+                )
             )
         return ExprStmt(expr=expr, span=self._span(start))
 

@@ -47,10 +47,7 @@ def test_reference_and_node_decimal_division_match_an_independent_oracle(tmp_pat
         assert decimal_value.format_decimal(computed, places, "down") == expected
     run_node_probe(
         tmp_path,
-        "const cases = "
-        + json.dumps(inputs)
-        + ";\n"
-        + r"""
+        "const cases = " + json.dumps(inputs) + ";\n" + r"""
 const assert = require('node:assert/strict');
 const math = __decimalModule();
 const parse = math.get('parse'), divide = math.get('divide'), format = math.get('format');
@@ -287,10 +284,7 @@ def test_decimal_summaries_match_exact_rational_oracle(tmp_path):
 
     run_node_probe(
         tmp_path,
-        "const cases = "
-        + json.dumps(cases)
-        + ";\n"
-        + r"""
+        "const cases = " + json.dumps(cases) + ";\n" + r"""
 const assert = require('node:assert/strict');
 const decimal = __decimalModule();
 const parse = decimal.get('parse'), format = decimal.get('format');

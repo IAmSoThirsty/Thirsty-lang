@@ -76,7 +76,9 @@ def test_run_file(monkeypatch, tmp_path, capsys):
 
 
 @pytest.mark.parametrize("unsafe", [False, True])
-def test_run_result_display_requires_compatibility(monkeypatch, tmp_path, capsys, unsafe):
+def test_run_result_display_requires_compatibility(
+    monkeypatch, tmp_path, capsys, unsafe
+):
     source = write(tmp_path, "p.thirsty", "module m: core\ndrink x = 5\nx")
     options = ["--unsafe-core"] if unsafe else []
     run_cli(monkeypatch, "run", source, *options)

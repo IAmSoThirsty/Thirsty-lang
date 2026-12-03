@@ -85,8 +85,17 @@ _DATA_IMPORTS = {
     "normalize-text": TEXT_MODULE,
     **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
 }
-_FILE_WRITES = {"write-file": WRITE_TARGET_PREFIX, "make-directory": MKDIR_TARGET_PREFIX}
-_PRIVATE_OPS = (*_DATA_IMPORTS, *READ_TARGETS, *CLOCK_TARGETS, *PATH_READS, *_FILE_WRITES)
+_FILE_WRITES = {
+    "write-file": WRITE_TARGET_PREFIX,
+    "make-directory": MKDIR_TARGET_PREFIX,
+}
+_PRIVATE_OPS = (
+    *_DATA_IMPORTS,
+    *READ_TARGETS,
+    *CLOCK_TARGETS,
+    *PATH_READS,
+    *_FILE_WRITES,
+)
 
 
 class _OutputDeadline(TimeoutError):
@@ -239,7 +248,14 @@ def _serve(
         allowed = (
             _PRIVATE_OPS
             if private_json
-            else ("bind", "check-write", "write", "import", "source-import", "check-read-stdin")
+            else (
+                "bind",
+                "check-write",
+                "write",
+                "import",
+                "source-import",
+                "check-read-stdin",
+            )
         )
         if op not in allowed or set(request) != keys:
             raise ValueError("unexpected Node broker request")
@@ -449,7 +465,9 @@ def _serve(
             except _OutputDeadline:
                 return 124
             except (OSError, ValueError):
-                verb = "file publication" if op == "write-file" else "directory creation"
+                verb = (
+                    "file publication" if op == "write-file" else "directory creation"
+                )
                 print(f"Governed Node {verb} failed", file=stderr)
                 return GUEST_OPERATION_FAILED
         if op == "write" or private_json:

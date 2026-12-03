@@ -150,10 +150,7 @@ def test_ordinary_lexical_paths_execute_without_a_broker_round_trip(tmp_path):
     ]
     run_node_probe(
         tmp_path,
-        "const pathCases = "
-        + json.dumps(cases)
-        + ";\n"
-        + r"""
+        "const pathCases = " + json.dumps(cases) + ";\n" + r"""
 const assert = require('node:assert/strict');
 __broker = () => { throw new Error('unexpected pathname broker request'); };
 const operations = __pathModule();
