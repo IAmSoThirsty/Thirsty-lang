@@ -109,7 +109,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
         {"parse", "from_int", "to_int", "divide", "quantize", "format"}
     ),
     text_tools.TEXT_MODULE: frozenset(
-        {"split", "join", "replace", "find", "starts_with", "ends_with", "trim"}
+        {"split", "join", "replace", "find", "starts_with", "ends_with", "trim", "normalize"}
     ),
     time_tools.TIME_MODULE: frozenset(
         {
@@ -234,6 +234,7 @@ def _make_text_module() -> dict:
         "starts_with": text_tools.starts_with,
         "ends_with": text_tools.ends_with,
         "trim": text_tools.trim,
+        "normalize": text_tools.normalize,
     }
 
 

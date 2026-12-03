@@ -1547,9 +1547,9 @@ authority checks. Build proof manifests record the declared pairs in
 ### Literal Unicode text tools
 
 On the reference and governed Node hosts, import `"thirst::text"` for
-portable operations on strings. These functions compare exact Unicode
-scalar sequences. Case, normalization, and grapheme cluster segmentation
-remain separate concerns.
+portable operations on strings. Comparisons use exact Unicode scalar
+sequences. Use `normalize` explicitly when an application needs a standard
+normalization form.
 
 ```thirsty
 import "thirst::text" as text
@@ -1570,6 +1570,7 @@ pour display_row("　alpha|🙂|beta　")
 | `find(value, needle)` | Return the first zero-based Unicode scalar index, or `-1` if absent. The empty needle matches at index zero. |
 | `starts_with(value, prefix)` and `ends_with(value, suffix)` | Return a Boolean for an exact prefix or suffix. An empty prefix or suffix always matches. |
 | `trim(value)` | Remove Unicode 17.0 White_Space scalars from the two ends of a string. Preserve internal spacing and the byte order mark (U+FEFF). |
+| `normalize(value[, form])` | Convert to NFC (the default), NFD, NFKC, or NFKD. Form names are case-sensitive. |
 
 A supplied count must be an Int from 0 to 1,048,576. Omit it to request all
 matches within the resource limits. Each text argument and result is limited
@@ -1580,6 +1581,16 @@ piece processing against its execution step budget.
 Importing the namespace requires TARL admission for `import thirst::text`.
 Subsequent text operations use no ambient resources and can run inside
 `effects []`. A text result sent to stdout still requires `write stdout`.
+
+Normalization uses the Python supervisor's Unicode database on both hosts.
+Node requests normalization over its private data channel under the same
+`import thirst::text` policy. Use the same Python Unicode database version
+when reproducing results across installations, especially for recently
+assigned characters. NFC and NFD preserve canonical equivalence. NFKC and
+NFKD also apply compatibility mappings that can merge distinct spellings.
+Both hosts enforce the 1 MiB UTF-8 limits before and after the operation.
+They refuse more than 30 consecutive nonstarters after the chosen
+decomposition to bound canonical reordering work.
 
 
 ### Calendar dates and UTC timestamps

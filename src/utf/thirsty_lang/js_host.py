@@ -368,7 +368,7 @@ function __broker(op, fields = {}) {
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
-    op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms';
+    op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms' || op === 'normalize-text';
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');

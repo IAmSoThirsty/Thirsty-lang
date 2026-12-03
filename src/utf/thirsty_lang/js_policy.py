@@ -45,6 +45,7 @@ from utf.thirsty_lang.js_stdlib import (
     json_response,
 )
 from utf.thirsty_lang.proof_obligations import derive_context_schema
+from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
 _FIELDS = {
@@ -65,8 +66,12 @@ _STATIC_FUNCTIONS = {
     "ENDS_WITH",
     "MATCHES",
 }
-_JSON_OPS = ("json-parse", "json-stringify")
-_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS, *CLOCK_TARGETS, "write-file")
+_DATA_IMPORTS = {
+    "json-parse": "thirst::json",
+    "json-stringify": "thirst::json",
+    "normalize-text": TEXT_MODULE,
+}
+_PRIVATE_OPS = (*_DATA_IMPORTS, *READ_TARGETS, *CLOCK_TARGETS, "write-file")
 
 
 class _OutputDeadline(TimeoutError):
@@ -212,6 +217,8 @@ def _serve(
                 keys.add("fallback")
             elif op == "write-file":
                 keys.add("text")
+            elif op == "normalize-text":
+                keys.add("form")
         allowed = (
             _PRIVATE_OPS
             if private_json
@@ -254,8 +261,8 @@ def _serve(
             # This request addresses embedded, already verified bytes. Do not
             # resolve or reopen the guest file after comparing the artifact.
             action, target = "import", str(Path(root).joinpath(*parts))
-        elif op in _JSON_OPS:
-            action, target = "import", "thirst::json"
+        elif op in _DATA_IMPORTS:
+            action, target = "import", _DATA_IMPORTS[op]
         elif op in CLOCK_TARGETS:
             operation_module = TIME_MODULE
             action, target = "read", CLOCK_TARGETS[op]
@@ -292,7 +299,7 @@ def _serve(
     if (
         bound is not None
         and op != "bind"
-        and op not in _JSON_OPS
+        and op not in _DATA_IMPORTS
         and (action, target) not in bound
     ):
         print(
@@ -325,7 +332,14 @@ def _serve(
             return 2
         if expired():
             return 124
-        if op in _JSON_OPS:
+        if op == "normalize-text":
+            try:
+                normalized = normalize(request["value"], request["form"])
+                output = json.dumps(normalized, ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(f"Text normalization failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _DATA_IMPORTS:
             try:
                 output = json_response(op, request["value"])
             except GuestOperationError as error:

@@ -11,6 +11,7 @@ from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
 from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
     MAX_TEXT_BYTES,
+    NORMALIZATION_FORMS,
     TEXT_MODULE,
     WHITE_SPACE,
 )
@@ -143,6 +144,7 @@ NODE_STDLIB = (
     TIME_RUNTIME
     + f"const __textMaxBytes = {MAX_TEXT_BYTES}, __textMaxParts = {MAX_PARTS};\n"
     + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
+    + f"const __normalizationForms = {json.dumps(NORMALIZATION_FORMS)};\n"
     + r"""
 function __member(value, name, loc) {
   if (value instanceof Map) return value.has(name) ? value.get(name) : null;
@@ -593,6 +595,15 @@ function __textModule() {
       return value.endsWith(suffix);
     }, 2)],
     ['trim', __stdlibFunction(__trimText, 1)],
+    ['normalize', __stdlibFunction((value, form = 'NFC') => {
+      __textSize(value);
+      if (!__normalizationForms.includes(form)) {
+        throw new TypeError('Expected a Unicode normalization form (NFC, NFD, NFKC, NFKD)');
+      }
+      const normalized = __broker('normalize-text', {value, form});
+      __textSize(normalized);
+      return normalized;
+    }, 1, 2)],
   ]);
 }
 

@@ -1,8 +1,12 @@
-"""Bounded literal operations on Unicode scalar strings."""
+"""Bounded operations on Unicode scalar strings."""
+
+import unicodedata
 
 TEXT_MODULE = "thirst::text"
 MAX_TEXT_BYTES = 1_048_576
 MAX_PARTS = 65_536
+NORMALIZATION_FORMS = ("NFC", "NFD", "NFKC", "NFKD")
+_MAX_NORMALIZATION_NONSTARTERS = 30
 # Unicode 17.0 PropList.txt, White_Space (25 scalar values).
 WHITE_SPACE = (
     "\u0009\u000a\u000b\u000c\u000d\u0020\u0085\u00a0\u1680"
@@ -87,3 +91,29 @@ def ends_with(value: str, suffix: str) -> bool:
 def trim(value: str) -> str:
     text_size(value)
     return value.strip(WHITE_SPACE)
+
+
+def normalize(value: str, form: str = "NFC") -> str:
+    """Normalize text with a bounded canonical reordering window."""
+    text_size(value)
+    if type(form) is not str or form not in NORMALIZATION_FORMS:
+        raise ValueError("Expected a Unicode normalization form (NFC, NFD, NFKC, NFKD)")
+    if value.isascii():
+        return value
+
+    decomposition = "NFKD" if form in ("NFKC", "NFKD") else "NFD"
+    nonstarters = 0
+    # Check single-scalar decompositions before normalizing the whole string.
+    # Bounding a combining run also bounds the work of canonical reordering.
+    for scalar in value:
+        for part in unicodedata.normalize(decomposition, scalar):
+            if unicodedata.combining(part):
+                nonstarters += 1
+                if nonstarters > _MAX_NORMALIZATION_NONSTARTERS:
+                    raise ValueError("Text exceeds the normalization nonstarter limit")
+            else:
+                nonstarters = 0
+
+    result = unicodedata.normalize(form, value)
+    text_size(result)
+    return result

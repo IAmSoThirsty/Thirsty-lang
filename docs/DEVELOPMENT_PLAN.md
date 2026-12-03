@@ -480,8 +480,10 @@ The portable
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix
 checks. Both hosts validate well-formed strings and bound UTF-8 sizes and
 piece counts. The namespace import is governed while the operations can run
-inside an empty function effect bound. Locale-aware transforms, normalization,
-and grapheme segmentation remain open.
+inside an empty function effect bound. The same namespace now offers explicit,
+bounded NFC, NFD, NFKC, and NFKD normalization through the Python supervisor's
+Unicode database on both hosts. Locale-aware transforms and grapheme
+segmentation remain open.
 
 The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid
