@@ -37,6 +37,15 @@ from utf.thirsty_lang.js_input import (
     read_limit,
     text_input,
 )
+from utf.thirsty_lang.js_path import (
+    PATH_LEXICAL,
+    PATH_MODULE,
+    PATH_OPERATIONS,
+    PATH_READS,
+    path_arguments,
+    path_read_target,
+    path_response,
+)
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
     JSON_WIRE_LIMIT,
@@ -71,8 +80,9 @@ _DATA_IMPORTS = {
     "json-parse-checked": "thirst::json",
     "json-stringify": "thirst::json",
     "normalize-text": TEXT_MODULE,
+    **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
 }
-_PRIVATE_OPS = (*_DATA_IMPORTS, *READ_TARGETS, *CLOCK_TARGETS, "write-file")
+_PRIVATE_OPS = (*_DATA_IMPORTS, *READ_TARGETS, *CLOCK_TARGETS, *PATH_READS, "write-file")
 
 
 class _OutputDeadline(TimeoutError):
@@ -264,6 +274,17 @@ def _serve(
             # This request addresses embedded, already verified bytes. Do not
             # resolve or reopen the guest file after comparing the artifact.
             action, target = "import", str(Path(root).joinpath(*parts))
+        elif op in PATH_OPERATIONS:
+            try:
+                pathname_args = path_arguments(op, request["value"])
+            except (TypeError, ValueError):
+                print("Invalid pathname arguments", file=stderr)
+                return GUEST_OPERATION_FAILED
+            if op in PATH_READS:
+                operation_module = PATH_MODULE
+                action, target = "read", path_read_target(op, pathname_args[0])
+            else:
+                action, target = "import", PATH_MODULE
         elif op in _DATA_IMPORTS:
             action, target = "import", _DATA_IMPORTS[op]
         elif op in CLOCK_TARGETS:
@@ -335,7 +356,13 @@ def _serve(
             return 2
         if expired():
             return 124
-        if op == "normalize-text":
+        if op in PATH_OPERATIONS:
+            try:
+                output = path_response(op, pathname_args)
+            except (OSError, TypeError, ValueError):
+                print("Pathname operation failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == "normalize-text":
             try:
                 normalized = normalize(request["value"], request["form"])
                 output = json.dumps(normalized, ensure_ascii=True).encode("ascii")

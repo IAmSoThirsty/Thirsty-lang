@@ -6,6 +6,7 @@ import re
 
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
+from utf.thirsty_lang.js_path import PATH_MODULE, PATH_RUNTIME
 from utf.thirsty_lang.js_time import TIME_RUNTIME
 from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
@@ -23,6 +24,7 @@ NODE_MODULES = (
     DECIMAL_MODULE,
     TIME_MODULE,
     TEXT_MODULE,
+    PATH_MODULE,
     RANGE_MODULE,
     UNFOLD_MODULE,
     "thirst::collections",
@@ -150,6 +152,7 @@ def json_response(operation: str, value: object, schema: object = None) -> bytes
 
 NODE_STDLIB = (
     TIME_RUNTIME
+    + PATH_RUNTIME
     + f"const __textMaxBytes = {MAX_TEXT_BYTES}, __textMaxParts = {MAX_PARTS};\n"
     + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
     + f"const __normalizationForms = {json.dumps(NORMALIZATION_FORMS)};\n"
@@ -624,6 +627,7 @@ const __stdlib = new Map([
   ['thirst::decimal', __decimalModule],
   ['thirst::time', __timeModule],
   ['thirst::text', __textModule],
+  ['thirst::path', __pathModule],
   ['thirst::collections', __collections], ['thirst::json', __json],
   ['thirst::fs', __files], ['thirst::env', __environment],
 ]);

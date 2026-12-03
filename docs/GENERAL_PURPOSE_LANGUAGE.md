@@ -814,6 +814,40 @@ this local demonstration; authenticated identity requires signed credentials
 and hardened configuration. The example's data-validation and policy limits
 are not an OS memory sandbox.
 
+## Pathname operations
+
+Import `thirst::path` on the reference or governed Node host. The operations
+use the host operating system's pathname rules. Windows and POSIX hosts can
+therefore produce different separator or drive text for the same arguments.
+Node computes ordinary lexical paths in-process and delegates Windows drive
+and share spellings to the reference pathname implementation.
+
+| Function | Behavior |
+|---|---|
+| `join(first, ...)` | Join pathname components using the host rules. |
+| `dirname(path)`, `basename(path)` | Return the directory or final pathname component. |
+| `ext(path)` | Return the final extension, including its leading dot when present. |
+| `absolute(path)` | Form an absolute pathname using the host working directory. |
+| `relative(path[, start])` | Form a pathname relative to `start`, which defaults to the host working directory. |
+
+~~~thirsty
+import "thirst::path" as path
+drink report = path.join("reports", "annual.json")
+pour path.basename(report)
+pour path.ext(report)
+~~~
+
+Both hosts require an `import thirst::path` grant. The first four functions
+can run inside `effects []`. The last two also require `read` authorization.
+The target uses the original first argument, such as
+`thirst::path.absolute:.` or `thirst::path.relative:reports/annual.json`.
+An empty first argument uses the bare function target. Reads are also
+subject to any active function effect bound. Node accepts up to 256 inputs
+per call and caps the combined UTF-8 arguments and the result at 1 MiB.
+
+These helpers calculate names. File operations still go through the
+filesystem broker, including its confined-path and symlink checks.
+
 ## Guarded file reads
 
 Save this program as `report.thirsty` and place a UTF-8 file at

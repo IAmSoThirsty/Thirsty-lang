@@ -589,6 +589,11 @@ The functions accept bounded reservoirs or tuples, preserve Decimal precision,
 round only where requested, and charge sample processing and sorting to the
 active run.
 
+The governed Node host now exposes the reference pathname library. Lexical
+operations share the host's pathname rules, while working-directory reads
+keep the same argument-specific authority and function effect bounds.
+The build manifest lists those read targets separately from filesystem access.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.
