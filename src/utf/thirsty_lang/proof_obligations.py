@@ -579,6 +579,26 @@ def extract_proof_obligations(
         governed_module=governed_module,
     )
 
+    if governed_module:
+        from utf.thirsty_lang.shield import release_target
+        from utf.thirsty_lang.shield_profile import (
+            ShieldProfileError,
+            checked_body,
+            module_shield,
+        )
+
+        shield = module_shield(ast)
+        if shield is not None:
+            try:
+                releases = tuple(checked_body(shield).releases.values())
+            except ShieldProfileError:
+                # Invalid shields cannot dispatch any operation.
+                releases = ()
+            capabilities.extend(
+                CapabilityObligation("release", release_target(recipient), "release_to")
+                for _, recipient in releases
+            )
+
     contract_obligations = _contract_obligations(ast)
     required_actions = sorted(
         {c.action for c in capabilities} | {call["name"] for call in governed_calls}

@@ -715,7 +715,7 @@ class Interpreter:
         ast = parser.parse()
         block = module_shield(ast)
         if lexer.errors or parser.errors or block is None:
-            raise ValueError("expected a complete governed stdout shield module")
+            raise ValueError("expected a complete governed shield module")
         if not run.matches(source, block.span[:2]):
             raise ShieldDenied("shield source or site does not match the run")
         return self._interpret_bound(ast, mode, False, run)
@@ -2199,10 +2199,10 @@ class Interpreter:
 
         body = checked_body(block)
 
-        def authorize():
+        def authorize(action="write", target="stdout"):
             if self._verified_authority is not run.authority:
                 raise ShieldDenied("shield holder does not match interpreter authority")
-            self._gate_capability("write", "stdout")
+            self._gate_capability(action, target)
 
         previous = self.env
         self.env = previous.enter_scope()
@@ -2217,6 +2217,13 @@ class Interpreter:
                         raise ShieldDenied("shield stdout requires a signed grant")
                     run.check(public_record(stmt), authorize)
                     run.dispatch(self._evaluate(stmt.value), authorize)
+                elif id(stmt) in body.releases:
+                    if run is None:
+                        raise ShieldDenied("shield release requires a supervised run")
+                    binding, recipient = body.releases[id(stmt)]
+                    run.release(
+                        binding, recipient, lambda target: authorize("release", target)
+                    )
                 elif run is not None:
                     # The shared profile admits only the holder's surrender() here.
                     run.surrender()

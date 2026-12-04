@@ -653,6 +653,9 @@ operator stop for new stdout dispatches. Trusted operators can replace a generat
 Both hosts refuse retired-generation grants at dispatch. Trusted operators
 can require durable audit per managed run. An archive failure denies a new
 stdout dispatch and leaves independent stop available through the shield ledger.
+The embedding shield supervisor can also release a bounded, opaque input
+through a named recipient adapter after checking the signed scope and the TARL
+release policy. Reference and Node share durable admission for this path.
 OS worker isolation remains open.
 
 1. **Effect types and capability attenuation.** Local development implements

@@ -509,7 +509,7 @@ def run_shield(
         ast, errors, source = _check_source(read_locked_source(entry, lock))
     block = module_shield(ast)
     if errors or block is None:
-        raise ValueError("expected a checked governed stdout shield module")
+        raise ValueError("expected a checked governed shield module")
     if context_schema is not None:
         context_schema = ContextSchema.from_dict(context_schema.to_dict())
     expected = _compile_governed_js(
@@ -562,15 +562,22 @@ def _launch_shield(
             runtime, authority=run.authority, require_authenticated=True
         )
 
-        def authorize():
+        def authorize(action="write", target="stdout"):
             try:
-                broker.require("write", "stdout")
+                broker.require(action, target)
             except CapabilityDenied as denial:
                 raise ShieldDenied(
-                    f"write stdout ({denial.decision.verdict.value})"
+                    f"{action} {target} ({denial.decision.verdict.value})"
                 ) from denial
 
-        return invoke_node(node, code, run, authorize, env)
+        return invoke_node(
+            node,
+            code,
+            run,
+            authorize,
+            env,
+            authorize_release=lambda target: authorize("release", target),
+        )
     finally:
         runtime.shutdown()
 

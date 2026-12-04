@@ -1490,7 +1490,9 @@ containing a single `shield` block has a signed, one-use stdout profile on both
 hosts. Build it with a policy and run it with `--authority-token` and
 `--authority-key-file`. Its manifest lists the source, block and record grant
 scopes. The holder can call `surrender()` and the embedding host can stop
-further dispatch. Use the reference interpreter for durable proofs or imports.
+further dispatch. In local development, the embedding supervisor can bind
+an opaque input and route it to a named recipient with a signed release grant
+and a TARL release policy. See [opaque shield inputs](DEFENSIVE_COMPARTMENTS.md#opaque-inputs-and-recipient-specific-release).
 Compatibility builds require explicit `--allow-governance-loss` and reject shields.
 
 The manifest is mandatory and is persisted before executable output or

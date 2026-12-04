@@ -110,9 +110,74 @@ The default limit, `None`, counts refusals and leaves a valid grant available. A
 
 A refusal counts when policy denies or raises during a check or dispatch and the handle is still live in that run. The counter saturates at `2**63 - 1`. Invalid records, invalid credentials, and results arriving after surrender, stop, or admission in that run add nothing. The Node host rechecks the worker and its deadline when the policy callback returns or raises. A closed channel cannot charge a sibling. The cutoff prevents a pending approval from publishing. An admitted write can finish, with its outcome reported as `published` or `unknown`.
 
+## Opaque inputs and recipient-specific release
+
+An embedding supervisor can supply a bounded UTF-8 record under a literal input
+name. Inside a sealed shield, `sealed_input` refers to that record without
+loading the bytes into the guest. An immutable alias preserves the reference.
+Use `release_to` with a literal recipient and one of those references.
+
+```thirsty
+module report_status: governed
+shield {
+    drink report = sealed_input("status")
+    drink alias = report
+    release_to("reviewer", alias)
+}
+```
+
+The compiler resolves these references before execution. The reference and
+Node guest receive no record bytes. The Node request contains only the two
+public selectors, and the host returns an acknowledgement. Protected
+references cannot be printed, used in arithmetic or conditions, placed in a
+collection, returned, or passed to a general callable. A shield input name or
+recipient is 1 to 64 lowercase ASCII characters, begins with a letter, and
+can contain digits, hyphens and underscores. Treat names as public metadata.
+`stdout` is reserved for literal public records.
+
+### Configure a release
+
+In the trusted supervisor, create a `ShieldInput` for each record and register
+a run and generation with `renew_shield_run`. `ShieldInput` generates a private
+random nonce. Retain the same immutable bytes and nonce in trusted storage if
+you need to recover the same grant after restart. Issue the claim using
+`release_grant(source, site, "status", "reviewer", value, run_id=run_id,
+generation=generation)`. The exact scope binds source, block, run, generation,
+input name, recipient and the privately salted record commitment. The scope
+contains neither the plaintext nor the nonce. Use the usual independently
+trusted Ed25519 verifier.
+
+Supply `inputs={"status": value}` and `recipients={"reviewer": reviewer_sink}`
+to `ShieldRun`, alongside the same run ID, generation and trusted state
+directory. The supervisor selects and is responsible for binding each name to
+the intended recipient's binary sink. The guest cannot open or select a
+filesystem or network destination. Release writes the original bounded UTF-8
+record with its trailing line feed. The host does not pass the contents to TARL.
+For this example, the policy is:
+
+```tarl
+when authority_authenticated == true and action == "release" and target == "shield-recipient:reviewer" => ALLOW
+when true => DENY
+```
+
+On reference, attach that policy and verified claim to the interpreter as for
+stdout, then use `interpret_shield`. On Node, build the source with the policy
+and use `js_host.run_shield` with the configured handle. The command-line
+launchers provide a stdout sink. Recipient routing is configured through the
+embedding API. The build manifest lists the input and recipient selectors and
+the required TARL capability.
+
+The release uses the same single publication slot per live supervisor,
+surrender, operator stop, generation checks, required audit, and durable
+one-use admission as stdout. A rejected policy or unavailable required archive
+leaves the grant unspent. If the sink cannot confirm the whole record and its
+flush, the grant stays spent with an unknown outcome. Keep the nonce, record
+and recipient adapter under the supervisor's control. The profile provides no
+general-purpose label propagation or OS isolation.
+
 ## Design for later milestones
 
-The following design extends the implemented stdout profile to other workers, effects and recovery paths.
+The following design extends the implemented shield profile to other workers, effects and recovery paths.
 
 ### Authority follows the work
 
@@ -166,5 +231,5 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
 2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation, invalidate its unspent grants, and require durable audit before dispatch. Operator stop remains available during an audit archive outage when the shield ledger is available. OS worker isolation is a later milestone.
-3. Add labeled inputs and recipient-specific release, then the bounded peer-report channel and one read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
+3. **Local development.** Opaque reference labels and recipient-specific release are available through a managed shield supervisor. Next, add the bounded peer-report channel and one read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
 4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.

@@ -72,7 +72,12 @@ from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
-from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
+from utf.thirsty_lang.shield_profile import (
+    ShieldBody,
+    checked_body,
+    module_shield,
+    public_record,
+)
 from utf.thirsty_lang.source_limits import (
     check_source_text,
     normalize_source,
@@ -2425,19 +2430,19 @@ function __binary(op, a, b) {
 
 
 def _shield_javascript(
-    body: BlockStmt, policy: str, *, context_schema: ContextSchema | None = None
+    body: ShieldBody, policy: str, *, context_schema: ContextSchema | None = None
 ) -> str:
     import hashlib
 
     from utf.thirsty_lang.js_policy import validate_js_policy
-    from utf.thirsty_lang.shield_node import JS_CHANNEL
+    from utf.thirsty_lang.shield_node import JS_CHANNEL, JS_RELEASE_CHANNEL
 
     validate_js_policy(policy, context_schema=context_schema)
     digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
         _JS_PRIMITIVES,
-        JS_CHANNEL,
+        JS_RELEASE_CHANNEL if body.releases else JS_CHANNEL,
     ]
     if context_schema is not None:
         lines.insert(
@@ -2449,6 +2454,9 @@ def _shield_javascript(
         elif isinstance(stmt, PourStmt):
             text = json.dumps(public_record(stmt))
             lines.extend([f"__shield('check', {text});", f"__shield('write', {text});"])
+        elif id(stmt) in body.releases:
+            selectors = json.dumps("\0".join(body.releases[id(stmt)]))
+            lines.append(f"__shield('release', {selectors});")
         else:
             lines.append("__shield('surrender');")
     return "\n".join(lines)
@@ -3677,13 +3685,14 @@ def _emit_manifest(
         )
         block = module_shield(ast)
         if block is not None:
-            from utf.thirsty_lang.shield import stdout_grant
+            from utf.thirsty_lang.shield import release_target, stdout_grant
 
+            body = checked_body(block)
             site = block.span[:2]
             grants = sorted(
                 {
                     stdout_grant(source, site, public_record(stmt))
-                    for stmt in checked_body(block).statements
+                    for stmt in body.statements
                     if isinstance(stmt, PourStmt)
                 }
             )
@@ -3699,6 +3708,16 @@ def _emit_manifest(
                     "max_publications_per_run": 1,
                 },
             )
+            if body.releases:
+                selectors = sorted(set(body.releases.values()))
+                manifest["build"]["shield"]["releases"] = [
+                    {"input": binding, "recipient": recipient}
+                    for binding, recipient in selectors
+                ]
+                manifest["build"]["supported_effects"].extend(
+                    {"action": "release", "target": release_target(recipient)}
+                    for recipient in sorted({recipient for _, recipient in selectors})
+                )
     # Backward-compatible policy envelope retained for existing consumers.
     manifest["governance_policy"] = {
         "tarl": {

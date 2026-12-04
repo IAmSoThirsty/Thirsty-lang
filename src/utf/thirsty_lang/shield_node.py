@@ -8,7 +8,12 @@ from contextlib import suppress
 from threading import Event, Timer
 from time import monotonic
 
-from utf.thirsty_lang.shield import MAX_RECORD_BYTES, ShieldDenied, ShieldRun
+from utf.thirsty_lang.shield import (
+    MAX_RECORD_BYTES,
+    ShieldDenied,
+    ShieldRun,
+    _valid_release_name,
+)
 
 _MAX_CODE_BYTES = 8 * 1024 * 1024
 _MAX_REQUESTS = 1024
@@ -45,13 +50,13 @@ new (require('node:module').Module)('thirsty-shield')._compile(code, 'thirsty-sh
 
 # Frame layout: one operation byte, two big-endian length bytes, UTF-8
 # payload without the final LF. A one-byte acknowledgement follows each frame.
-JS_CHANNEL = r"""
+_CHANNEL_TEMPLATE = r"""
 function __shield(op, text) {
   const exchange = globalThis[Symbol.for('thirsty.shield.exchange.v1')];
   if (typeof exchange !== 'function') {
     throw Object.assign(new Error('Governance denied: private shield channel required'), {status: 2});
   }
-  const id = op === 'check' ? 1 : op === 'write' ? 2 : op === 'surrender' ? 3 : 0;
+  const id = op === 'check' ? 1 : op === 'write' ? 2 : op === 'surrender' ? 3 : /*__RELEASE_OPCODE__*/0;
   if (!id || (id === 3 ? text !== undefined : typeof text !== 'string')) {
     throw Error('invalid shield operation');
   }
@@ -72,7 +77,11 @@ function __shield(op, text) {
   }
 }
 """
-JS_CHANNEL = f"const __shieldLimit = {MAX_RECORD_BYTES};\n" + JS_CHANNEL
+_CHANNEL_TEMPLATE = f"const __shieldLimit = {MAX_RECORD_BYTES};\n" + _CHANNEL_TEMPLATE
+JS_CHANNEL = _CHANNEL_TEMPLATE.replace("/*__RELEASE_OPCODE__*/", "")
+JS_RELEASE_CHANNEL = _CHANNEL_TEMPLATE.replace(
+    "/*__RELEASE_OPCODE__*/", "op === 'release' ? 4 : "
+)
 
 
 class ShieldTransportError(Exception):
@@ -85,6 +94,8 @@ def invoke_node(
     run: ShieldRun,
     authorize: Callable[[], object],
     env: Mapping[str, str],
+    *,
+    authorize_release: Callable[[str], object] | None = None,
 ) -> int:
     """Execute caller-verified bytes with private child stdio and bounded frames."""
     if type(code) is not bytes or len(code) > _MAX_CODE_BYTES:
@@ -118,9 +129,9 @@ def invoke_node(
 
     deadline = monotonic() + _TIMEOUT_SECONDS
 
-    def authorize_live() -> object:
+    def authorize_live(authorizer: Callable[..., object], *args: str) -> object:
         try:
-            return authorize()
+            return authorizer(*args)
         finally:
             # A late policy result can neither publish nor count against a sibling.
             if monotonic() >= deadline or child.poll() is not None:
@@ -159,7 +170,7 @@ def invoke_node(
                 op = header[0]
                 size = int.from_bytes(header[1:], "big")
                 if (
-                    op not in (1, 2, 3)
+                    op not in (1, 2, 3, 4)
                     or size >= MAX_RECORD_BYTES
                     or (op == 3 and size)
                 ):
@@ -170,12 +181,28 @@ def invoke_node(
                 if op == 3:
                     # A voluntary surrender is for the guest's actual lineage.
                     run.surrender()
+                elif op == 4:
+                    names = payload.decode("ascii").split("\0")
+                    if (
+                        authorize_release is None
+                        or len(names) != 2
+                        or not all(_valid_release_name(name) for name in names)
+                        or names[1] == "stdout"
+                    ):
+                        raise ShieldTransportError(
+                            "invalid Node shield release selectors"
+                        )
+                    channel.release(
+                        names[0],
+                        names[1],
+                        lambda target: authorize_live(authorize_release, target),
+                    )
                 else:
                     text = payload.decode("utf-8")
                     if op == 1:
-                        channel.check(text, authorize_live)
+                        channel.check(text, lambda: authorize_live(authorize))
                     else:
-                        channel.dispatch(text, authorize_live)
+                        channel.dispatch(text, lambda: authorize_live(authorize))
                 child.stdin.write(b"\x00")
                 child.stdin.flush()
         except ShieldDenied:

@@ -29,7 +29,7 @@ checker, a type system, and a formatter.
 | `glass f(x) requires P ensures Q invariant I { … }` | governed function (§2) |
 | `fountain C { field: T  glass init(self){…}  glass m(self,…){…} }` | class with fields, constructor, methods |
 | `enum`, `struct` | nominal enum values and typed mutable struct fields |
-| `shield` | one-use signed stdout grant for a standalone governed module on the reference and Node hosts |
+| `shield` | one-use signed stdout or named-recipient release for a standalone governed module on the reference and Node hosts |
 | `interface`, `sanitize`, `armor`, `detect`, `defend` | reserved; execution reports unsupported semantics |
 | `symbol`, `morph` | symbolic binding / transformation forms; no implied security guarantee |
 

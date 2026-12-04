@@ -1,4 +1,4 @@
-"""Trusted supervisor and durable one-use admission for signed stdout records."""
+"""Trusted supervisor and durable one-use admission for shield publications."""
 
 from __future__ import annotations
 
@@ -6,10 +6,11 @@ import hashlib
 import os
 import re
 import sqlite3
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import InitVar, dataclass, field
 from pathlib import Path
+from secrets import token_bytes
 from threading import Lock
 from typing import BinaryIO
 from uuid import uuid4
@@ -28,12 +29,7 @@ class ShieldDenied(Exception):
     """The supervisor refused an operation or cannot confirm its publication."""
 
 
-def _grant_prefix(
-    source: str,
-    site: tuple[int, int],
-    run_id: str | None = None,
-    generation: str | None = None,
-) -> str:
+def _site_binding(source: str, site: tuple[int, int]) -> str:
     if (
         type(source) is not str
         or type(site) is not tuple
@@ -43,7 +39,16 @@ def _grant_prefix(
         raise ValueError("shield requires source text and a one-based line and column")
     normalized = source.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
     digest = hashlib.sha256(normalized).hexdigest()
-    site_binding = f"{digest}:{site[0]}:{site[1]}:"
+    return f"{digest}:{site[0]}:{site[1]}:"
+
+
+def _grant_prefix(
+    source: str,
+    site: tuple[int, int],
+    run_id: str | None = None,
+    generation: str | None = None,
+) -> str:
+    site_binding = _site_binding(source, site)
     if generation is not None:
         return f"shield:v2:write:stdout:{site_binding}{run_id}:{generation}:"
     return f"shield:v1:write:stdout:{site_binding}"
@@ -72,6 +77,70 @@ def stdout_grant(
     _validate_run_binding(run_id, generation)
     prefix = _grant_prefix(source, site, run_id, generation)
     return prefix + hashlib.sha256(_record(text)).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class ShieldInput:
+    """Supervisor-owned UTF-8 payload and private salt for its grant commitment."""
+
+    text: InitVar[str]
+    nonce: bytes = field(default_factory=lambda: token_bytes(32), repr=False)
+    record: bytes = field(init=False, repr=False)
+
+    def __post_init__(self, text: str) -> None:
+        if type(self.nonce) is not bytes or len(self.nonce) != 32:
+            raise ValueError("shield input nonce must be exactly 32 private bytes")
+        object.__setattr__(self, "record", _record(text))
+
+
+def _valid_release_name(value: object) -> bool:
+    return (
+        type(value) is str and re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", value) is not None
+    )
+
+
+def release_target(recipient: str) -> str:
+    """Return the exact TARL target for a named, supervisor-configured recipient."""
+    if not _valid_release_name(recipient) or recipient == "stdout":
+        raise ValueError("invalid shield release recipient")
+    return f"shield-recipient:{recipient}"
+
+
+def _release_scope(
+    site: str,
+    binding: str,
+    recipient: str,
+    value: ShieldInput,
+    run_id: str,
+    generation: str,
+) -> str:
+    if not _valid_release_name(binding) or type(value) is not ShieldInput:
+        raise ValueError("invalid sealed shield input")
+    release_target(recipient)
+    digest = hashlib.sha256(
+        b"thirsty.shield.input.v1\0" + value.nonce + value.record
+    ).hexdigest()
+    return (
+        f"shield:v3:release:{site}{run_id}:{generation}:{binding}:{recipient}:{digest}"
+    )
+
+
+def release_grant(
+    source: str,
+    site: tuple[int, int],
+    binding: str,
+    recipient: str,
+    value: ShieldInput,
+    *,
+    run_id: str,
+    generation: str,
+) -> str:
+    """Bind a managed release to exact bytes, source, generation and recipient."""
+    _validate_run_id(run_id)
+    _validate_generation(generation)
+    return _release_scope(
+        _site_binding(source, site), binding, recipient, value, run_id, generation
+    )
 
 
 def _state_directory(state_dir: str | Path | None) -> Path:
@@ -296,7 +365,7 @@ class _AuditIntent:
 
 
 def _persist_audit_intent(
-    directory: Path, run_id: str, generation: str, intent: _AuditIntent
+    directory: Path, run_id: str, generation: str, intent: _AuditIntent, kind: str
 ) -> None:
     try:
         with TarlAuditArchive(_audit_path(intent.archive, directory)) as archive:
@@ -317,7 +386,7 @@ def _persist_audit_intent(
             raise ShieldDenied(
                 "required shield audit unavailable; gap unconfirmed"
             ) from exc
-        raise ShieldDenied("required shield audit unavailable; stdout denied") from exc
+        raise ShieldDenied(f"required shield audit unavailable; {kind} denied") from exc
 
 
 def shield_audit_report(
@@ -377,7 +446,7 @@ def _reserve_grant(
             _required_archive(db, run_id, generation) if run_id is not None else None
         )
         if required != (audit.archive if audit is not None else None):
-            raise ShieldDenied("shield stdout has no confirmed required audit intent")
+            raise ShieldDenied("shield has no confirmed required audit intent")
         cursor = db.execute(
             "INSERT INTO spent_stdout (spend_id) VALUES (?) "
             "ON CONFLICT(spend_id) DO NOTHING",
@@ -413,23 +482,26 @@ class ShieldStatus:
 @dataclass(slots=True)
 class _SharedRun:
     prefix: str
+    site: str
     authority: VerifiedAuthority | None
     sink: BinaryIO
     policy_refusal_limit: int | None
     state_dir: Path
     run_id: str | None
     generation: str | None
+    inputs: dict[str, ShieldInput]
+    recipients: dict[str, BinaryIO]
     policy_refusals: int = 0
     lock: Lock = field(default_factory=Lock)
     stopped: bool = False
     outcome: str = "unused"
     # A single adapter slot. Once it owns a record, admission can never reopen.
-    admitted: bytes | None = None
+    admitted: bool = False
     audit_intent_id: str | None = None
 
 
 class ShieldRun:
-    """Host-owned handle with one shared stdout grant and an optional refusal limit."""
+    """Host-owned handle with one shared publication slot and optional refusal limit."""
 
     __slots__ = ("_shared", "_lineage")
 
@@ -444,6 +516,8 @@ class ShieldRun:
         state_dir: str | Path | None = None,
         run_id: str | None = None,
         generation: str | None = None,
+        inputs: Mapping[str, ShieldInput] | None = None,
+        recipients: Mapping[str, BinaryIO] | None = None,
     ) -> None:
         if policy_refusal_limit is not None and (
             type(policy_refusal_limit) is not int
@@ -453,14 +527,37 @@ class ShieldRun:
                 "policy_refusal_limit must be a positive signed 64-bit integer"
             )
         _validate_run_binding(run_id, generation)
+        if (inputs or recipients) and generation is None:
+            raise ValueError("sealed inputs require a managed shield generation")
+        if (inputs is not None and len(inputs) > 64) or (
+            recipients is not None and len(recipients) > 64
+        ):
+            raise ValueError("shield input or recipient limit exceeded")
+        protected = dict(inputs) if inputs is not None else {}
+        routes = dict(recipients) if recipients is not None else {}
+        for name, value in protected.items():
+            if not _valid_release_name(name) or type(value) is not ShieldInput:
+                raise ValueError("invalid sealed shield input")
+        for name, endpoint in routes.items():
+            release_target(name)
+            if (
+                endpoint is sink
+                or not callable(getattr(endpoint, "write", None))
+                or not callable(getattr(endpoint, "flush", None))
+            ):
+                raise ValueError("shield recipient requires a separate binary sink")
+        site_binding = _site_binding(source, site)
         self._shared = _SharedRun(
             _grant_prefix(source, site, run_id, generation),
+            site_binding,
             authority if AuthorityVerifier.is_verified(authority) else None,
             sink,
             policy_refusal_limit,
             _state_directory(state_dir),
             run_id,
             generation,
+            protected,
+            routes,
         )
         self._lineage = _Lineage()
 
@@ -518,7 +615,7 @@ class ShieldRun:
         with self._shared.lock:
             self._shared.stopped = True
 
-    def _require_live(self, grant: str) -> None:
+    def _require_live(self, grant: str, kind: str) -> None:
         """Called with the shared lock held."""
         state = self._shared
         if state.stopped:
@@ -528,27 +625,22 @@ class ShieldRun:
             if lineage.surrendered:
                 raise ShieldDenied("shield grant surrendered")
             lineage = lineage.parent
-        if state.admitted is not None:
-            raise ShieldDenied("shield stdout grant already spent")
+        if state.admitted:
+            raise ShieldDenied(f"shield {kind} grant already spent")
         authority = state.authority
         if authority is None or authority.expires_at is None:
             raise ShieldDenied("shield requires a verified, expiring credential")
         if authority.authorization_error(None) is not None:
             raise ShieldDenied("shield credential is no longer valid")
         if not authority.has_grant(grant):
-            raise ShieldDenied("shield credential has no grant for this stdout record")
+            raise ShieldDenied(f"shield credential has no grant for this {kind} record")
 
     def _authorize(
-        self, text: str, authorize: Callable[[], object], *, dispatch: bool
-    ) -> bytes:
-        try:
-            record = _record(text)
-        except ValueError as exc:
-            raise ShieldDenied("invalid shield stdout record") from exc
+        self, grant: str, authorize: Callable[[], object], *, dispatch: bool, kind: str
+    ) -> None:
         state = self._shared
-        grant = state.prefix + hashlib.sha256(record).hexdigest()
         with state.lock:
-            self._require_live(grant)
+            self._require_live(grant, kind)
         # Proof evaluation can pause or reenter the supervisor. Stop and
         # surrender stay available, and the result cannot reserve a future use.
         try:
@@ -559,19 +651,18 @@ class ShieldRun:
                 or (isinstance(decision, BrokerDecision) and decision.allowed)
             )
         except Exception as exc:
-            self._record_policy_refusal(grant)
-            raise ShieldDenied("stdout policy denied the shield operation") from exc
+            self._record_policy_refusal(grant, kind)
+            raise ShieldDenied(f"{kind} policy denied the shield operation") from exc
         if not allowed:
-            self._record_policy_refusal(grant)
-            raise ShieldDenied("stdout policy denied the shield operation")
+            self._record_policy_refusal(grant, kind)
+            raise ShieldDenied(f"{kind} policy denied the shield operation")
         if dispatch:
-            self._admit(grant, record)
+            self._admit(grant, kind)
         else:
             with state.lock:
-                self._require_live(grant)
-        return record
+                self._require_live(grant, kind)
 
-    def _admit(self, grant: str, record: bytes) -> None:
+    def _admit(self, grant: str, kind: str) -> None:
         state = self._shared
         authority = state.authority
         credential_digest = (
@@ -582,7 +673,9 @@ class ShieldRun:
                 "shield requires a verified credential for durable admission"
             )
         spend_id = hashlib.sha256(
-            b"thirsty.shield.stdout.v1\0" + credential_digest + grant.encode("ascii")
+            f"thirsty.shield.{kind}.v1\0".encode("ascii")
+            + credential_digest
+            + grant.encode("ascii")
         ).digest()
         handed_off = False
         audit = None
@@ -596,7 +689,7 @@ class ShieldRun:
                             "SELECT 1 FROM spent_stdout WHERE spend_id = ?", (spend_id,)
                         ).fetchone()
                     ):
-                        raise ShieldDenied("shield stdout grant already spent")
+                        raise ShieldDenied(f"shield {kind} grant already spent")
                 if archive is not None:
                     # Keep the run, issuer and ledger unlocked during archive I/O.
                     audit = _AuditIntent(
@@ -605,7 +698,7 @@ class ShieldRun:
                         hashlib.sha256(grant.encode("ascii")).hexdigest(),
                     )
                     _persist_audit_intent(
-                        state.state_dir, state.run_id, state.generation, audit
+                        state.state_dir, state.run_id, state.generation, audit, kind
                     )
 
             # A refused handoff rolls back the provisional debit and ledger entry.
@@ -613,13 +706,13 @@ class ShieldRun:
                 state.state_dir, spend_id, state.run_id, state.generation, audit
             ) as fresh:
                 with state.lock:
-                    self._require_live(grant)
+                    self._require_live(grant, kind)
                     if not fresh:
-                        raise ShieldDenied("shield stdout grant already spent")
+                        raise ShieldDenied(f"shield {kind} grant already spent")
                     with AuthorityVerifier.admission_guard(authority) as error:
                         if error is not None:
                             raise ShieldDenied(f"shield credential denied: {error}")
-                        state.admitted = record
+                        state.admitted = True
                         state.audit_intent_id = audit.id if audit is not None else None
                         state.outcome = "in_flight"
                         handed_off = True
@@ -629,32 +722,71 @@ class ShieldRun:
                 with state.lock:
                     state.outcome = "unknown"
             raise ShieldDenied(
-                "shield spend ledger unavailable; stdout denied"
+                f"shield spend ledger unavailable; {kind} denied"
             ) from exc
 
-    def _record_policy_refusal(self, grant: str) -> None:
+    def _record_policy_refusal(self, grant: str, kind: str) -> None:
         state = self._shared
         with state.lock:
             # A late callback from a revoked or spent handle cannot stop its peers.
-            self._require_live(grant)
+            self._require_live(grant, kind)
             state.policy_refusals = min(state.policy_refusals + 1, _MAX_REFUSALS)
             if state.policy_refusals == state.policy_refusal_limit:
                 state.stopped = True
 
+    def _stdout_request(self, text: str) -> tuple[str, bytes]:
+        try:
+            record = _record(text)
+        except ValueError as exc:
+            raise ShieldDenied("invalid shield stdout record") from exc
+        return self._shared.prefix + hashlib.sha256(record).hexdigest(), record
+
     def check(self, text: str, authorize: Callable[[], object]) -> None:
-        self._authorize(text, authorize, dispatch=False)
+        grant, _ = self._stdout_request(text)
+        self._authorize(grant, authorize, dispatch=False, kind="stdout")
 
     def dispatch(self, text: str, authorize: Callable[[], object]) -> None:
-        record = self._authorize(text, authorize, dispatch=True)
+        grant, record = self._stdout_request(text)
+        self._authorize(grant, authorize, dispatch=True, kind="stdout")
+        self._publish(record, self._shared.sink, "stdout")
+
+    def release(
+        self, binding: str, recipient: str, authorize: Callable[[str], object]
+    ) -> None:
+        """Release the protected bytes through the one-use dispatch boundary."""
+        state = self._shared
+        try:
+            target = release_target(recipient)
+            if not _valid_release_name(binding):
+                raise ValueError("invalid sealed input name")
+            if state.run_id is None or state.generation is None:
+                raise ValueError("release requires a managed generation")
+            payload = state.inputs[binding]
+            endpoint = state.recipients[recipient]
+        except (KeyError, ValueError):
+            raise ShieldDenied(
+                "shield release binding or recipient unavailable"
+            ) from None
+        grant = _release_scope(
+            state.site, binding, recipient, payload, state.run_id, state.generation
+        )
+        self._authorize(grant, lambda: authorize(target), dispatch=True, kind="release")
+        self._publish(payload.record, endpoint, "release")
+
+    def _publish(self, record: bytes, sink: BinaryIO, kind: str) -> None:
         state = self._shared
         outcome = "unknown"
         try:
-            count = state.sink.write(record)
+            count = sink.write(record)
             if type(count) is not int or count != len(record):
                 raise ShieldDenied("shield adapter did not confirm the full record")
-            state.sink.flush()
+            sink.flush()
             outcome = "published"
         except Exception as exc:
+            if kind == "release":
+                raise ShieldDenied(
+                    "shield release publication outcome unknown"
+                ) from None
             raise ShieldDenied("shield stdout publication outcome unknown") from exc
         finally:
             with state.lock:

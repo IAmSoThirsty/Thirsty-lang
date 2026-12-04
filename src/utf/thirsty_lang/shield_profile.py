@@ -1,19 +1,25 @@
-"""Static effect bound shared by the reference and Node stdout shield."""
+"""Static effect and information-flow bounds of the sealed shield profile."""
+
+from dataclasses import dataclass
+from typing import TypeGuard
 
 from utf.thirsty_lang.ast import (
     BinaryOp,
     BlockStmt,
     CallExpr,
+    Expr,
     ExprStmt,
     Identifier,
     IntLiteral,
     PourStmt,
     Program,
     SecurityBlock,
+    Stmt,
     StringLiteral,
     UnaryOp,
     VariableDecl,
 )
+from utf.thirsty_lang.shield import _valid_release_name
 from utf.thirsty_lang.token import TokenType
 
 
@@ -75,22 +81,69 @@ def public_record(stmt: PourStmt) -> str:
     return text
 
 
-def checked_body(block: SecurityBlock) -> BlockStmt:
-    """Accept only closed integer calculations, literal output and holder surrender."""
+@dataclass(frozen=True, slots=True)
+class ShieldBody:
+    statements: tuple[Stmt, ...]
+    releases: dict[int, tuple[str, str]]
+
+
+def _call_named(expr: Expr | None, name: str, arity: int) -> TypeGuard[CallExpr]:
+    return (
+        type(expr) is CallExpr
+        and type(expr.callee) is Identifier
+        and expr.callee.name == name
+        and len(expr.args) == arity
+        and not expr.arg_names
+    )
+
+
+def _selector(expr: Expr) -> str | None:
+    if type(expr) is StringLiteral and _valid_release_name(expr.value):
+        return expr.value
+    return None
+
+
+def checked_body(block: SecurityBlock) -> ShieldBody:
+    """Erase opaque references and resolve the only allowed uses at check time."""
     if type(block.body) is not BlockStmt or len(block.body.statements) > 64:
         raise ShieldProfileError(
             block, "shield requires a block of at most 64 statements"
         )
     names: set[str] = set()
+    protected: dict[str, str] = {}
+    statements: list[Stmt] = []
+    releases: dict[int, tuple[str, str]] = {}
     for stmt in block.body.statements:
         if type(stmt) is VariableDecl:
             if (
                 stmt.is_mut
-                or stmt.var_type not in (None, "Int")
                 or stmt.name in ("surrender", "__error__")
                 or len(stmt.name) > 128
                 or stmt.name in names
-                or not _local_integer(stmt.init_expr, names)
+                or stmt.name in protected
+            ):
+                raise ShieldProfileError(
+                    stmt, "shield local requires a fresh immutable binding"
+                )
+            initializer = stmt.init_expr
+            binding = None
+            if _call_named(initializer, "sealed_input", 1):
+                binding = _selector(initializer.args[0])
+                if binding is None:
+                    raise ShieldProfileError(
+                        stmt, "sealed_input requires a literal input name"
+                    )
+            elif type(initializer) is Identifier:
+                binding = protected.get(initializer.name)
+            if binding is not None:
+                if stmt.var_type is not None:
+                    raise ShieldProfileError(
+                        stmt, "opaque shield input bindings take no annotation"
+                    )
+                protected[stmt.name] = binding
+                continue
+            if stmt.var_type not in (None, "Int") or not _local_integer(
+                initializer, names
             ):
                 raise ShieldProfileError(
                     stmt,
@@ -99,16 +152,23 @@ def checked_body(block: SecurityBlock) -> BlockStmt:
             names.add(stmt.name)
         elif type(stmt) is PourStmt:
             public_record(stmt)
-        elif (
-            type(stmt) is ExprStmt
-            and type(stmt.expr) is CallExpr
-            and type(stmt.expr.callee) is Identifier
-            and stmt.expr.callee.name == "surrender"
-            and not stmt.expr.args
-        ):
-            continue
+        elif type(stmt) is ExprStmt and _call_named(stmt.expr, "release_to", 2):
+            recipient = _selector(stmt.expr.args[0])
+            reference = stmt.expr.args[1]
+            binding = (
+                protected.get(reference.name) if type(reference) is Identifier else None
+            )
+            if recipient is None or recipient == "stdout" or binding is None:
+                raise ShieldProfileError(
+                    stmt,
+                    "release_to requires a literal recipient and an opaque shield input",
+                )
+            releases[id(stmt)] = (binding, recipient)
+        elif type(stmt) is ExprStmt and _call_named(stmt.expr, "surrender", 0):
+            pass
         else:
             raise ShieldProfileError(
                 stmt, "operation outside the stdout shield effect bound"
             )
-    return block.body
+        statements.append(stmt)
+    return ShieldBody(tuple(statements), releases)
