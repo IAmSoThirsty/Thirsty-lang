@@ -27,6 +27,7 @@ so policies can require ``authority_authenticated == true`` and gate on grants.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -155,6 +156,18 @@ class VerifiedAuthority:
     _revalidate: Callable[[datetime.datetime], str | None] | None = field(
         default=None, repr=False, compare=False
     )
+
+    @property
+    def credential_digest(self) -> bytes | None:
+        """Identify the issuer's signed claim independently of its token encoding."""
+        binding = self._revalidate
+        if not isinstance(binding, _VerifiedCredential):
+            return None
+        return hashlib.sha256(
+            b"tarl.authority.v1\0"
+            + binding.registration.material
+            + binding.claim.signing_bytes()
+        ).digest()
 
     def authorization_error(self, now: datetime.datetime | None) -> str | None:
         """Recheck the original credential at each effect, including key revocation."""

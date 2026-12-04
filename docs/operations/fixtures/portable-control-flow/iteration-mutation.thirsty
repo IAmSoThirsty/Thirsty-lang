@@ -1,0 +1,7 @@
+module iteration_mutation: governed
+
+drink values = {"alpha": 1}
+for key in values {
+    values["unexpected"] = values[key]
+}
+pour "should not publish"

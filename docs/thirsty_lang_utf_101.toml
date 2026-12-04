@@ -1,12 +1,12 @@
 [manual]
 title = "Thirsty-Lang UTF 101 (Universal Thirsty Family)"
 subtitle = "The Canonical End-to-End Reference"
-software_version = "0.9.1"
-document_revision = "2026-11-18"
+software_version = "0.9.2"
+document_revision = "2026-12-04"
 publisher = "Thirsty's Projects LLC"
 license = "Apache-2.0"
 output = "output/pdf/Thirsty-Lang-UTF-101.pdf"
-source_date_epoch = 1794960000
+source_date_epoch = 1796342400
 
 [[document]]
 path = "docs/THIRSTY_LANG_UTF_101.md"

@@ -1,0 +1,6 @@
+module iteration_invalid: governed
+
+drink unresolved: Any = 7
+for value in unresolved {
+    pour value
+}

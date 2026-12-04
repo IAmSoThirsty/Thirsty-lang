@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 
 CHECKOUT = Path(__file__).resolve().parents[1]
 FIXTURES = CHECKOUT / "docs/operations/fixtures/portable-collections"
+FLOW_FIXTURES = FIXTURES.with_name("portable-control-flow")
 READER_POLICY = (
     'when action == "write" and target == "stdout" and authority == "reader" => ALLOW\n'
     "when true => DENY\n"
@@ -99,29 +100,72 @@ def verify(work: Path) -> None:
             errors=errors,
         )
 
-    for kind in ("valid", "invalid", "dynamic"):
-        fixture = FIXTURES / f"list-alias-{kind}.thirsty"
-        shutil.copyfile(fixture, work / fixture.name)
+    for collection in ("list", "dict"):
+        for kind in ("valid", "invalid", "dynamic"):
+            fixture = FIXTURES / f"{collection}-alias-{kind}.thirsty"
+            shutil.copyfile(fixture, work / fixture.name)
 
-    valid = build(work / "list-alias-valid.thirsty")
-    launch(valid, stdout="2\n")
-    invalid = work / "list-alias-invalid.thirsty"
-    check(
-        "build",
-        invalid.name,
-        "--target",
-        "js",
-        "--policy",
-        policy.name,
-        code=1,
-        errors=("E021", "4:1"),
+        valid = build(work / f"{collection}-alias-valid.thirsty")
+        launch(valid, stdout="2\n")
+        launch(valid, "visitor", code=2, errors=("denied",))
+        invalid = work / f"{collection}-alias-invalid.thirsty"
+        check(
+            "build",
+            invalid.name,
+            "--target",
+            "js",
+            "--policy",
+            policy.name,
+            code=1,
+            errors=("E021", "4:1"),
+        )
+        if any(
+            invalid.with_suffix(suffix).exists() for suffix in (".js", ".manifest.json")
+        ):
+            raise AssertionError(
+                f"The statically invalid {collection} emitted a build artifact"
+            )
+        dynamic = build(work / f"{collection}-alias-dynamic.thirsty")
+        launch(dynamic, code=1, errors=("4:1", "requires Int"))
+
+    def reference_control_flow(source, authority="reader", **expectation):
+        check(
+            "run",
+            source.name,
+            "--policy",
+            policy.name,
+            "--authority",
+            authority,
+            **expectation,
+        )
+
+    flow_cases = (
+        ("report-flow", 0, "19\n", ()),
+        ("implicit-control-result", 0, "17\n", ()),
+        ("report-throw", 1, "", ("negative quantity",)),
+        ("iteration-mutation", 1, "", ("dictionary changed size during iteration",)),
+        ("iteration-invalid", 1, "", ("not iterable",)),
+        ("untaken-output", 0, "", ()),
     )
-    if any(
-        invalid.with_suffix(suffix).exists() for suffix in (".js", ".manifest.json")
-    ):
-        raise AssertionError("The statically invalid fixture emitted a build artifact")
-    dynamic = build(work / "list-alias-dynamic.thirsty")
-    launch(dynamic, code=1, errors=("4:1", "requires Int"))
+    for name, code, stdout, errors in flow_cases:
+        fixture = FLOW_FIXTURES / f"{name}.thirsty"
+        source = work / fixture.name
+        shutil.copyfile(fixture, source)
+        artifact = build(source)
+        expectation = {"code": code, "stdout": stdout, "errors": errors}
+        authority = "visitor" if name == "untaken-output" else "reader"
+        reference_control_flow(source, authority, **expectation)
+        launch(artifact, authority, **expectation)
+        if name in ("report-flow", "report-throw"):
+            reference_control_flow(source, "visitor", code=2, errors=("denied",))
+            launch(artifact, "visitor", code=2, errors=("denied",))
+
+    infinite = work / "iteration-limit.thirsty"
+    infinite.write_text(
+        'module iteration_limit: governed\nrefill (true) {}\npour "unreachable"\n',
+        encoding="utf-8",
+    )
+    launch(build(infinite), code=1, errors=("2:1", "loop iteration limit exceeded"))
 
     effect = work / "effect.thirsty"
     effect.write_text(
@@ -151,7 +195,8 @@ def verify(work: Path) -> None:
     launch(artifact, code=1, errors=("does not match",))
 
     print(
-        f"PASS {cli}: three portable fixtures, permitted and denied stdout, "
+        f"PASS {cli}: six collection fixtures, six dual-host control-flow fixtures, "
+        "Node loop limit, permitted and denied stdout, "
         "missing bindings, mismatched policy and changed artifact"
     )
 

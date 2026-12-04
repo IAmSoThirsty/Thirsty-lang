@@ -438,14 +438,25 @@ There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
 
+The local governed Node target supports string-keyed nested dictionaries and
+recursive collection contracts. The portable collection corpus exercises valid
+mutation, static rejection and runtime rejection through an `Any` alias. The
+portable control-flow fixtures exercise conditional validation, scoped mutation,
+bounded iteration and uncaught errors. They also verify stdout denial inside a
+branch. The data-report workload still needs governed Node imports, standard
+library calls, JSON parsing and policy-controlled file reads before it can run on
+both hosts.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.
 They need concrete syntax/semantics and tests before being advertised as features.
 
 The first [stdout shield milestone](DEFENSIVE_COMPARTMENTS.md#running-the-first-milestone)
-ships in 0.9.1 on the reference and Node hosts. The next milestone covers
-external operator control, restart behavior, required audit under failure and OS isolation.
+ships in 0.9.1 on the reference and Node hosts. Local development adds a durable
+stdout grant ledger shared by both hosts across restarts. External operator
+control, run-generation invalidation, required audit under failure and OS
+isolation remain open.
 
 1. **Effect types and capability attenuation.** Build on implemented runtime
    gates and pure-call propagation. A function declares read/write/network/execute

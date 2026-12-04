@@ -113,11 +113,12 @@ def invoke_node(
     deadline = monotonic() + _TIMEOUT_SECONDS
 
     def authorize_live() -> object:
-        decision = authorize()
-        if monotonic() >= deadline or child.poll() is not None:
-            channel.close()
-            raise ShieldDenied("shield worker is no longer live")
-        return decision
+        try:
+            return authorize()
+        finally:
+            # A late policy result can neither publish nor count against a sibling.
+            if monotonic() >= deadline or child.poll() is not None:
+                channel.close()
 
     watchdog = Timer(_TIMEOUT_SECONDS, terminate)
     watchdog.daemon = True

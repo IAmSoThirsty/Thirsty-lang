@@ -1,0 +1,5 @@
+module untaken_output: governed
+
+thirsty (false) {
+    pour "unreachable"
+}

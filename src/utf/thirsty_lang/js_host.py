@@ -2,34 +2,57 @@
 
 import json
 import os
-import re
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
+from utf.thirsty_lang.typesys import (
+    DictType,
+    ReservoirType,
+    StringType,
+    Type,
+    type_from_name,
+)
 
-def list_contract(annotation: str | None) -> str | None:
-    """Return the flat writable element type supported by the Node host."""
-    if annotation is None or annotation in (
-        "Any",
-        "Int",
-        "Float",
-        "Bool",
-        "String",
-        "Void",
-    ):
+_SCALARS = {"Any", "Int", "Float", "Bool", "String", "Void"}
+_CollectionContract = tuple[str, "str | _CollectionContract"]
+
+
+def collection_contract(annotation: str | None) -> _CollectionContract | None:
+    """Encode a writable type for the governed Node runtime."""
+    if annotation is None or annotation in _SCALARS:
         return None
-    match = re.fullmatch(r"Reservoir\[(Int|Float|Bool|String|Void|Any)\]", annotation)
-    if match is None:
-        raise ValueError(f"Governed JS does not support annotation {annotation!r}")
-    return match.group(1)
+    unsupported = f"Governed JS does not support annotation {annotation!r}"
+
+    def require_known_leaf(name: str) -> None:
+        if name not in _SCALARS:
+            raise ValueError(unsupported)
+
+    def encode(descriptor: Type) -> _CollectionContract | str:
+        if isinstance(descriptor, ReservoirType):
+            return ("Reservoir", encode(descriptor.inner_type))
+        if isinstance(descriptor, DictType) and isinstance(
+            descriptor.key_type, StringType
+        ):
+            return ("Dict", encode(descriptor.value_type))
+        name = str(descriptor)
+        if name in _SCALARS:
+            return name
+        raise ValueError(unsupported)
+
+    if annotation.count("[") > 64:
+        raise ValueError("Governed JS collection annotation nesting limit exceeded")
+    contract = encode(type_from_name(annotation, require_known_leaf))
+    return None if isinstance(contract, str) else contract
 
 
-def bind_expression(value: str, element: str | None, span: tuple) -> str:
-    if element is None:
+def bind_expression(
+    value: str, contract: _CollectionContract | None, span: tuple
+) -> str:
+    if contract is None:
         return value
-    return f"__bindList({value}, {json.dumps(element)}, '{span[0]}:{span[1]}')"
+    return f"__bindCollection({value}, {json.dumps(contract)}, '{span[0]}:{span[1]}')"
 
 
 def host_prelude(policy: str) -> str:
@@ -153,20 +176,69 @@ function __matches(value, type) {
     case 'String': return typeof value === 'string';
     case 'Bool': return typeof value === 'boolean';
     case 'Void': return value === null;
-    default: throw new TypeError('Unknown list contract');
+    default: throw new TypeError('Unknown collection contract');
   }
 }
-function __bindList(list, element, loc) {
-  if (!Array.isArray(list)) throw new TypeError(loc + ': typed value requires Reservoir');
-  const previous = __contracts.get(list);
-  if (previous && previous !== 'Any' && element !== 'Any' && element !== previous) {
-    throw new TypeError(loc + ': incompatible writable contracts ' + previous + ' and ' + element);
+function __contractName(contract) {
+  if (!Array.isArray(contract)) return contract;
+  const [kind, member] = contract;
+  const prefix = kind === 'Dict' ? 'Dict[String, ' : 'Reservoir[';
+  return prefix + __contractName(member) + ']';
+}
+function __refine(previous, required, loc) {
+  if (previous === 'Any') return required;
+  if (required === 'Any' || previous === required) return previous;
+  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
+    const member = __refine(previous[1], required[1], loc);
+    return member === previous[1] ? previous : [previous[0], member];
   }
-  if (list.length >= 100000) throw new RangeError(loc + ': mutable contract validation limit exceeded');
-  const expected = previous && element === 'Any' ? previous : element;
-  if (!list.every(item => __matches(item, expected))) throw new TypeError(loc + ': typed value requires ' + expected);
-  __contracts.set(list, expected);
-  return list;
+  throw new TypeError(loc + ': incompatible writable contracts ' + __contractName(previous) + ' and ' + __contractName(required));
+}
+function __bindValues(bindings, loc, mutate) {
+  const pending = new Map();
+  let visits = 0;
+  function visit(value, expected, depth) {
+    if (++visits > 100000 || depth > 64) throw new RangeError(loc + ': mutable contract validation limit exceeded');
+    if (!Array.isArray(expected)) {
+      if (!__matches(value, expected)) throw new TypeError(loc + ': typed value requires ' + expected);
+      return;
+    }
+    const list = expected[0] === 'Reservoir';
+    if (list ? !Array.isArray(value) : !(value instanceof Map)) {
+      throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+    }
+    if ((list ? value.length : value.size) >= 100000) {
+      throw new RangeError(loc + ': mutable contract validation limit exceeded');
+    }
+    const staged = pending.get(value);
+    const previous = staged || __contracts.get(value);
+    if (previous) expected = __refine(previous, expected, loc);
+    if (staged === expected) return;
+    pending.set(value, expected);
+    if (expected[1] !== 'Any') {
+      for (const member of value.values()) visit(member, expected[1], depth + 1);
+    }
+  }
+  for (const [value, expected] of bindings) visit(value, expected, 0);
+  if (mutate) mutate();
+  for (const [value, expected] of pending) __contracts.set(value, expected);
+}
+function __bindCollection(value, contract, loc) {
+  __bindValues([[value, contract]], loc);
+  return value;
+}
+function __stringKey(key, loc) {
+  if (typeof key !== 'string') throw new TypeError(loc + ': dictionary key requires String');
+  return key;
+}
+function __dict(entries, loc) {
+  const result = new Map();
+  for (const [evaluateKey, evaluateValue] of entries) {
+    const key = __stringKey(evaluateKey(), loc);
+    if (result.has(key)) throw new Error(loc + ': duplicate dictionary key: ' + JSON.stringify(key));
+    result.set(key, evaluateValue());
+  }
+  return result;
 }
 function __position(index, length, loc) {
   if (typeof index !== 'bigint') throw new TypeError(loc + ': sequence index must be an Int');
@@ -176,15 +248,46 @@ function __position(index, length, loc) {
   return Number(index);
 }
 function __get(sequence, index, loc) {
+  if (sequence instanceof Map) {
+    const key = __stringKey(index, loc);
+    if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found: ' + JSON.stringify(key));
+    return sequence.get(key);
+  }
   if (typeof sequence === 'string') sequence = Array.from(sequence);
-  if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable list or string');
+  if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable list, string, or dictionary');
   return sequence[__position(index, sequence.length, loc)];
 }
-function __set(value, list, index, loc) {
-  if (!Array.isArray(list)) throw new TypeError(loc + ': indexed assignment requires a list');
-  const slot = __position(index, list.length, loc);
-  const expected = __contracts.get(list);
-  if (expected && !__matches(value, expected)) throw new TypeError(loc + ': typed value requires ' + expected);
-  list[slot] = value;
+function __set(value, target, index, loc) {
+  const dictionary = target instanceof Map;
+  if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
+  const slot = dictionary ? __stringKey(index, loc) : __position(index, target.length, loc);
+  const assign = () => {
+    if (dictionary) target.set(slot, value);
+    else target[slot] = value;
+  };
+  const contract = __contracts.get(target);
+  if (contract) __bindValues([[value, contract[1]]], loc, assign);
+  else assign();
+  return value;
+}
+
+let __loopSteps = 0;
+function __loopStep(loc) {
+  if (++__loopSteps > 1000000) throw new RangeError(loc + ': JS loop iteration limit exceeded');
+}
+function* __iterate(value, loc) {
+  if (Array.isArray(value) || typeof value === 'string') {
+    yield* value;
+    return;
+  }
+  if (!(value instanceof Map)) throw new TypeError(loc + ': value is not iterable');
+  const keys = value.keys();
+  const size = value.size;
+  while (true) {
+    if (value.size !== size) throw new Error(loc + ': dictionary changed size during iteration');
+    const next = keys.next();
+    if (next.done) return;
+    yield next.value;
+  }
 }
 """

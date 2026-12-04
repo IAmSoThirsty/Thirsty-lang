@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.2] - 2026-12-04
+
+Development commits 1–10 after 0.9.1, ending at `492ea06f3c7db9159621dc309642101ad3c7994d`. Local release tag `pypi-v0.9.2`.
+
+- Add a TARL-mediated Chimera perimeter and BubbleGum reveal (`971f5f36e3cb`)
+- Track live shield policy refusals and stop shared admission at a limit (`93061b37a9b9`)
+- Refresh the development manual for shield refusal limits (`b68150b7d524`)
+- Persist signed stdout grant spends across shield hosts and restarts (`c3bbf3264920`)
+- Archive recovered V0.9.0 release alignment records (`0167008477da`)
+- Port UTF editor extension into language development (`377d5b0fcadb`)
+- Preview verified binary TSCG-B frames in the editor (`3cbfa6305e9c`)
+- Add independent operator stop for shield dispatch (`dafa21d52d47`)
+- Support governed nested dictionaries on Node (`ee22563cbd7b`)
+- Add portable governed control flow on Node (`492ea06f3c7d`)
+
 ## [0.9.1] - 2026-11-18
 
 ### Changes that can affect existing programs

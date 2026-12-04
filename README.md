@@ -4,16 +4,16 @@
 
 ### *A governance-first programming language family*
 
-Current development: [priority corrections and General Purpose Language plan](docs/DEVELOPMENT_PLAN.md).
+Current development: [priority corrections and General Purpose Language plan](docs/DEVELOPMENT_PLAN.md). The [Chimera perimeter guide](docs/CHIMERA_PERIMETER.md) shows how to run the local catalog and exercise its BubbleGum reveal.
 Robotics and swarm implementation are deferred while the language foundation
 and its verification take priority. The plan identifies implemented work,
 compatibility changes, and remaining milestones.
 
-**Version 0.9.1** requires governance by default. Pure calculations can run
+**Version 0.9.2** requires governance by default. Pure calculations can run
 immediately. Programs that print, read files, or import modules need an allowing
 TARL policy and the required host authority. The reference interpreter and the
 installed Node host also support a one-use signed stdout shield.
-[Upgrade notes](https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.1/CHANGELOG.md#091---2026-11-18) · [Shield example](https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.1/docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
+[Changes in 0.9.2](CHANGELOG.md#092---2026-12-04) · [Shield example](docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
 
 ```text
   source  →  verdict  →  proof  →  audit  →  governed effect
@@ -78,33 +78,30 @@ At mediated execution boundaries:
 
 ## Install
 
+Install the 0.9.2 release wheel from its local directory.
+
 ```bash
-pip install thirsty-lang
+python -m pip install ./thirsty_lang-0.9.2-py3-none-any.whl
 ```
 
-To install this version:
+To inspect and install the release source from this repository:
 
 ```bash
-python -m pip install thirsty-lang==0.9.1
-```
-
-From source:
-
-```bash
-git clone --branch pypi-v0.9.1 https://github.com/IAmSoThirsty/Thirsty-lang.git
-cd Thirsty-lang
-pip install -e .
+git switch --detach pypi-v0.9.2
+python -m pip install .
 ```
 
 ## Canonical Manual
 
-Read the [0.9.1 manual online](https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.1/docs/THIRSTY_LANG_UTF_101.md) or [download the 0.9.1 PDF](https://github.com/IAmSoThirsty/Thirsty-lang/releases/download/pypi-v0.9.1/Thirsty-Lang-UTF-101.pdf). The wheel installs the same PDF. To print its local path from the environment where you installed the package:
+Read the [0.9.2 manual source](docs/THIRSTY_LANG_UTF_101.md) or open the [0.9.2 PDF](output/pdf/Thirsty-Lang-UTF-101.pdf). The wheel installs the same PDF. To print its local path from the installed environment:
 
 ```bash
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
 ---
+
+Editor support for the language family is available from the development checkout. See [UTF for VS Code](vscode-extension/README.md) for local setup.
 
 ## Quick Start
 

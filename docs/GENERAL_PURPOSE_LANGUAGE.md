@@ -607,10 +607,23 @@ external chain checkpoint to detect historical truncation/rewrite.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
 until their actual semantics exist. Their names do not provide protection.
 
-The interpreter is the reference target. JS supports checked scalar/array
+The interpreter is the reference target. JS supports checked scalar/collection
 expressions, simple declarations/assignments/returns and directly declared
-functions; unsupported statements, host calls, and new container/type forms
-are rejected. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed
+functions. Governed Node also supports `thirsty` branches, `for` and
+`refill` loops, and uncaught `throw`. The `for` loop iterates list elements,
+Unicode code points in a string, and dictionary keys in insertion order. A
+dictionary may change existing values during iteration. Adding a key raises
+an error on the next advance. Branch and loop bodies have lexical scope,
+and a shadowing initializer reads the enclosing binding. Without an explicit
+`return`, a function yields the value of its final statement. A branch with
+no selected body and a loop with no iterations yield `none`.
+
+The Node host allows up to 1,000,000 total loop iterations per launch, shared
+by nested loops and function calls. At the limit it refuses to enter the next
+loop body. Each `pour` checks the host policy before evaluating the output
+expression. An uncaught `throw` becomes a diagnostic on stderr.
+Other statements, imports and host calls require support before a build can
+emit them. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed
 expressions/local functions at build time, requires signed-i32 intermediates,
 and emits the verified constant entry result. The Int `main` binding becomes
 the process return value, subject to OS exit-code conventions; it does not
@@ -623,11 +636,19 @@ The supported build example is `src/utf/examples/compiler_scalar.thirsty`.
 Use `thirsty build app.thirsty --target js --policy policy.tarl`, then
 `thirsty run-js app.js --policy policy.tarl --authority reader`. The installed host
 compares the source and policy against the artifact before launching Node. Each
-output uses the TARL broker under the host-provided subject. Declared flat reservoir
-types survive aliases, calls and returns. Numeric list indices follow the reference
-negative-index and bounds rules. Other container annotations and unmodeled effects are
-rejected at build time. The compatibility JS, LLVM and Pyodide targets require the
-explicit loss flag and store the disclosure before executable output.
+output uses the TARL broker under the host-provided subject. Governed Node supports
+insertion-ordered dictionaries with string keys and recursive collection types such
+as `Dict[String, Reservoir[Int]]` and `Dict[String, Dict[String, Int]]`. Binding a
+collection installs its writable type constraints throughout the contained values,
+including aliases reached through arguments or returns. Invalid values leave the
+target and its attached constraints intact. List indices retain the reference rules
+for negative offsets and bounds. Dictionaries reject duplicate literal keys,
+non-string keys and reads of missing entries. Other container annotations and
+unmodeled effects are rejected at build time. Rebuild existing Node artifacts after
+upgrading the compiler so their runtime matches the installed launcher.
+
+The compatibility JS, LLVM and Pyodide targets require the explicit loss flag
+and store the disclosure before executable output.
 
 Pyodide retains the reference interpreter but has no configured host policy or
 authority. Its explicit build opt-out can permit compatibility execution for

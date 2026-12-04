@@ -1,0 +1,5 @@
+module sample: pure
+drink rows: Dict[String, Dict[String, Int]] = {"alpha": {"count": 1}}
+drink alias: Any = rows["alpha"]
+alias["count"] = "text"
+drink main = rows["alpha"]["count"]

@@ -18,18 +18,23 @@ from utf.thirsty_lang.ast import (
     BlockStmt,
     BoolLiteral,
     CallExpr,
+    DictLiteral,
     ExprStmt,
     FloatLiteral,
+    ForStmt,
     FunctionDecl,
     Identifier,
+    IfStmt,
     IntLiteral,
     NoneLiteral,
     PourStmt,
     ReturnStmt,
     StringLiteral,
     Subscript,
+    ThrowStmt,
     UnaryOp,
     VariableDecl,
+    WhileStmt,
 )
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
@@ -127,6 +132,9 @@ def main():
             "Explicit context schema JSON for governed policy authority; "
             "otherwise a complete schema is derived from the policy"
         ),
+    )
+    run_parser.add_argument(
+        "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
     )
     run_parser.add_argument("--demo", action="store_true", help="Run demo program")
     run_parser.add_argument(
@@ -283,6 +291,14 @@ def main():
         metavar="FILE",
         help="Trusted shield issuer public key file",
     )
+    js_runner.add_argument(
+        "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
+    )
+
+    shield_stop = subparsers.add_parser(
+        "shield-stop", help="Stop new dispatches for a shield run"
+    )
+    shield_stop.add_argument("run_id", metavar="ID", help="Host-selected shield run ID")
 
     # prove
     prove_parser = subparsers.add_parser(
@@ -353,6 +369,11 @@ def main():
         "--update", action="store_true", help="Update existing lockfile"
     )
 
+    perimeter_parser = subparsers.add_parser(
+        "perimeter", help="Serve a local Chimera catalog session over JSON lines"
+    )
+    perimeter_parser.add_argument("--policy", type=Path, help="Host-selected TARL catalog policy")
+
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Project health check")
     doctor_parser.add_argument(
@@ -387,6 +408,8 @@ def main():
             cmd_build(args)
         elif args.command == "run-js":
             cmd_run_js(args)
+        elif args.command == "shield-stop":
+            cmd_shield_stop(args)
         elif args.command == "prove":
             cmd_prove(args)
         elif args.command == "explain-denial":
@@ -399,6 +422,8 @@ def main():
             cmd_audit(args)
         elif args.command == "lock":
             cmd_lock(args)
+        elif args.command == "perimeter":
+            cmd_perimeter(args)
         elif args.command == "doctor":
             cmd_doctor(args)
         elif args.command == "lsp":
@@ -410,6 +435,44 @@ def main():
         if os.environ.get("THIRSTY_DEBUG"):
             traceback.print_exc()
         sys.exit(1)
+
+
+def cmd_perimeter(args):
+    """Serve one bounded-frame session on stdin and stdout."""
+    from utf.tarl.broker import CapabilityBroker
+    from utf.tarl.core import PolicyParser
+    from utf.tarl.runtime import TarlRuntime
+    from utf.thirsty_lang.chimera import (
+        MAX_FRAME_BYTES,
+        CatalogRequestError,
+        ChimeraSession,
+        catalog_policy,
+        decode_frame,
+    )
+
+    policy = (
+        PolicyParser.parse(args.policy.read_text(encoding="utf-8"))
+        if args.policy is not None
+        else catalog_policy()
+    )
+    runtime = TarlRuntime(policy)
+    try:
+        session = ChimeraSession(CapabilityBroker(runtime, authority="catalog-reader"))
+        while not session.revealed:
+            line = sys.stdin.buffer.readline(MAX_FRAME_BYTES + 2)
+            if not line:
+                break
+            frame = line.removesuffix(b"\n").removesuffix(b"\r")
+            if len(frame) > MAX_FRAME_BYTES:
+                raise ValueError("catalog frame exceeds byte limit")
+            try:
+                request = decode_frame(frame)
+            except CatalogRequestError as exc:
+                print(json.dumps({"status": "invalid", "message": str(exc)}), flush=True)
+                continue
+            print(json.dumps(session.handle(request)), flush=True)
+    finally:
+        runtime.shutdown()
 
 
 def _lex_parse_check(
@@ -504,6 +567,7 @@ def _cmd_run(args, resources):
     from utf.thirsty_lang.shield import ShieldDenied, ShieldRun
 
     unsafe_core = getattr(args, "unsafe_core", False)
+    run_id = getattr(args, "shield_run_id", None)
     execution_limits = _execution_limits(args)
     security_options = (
         "locked",
@@ -518,6 +582,7 @@ def _cmd_run(args, resources):
         "hardened",
         "audit_db",
         "require_audit",
+        "shield_run_id",
     )
     if unsafe_core and (
         any(
@@ -581,6 +646,7 @@ result
                 "hardened",
                 "audit_db",
                 "require_audit",
+                "shield_run_id",
             )
             if (
                 locked_imports is not None
@@ -630,6 +696,14 @@ result
         print(bundle.format_all(), file=sys.stderr)
         sys.exit(1)
 
+    shield = module_shield(ast)
+    if run_id is not None and shield is None:
+        print(
+            "Governance denied: --shield-run-id requires a shield module",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
     interpreter = Interpreter(
         opt_level=args.opt,
         debug_mode=args.trace,
@@ -643,7 +717,7 @@ result
         interpreter.set_locked(locked_imports)
         print(
             "Lockfile verified. Content integrity checks enabled.",
-            file=sys.stderr if module_shield(ast) is not None else sys.stdout,
+            file=sys.stderr if shield is not None else sys.stdout,
         )
 
     # Governance wiring: bind the authority tag into the governance context,
@@ -757,10 +831,11 @@ result
         runtime.set_archive(archive).set_require_audit(require_audit)
 
     try:
-        shield = module_shield(ast)
         if shield is not None:
             _check_shield_subject(authority, signed)
-            with ShieldRun(source, shield.span[:2], signed, sys.stdout.buffer) as run:
+            with ShieldRun(
+                source, shield.span[:2], signed, sys.stdout.buffer, run_id=run_id
+            ) as run:
                 interpreter.interpret_shield(source, run, mode=args.thirst_level)
             return
         result = interpreter.interpret(ast, mode=args.thirst_level)
@@ -1146,11 +1221,14 @@ def cmd_run_js(args):
     policy = Path(args.policy).read_text(encoding="utf-8")
     expected = _compile_governed_js(ast, text, policy)
     block = module_shield(ast)
+    run_id = getattr(args, "shield_run_id", None)
     if block is not None:
         signed = _read_signed_authority(args)
         try:
             _check_shield_subject(args.authority, signed)
-            with ShieldRun(text, block.span[:2], signed, sys.stdout.buffer) as run:
+            with ShieldRun(
+                text, block.span[:2], signed, sys.stdout.buffer, run_id=run_id
+            ) as run:
                 status = _launch_shield(
                     artifact, expected, text, block.span[:2], policy, run
                 )
@@ -1158,6 +1236,12 @@ def cmd_run_js(args):
             print(f"Governance denied: {error}", file=sys.stderr)
             sys.exit(2)
     else:
+        if run_id is not None:
+            print(
+                "Governance denied: --shield-run-id requires a shield module",
+                file=sys.stderr,
+            )
+            sys.exit(2)
         if getattr(args, "authority_token", None) or getattr(
             args, "authority_key_file", None
         ):
@@ -1168,6 +1252,16 @@ def cmd_run_js(args):
         status = launch_verified(artifact, expected, args.authority)
     if status:
         sys.exit(status)
+
+
+def cmd_shield_stop(args):
+    from utf.thirsty_lang.shield import ShieldDenied, stop_shield_run
+
+    try:
+        stop_shield_run(args.run_id)
+    except ShieldDenied as error:
+        print(f"Governance denied: {error}", file=sys.stderr)
+        sys.exit(2)
 
 
 def _compile_governed_js(ast, source: str, policy: str) -> str:
@@ -1241,7 +1335,11 @@ def _validate_build_mode(ast) -> None:
 
 def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
-    from utf.thirsty_lang.js_host import bind_expression, host_prelude, list_contract
+    from utf.thirsty_lang.js_host import (
+        bind_expression,
+        collection_contract,
+        host_prelude,
+    )
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -1280,7 +1378,9 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     }
     guarded = policy is not None
     if policy is not None:
-        modeled_nodes.update({PourStmt, Subscript})
+        modeled_nodes.update(
+            {DictLiteral, ForStmt, IfStmt, PourStmt, Subscript, ThrowStmt, WhileStmt}
+        )
         lines.extend([host_prelude(policy), "function __executeGuest() {"])
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
 
@@ -1320,7 +1420,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                     if isinstance(stmt.body, BlockStmt)
                     else [stmt.body]
                 )
-                validate_scope(body, (p[0] for p in stmt.params))
+                validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
 
@@ -1334,7 +1434,7 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
 
     def bindings(statements):
         return {
-            s.name: list_contract(s.var_type)
+            s.name: collection_contract(s.var_type)
             for s in statements
             if isinstance(s, VariableDecl)
         }
@@ -1357,37 +1457,35 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             result_contract = None
             if globals_ is not None:
                 local = dict(globals_)
+                arguments = []
                 for name, annotation in stmt.params:
-                    element = list_contract(annotation)
-                    local[name] = element
-                    if element is not None:
-                        param = _js_name(name)
-                        lines.append(
-                            f"  {param} = {bind_expression(param, element, stmt.span)};"
-                        )
-                body = (
-                    stmt.body.statements
-                    if isinstance(stmt.body, BlockStmt)
-                    else [stmt.body]
-                )
-                local.update(bindings(body))
-                result_contract = list_contract(stmt.return_type)
+                    contract = collection_contract(annotation)
+                    local[name] = contract
+                    if contract is not None:
+                        arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
+                if arguments:
+                    loc = f"{stmt.span[0]}:{stmt.span[1]}"
+                    lines.append(f"  __bindValues([{', '.join(arguments)}], '{loc}');")
+                result_contract = collection_contract(stmt.return_type)
+                lines.append("  let __result = null;")
             _js_stmt_body(
                 stmt.body,
                 lines,
                 indent=1,
                 contracts=local,
+                names={} if guarded else None,
                 result=result_contract,
                 pure=pure,
+                in_function=True,
+                completion="__result" if guarded else None,
             )
+            fallback = "__result" if guarded else "null"
             lines.append(
-                f"  return {bind_expression('null', result_contract, stmt.span)};"
+                f"  return {bind_expression(fallback, result_contract, stmt.span)};"
             )
             lines.append("};")
             lines.append("")
         else:
-            if isinstance(stmt, ReturnStmt):
-                raise ValueError("JS target rejects top-level return")
             _js_stmt(stmt, lines, indent=0, contracts=globals_, pure=pure)
             lines.append("")
 
@@ -1415,17 +1513,34 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
 
 
 _JS_PRIMITIVES = """'use strict';
-function __display(v) {
+function __display(v, active = new Set()) {
   if (v === null) return 'None';
   if (v === true) return 'True';
   if (v === false) return 'False';
   if (Object.is(v, -0)) return '-0.0';
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
-  if (Array.isArray(v)) return '[' + v.map(x => typeof x === 'string' ? JSON.stringify(x) : __display(x)).join(', ') + ']';
+  const list = Array.isArray(v);
+  if (list || v instanceof Map) {
+    if (active.has(v)) return list ? '[...]' : '{...}';
+    active.add(v);
+    const render = x => typeof x === 'string' ? JSON.stringify(x) : __display(x, active);
+    const result = list ? '[' + v.map(render).join(', ') + ']'
+      : '{' + Array.from(v, ([key, value]) => render(key) + ': ' + render(value)).join(', ') + '}';
+    active.delete(v);
+    return result;
+  }
   return String(v);
 }
 function __equal(a, b) {
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => __equal(v, b[i]));
+  if (a instanceof Map) {
+    if (!(b instanceof Map) || a.size !== b.size) return false;
+    if (a === b) return true;
+    for (const [key, value] of a) {
+      if (!b.has(key) || !__equal(value, b.get(key))) return false;
+    }
+    return true;
+  }
   const numeric = x => ['number', 'bigint', 'boolean'].includes(typeof x);
   return numeric(a) && numeric(b) ? a == b : a === b;
 }
@@ -1450,6 +1565,7 @@ function __intDivide(a, b) {
 }
 function __truth(v) {
   if (typeof v === 'number') return v !== 0;
+  if (v instanceof Map) return v.size !== 0;
   return Array.isArray(v) || typeof v === 'string' ? v.length !== 0 : Boolean(v);
 }
 function __neg(v) {
@@ -1550,8 +1666,11 @@ def _js_name(name: str) -> str:
     return "thirst_" + name.encode("utf-8").hex()
 
 
-def _js_expression(expr) -> str:
+def _js_expression(expr, names: dict[str, str] | None = None) -> str:
     """Convert a Thirsty-Lang expression to JS."""
+
+    def emit(child):
+        return _js_expression(child, names)
 
     if isinstance(expr, IntLiteral):
         return f"{expr.value}n"
@@ -1566,14 +1685,18 @@ def _js_expression(expr) -> str:
     elif isinstance(expr, Identifier):
         if expr.name == "__error__":
             raise ValueError("JS target rejects the reserved error identifier")
-        return _js_name(expr.name)
+        return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
-        return "[" + ", ".join(_js_expression(e) for e in expr.elements) + "]"
+        return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
+    elif isinstance(expr, DictLiteral):
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        entries = ", ".join(
+            f"[() => {emit(key)}, () => {emit(value)}]" for key, value in expr.items
+        )
+        return f"__dict([{entries}], '{loc}')"
     elif isinstance(expr, Subscript):
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return (
-            f"__get({_js_expression(expr.obj)}, {_js_expression(expr.index)}, '{loc}')"
-        )
+        return f"__get({emit(expr.obj)}, {emit(expr.index)}, '{loc}')"
     elif isinstance(expr, BinaryOp):
         op_map = {
             TokenType.PLUS: "+",
@@ -1592,7 +1715,7 @@ def _js_expression(expr) -> str:
         }
         if expr.op not in op_map:
             raise ValueError(f"JS target does not support operator {expr.op.name}")
-        left, right = _js_expression(expr.left), _js_expression(expr.right)
+        left, right = emit(expr.left), emit(expr.right)
         if expr.op in {TokenType.AND, TokenType.OR}:
             choice = (
                 f"__truth(v) ? {right} : v"
@@ -1603,39 +1726,86 @@ def _js_expression(expr) -> str:
         return f"__binary({json.dumps(op_map[expr.op])}, {left}, {right})"
     elif isinstance(expr, UnaryOp):
         if expr.op == TokenType.MINUS:
-            return f"__neg({_js_expression(expr.operand)})"
+            return f"__neg({emit(expr.operand)})"
         if expr.op == TokenType.NOT:
-            return f"(!__truth({_js_expression(expr.operand)}))"
+            return f"(!__truth({emit(expr.operand)}))"
         raise ValueError(f"JS target does not support unary operator {expr.op.name}")
     elif isinstance(expr, CallExpr):
-        callee = _js_expression(expr.callee)
-        args = ", ".join(_js_expression(a) for a in expr.args)
+        callee = emit(expr.callee)
+        args = ", ".join(emit(a) for a in expr.args)
         return f"{callee}({args})"
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
 
-def _js_stmt(stmt, lines, indent=0, *, contracts=None, result=None, pure=False):
+def _js_stmt(
+    stmt,
+    lines,
+    indent=0,
+    *,
+    contracts=None,
+    names=None,
+    result=None,
+    pure=False,
+    in_function=False,
+    completion=None,
+):
     """Convert a Thirsty-Lang statement to JS."""
-    from utf.thirsty_lang.js_host import bind_expression
+    from utf.thirsty_lang.js_host import bind_expression, collection_contract
 
     prefix = "  " * indent
+    loc = f"{stmt.span[0]}:{stmt.span[1]}"
+    remember = f"{completion} = " if completion is not None else ""
 
+    def emit(expr):
+        return _js_expression(expr, names)
+
+    def scoped(body, loop_var=None, loop_binding=None):
+        child_names = dict(names or {})
+        child_contracts = dict(contracts)
+        if loop_var is not None:
+            child_names[loop_var] = loop_binding
+            child_contracts[loop_var] = None
+        _js_stmt_body(
+            body,
+            lines,
+            indent + 1,
+            contracts=child_contracts,
+            names=child_names,
+            result=result,
+            pure=pure,
+            in_function=in_function,
+            completion=completion,
+        )
+
+    if completion is not None and isinstance(
+        stmt, (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt)
+    ):
+        # These statements can finish without producing a value.
+        lines.append(f"{prefix}{remember}null;")
     if isinstance(stmt, ExprStmt):
-        lines.append(f"{prefix}{_js_expression(stmt.expr)};")
+        lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
     elif isinstance(stmt, ReturnStmt):
-        val = _js_expression(stmt.value) if stmt.value else "null"
+        if not in_function:
+            raise ValueError("JS target rejects top-level return")
+        val = emit(stmt.value) if stmt.value else "null"
         lines.append(f"{prefix}return {bind_expression(val, result, stmt.span)};")
     elif isinstance(stmt, VariableDecl):
-        value = _js_expression(stmt.init_expr) if stmt.init_expr is not None else "null"
+        # The initializer still sees the previous lexical binding.
+        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
+        binding = _js_name(stmt.name)
+        if names is not None:
+            binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            names[stmt.name] = binding
+            contracts[stmt.name] = collection_contract(stmt.var_type)
         if contracts is not None and stmt.init_expr is not None:
             value = bind_expression(value, contracts.get(stmt.name), stmt.span)
         kind = "let" if stmt.is_mut else "const"
-        lines.append(f"{prefix}{kind} {_js_name(stmt.name)} = {value};")
+        lines.append(f"{prefix}{kind} {binding} = {value};")
     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, Identifier):
-        value = _js_expression(stmt.value)
+        value = emit(stmt.value)
         if contracts is not None:
             value = bind_expression(value, contracts.get(stmt.target.name), stmt.span)
-        lines.append(f"{prefix}{_js_name(stmt.target.name)} = {value};")
+        lines.append(f"{prefix}{remember}{emit(stmt.target)} = {value};")
     elif (
         contracts is not None
         and isinstance(stmt, AssignStmt)
@@ -1643,26 +1813,53 @@ def _js_stmt(stmt, lines, indent=0, *, contracts=None, result=None, pure=False):
     ):
         target = stmt.target
         lines.append(
-            f"{prefix}__set({_js_expression(stmt.value)}, {_js_expression(target.obj)}, {_js_expression(target.index)}, '{stmt.span[0]}:{stmt.span[1]}');"
+            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(target.obj)}, {emit(target.index)}, '{loc}');"
         )
+    elif contracts is not None and isinstance(stmt, IfStmt):
+        lines.append(f"{prefix}if (__truth({emit(stmt.condition)})) {{")
+        scoped(stmt.then_block)
+        if stmt.else_block is not None:
+            lines.append(f"{prefix}}} else {{")
+            scoped(stmt.else_block)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, WhileStmt):
+        lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
+        lines.append(f"{prefix}  __loopStep('{loc}');")
+        scoped(stmt.body)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, ForStmt):
+        binding = f"__loop_{stmt.span[0]}_{stmt.span[1]}"
+        lines.append(
+            f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
+        )
+        lines.append(f"{prefix}  __loopStep('{loc}');")
+        scoped(stmt.body, stmt.variable.name, binding)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, BlockStmt):
+        lines.append(f"{prefix}{{")
+        scoped(stmt)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, ThrowStmt):
+        lines.append(f"{prefix}throw new Error(__display({emit(stmt.value)}));")
     elif contracts is not None and isinstance(stmt, PourStmt):
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")
         lines.append(f"{prefix}__broker('check-write');")
-        lines.append(
-            f"{prefix}__broker('write', __display({_js_expression(stmt.value)}));"
-        )
+        lines.append(f"{prefix}__broker('write', __display({emit(stmt.value)}));")
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")
 
 
-def _js_stmt_body(stmt, lines, indent=0, **context):
+def _js_stmt_body(stmt, lines, indent=0, *, completion=None, **context):
     """Convert a block statement body to JS."""
     if isinstance(stmt, BlockStmt):
-        for s in stmt.statements:
+        if not stmt.statements:
+            return
+        for s in stmt.statements[:-1]:
             _js_stmt(s, lines, indent=indent, **context)
+        _js_stmt(stmt.statements[-1], lines, indent, completion=completion, **context)
     else:
-        _js_stmt(stmt, lines, indent=indent, **context)
+        _js_stmt(stmt, lines, indent, completion=completion, **context)
 
 
 class _LLVMExpr:

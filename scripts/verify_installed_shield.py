@@ -1,4 +1,4 @@
-"""Verify one-use shield output through both launchers of an installed wheel."""
+"""Verify one-use shield output and operator stop through both installed launchers."""
 
 import argparse
 import hashlib
@@ -6,9 +6,12 @@ import json
 import os
 import subprocess
 import sysconfig
+from concurrent.futures import ThreadPoolExecutor
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Barrier
+from uuid import uuid4
 
 from utf.tarl import keystore
 from utf.tarl.authority import AuthorityIssuer
@@ -30,6 +33,17 @@ def verify(work: Path) -> None:
     )
     env = dict(os.environ)
     env.pop("PYTHONPATH", None)
+    for result in verify_hosts(work, [str(cli)], env):
+        print(result)
+
+
+def verify_hosts(work: Path, command: list[str], env: dict[str, str]) -> list[str]:
+    """Exercise independent CLI processes using the same private spend store."""
+    work = work.resolve()
+    state_dir = work / "shield-state"
+    env = {**env, "THIRSTY_SHIELD_STATE_DIR": str(state_dir)}
+    other_cwd = work / "second-launch"
+    other_cwd.mkdir()
     policy = work / "stdout.tarl"
     policy.write_text(POLICY, encoding="utf-8")
 
@@ -38,16 +52,65 @@ def verify(work: Path) -> None:
     issuer_key.public_only().write(str(key_file))
     issuer = AuthorityIssuer(issuer_key.key_id, issuer_key.private_bytes())
 
-    def check(args, code, stdout=None):
-        proc = subprocess.run(
-            [cli, *args], cwd=work, env=env, capture_output=True, timeout=90
+    def launch(args, cwd=work):
+        return subprocess.run(
+            [*command, *args], cwd=cwd, env=env, capture_output=True, timeout=90
         )
+
+    def check(args, code, stdout=None, cwd=work):
+        proc = launch(args, cwd)
         if proc.returncode != code or (stdout is not None and proc.stdout != stdout):
             raise AssertionError(
                 f"{args!r} expected exit {code}, stdout {stdout!r}; "
                 f"got exit {proc.returncode}, stdout {proc.stdout!r}, stderr {proc.stderr!r}"
             )
+        return proc
 
+    def issue(subject, grants):
+        token_file = work / f"{subject}.claim.json"
+        token = issuer.issue(subject, grants, ttl_seconds=1800)
+        token_file.write_text(token.to_json(), encoding="utf-8")
+        return token_file
+
+    def arguments(host, source, token):
+        args = [
+            host,
+            str(source if host == "run" else source.with_suffix(".js")),
+            "--policy",
+            str(policy),
+        ]
+        if token is None:
+            return [*args, "--authority", "status-worker"]
+        return [
+            *args,
+            "--authority-token",
+            str(token),
+            "--authority-key-file",
+            str(key_file),
+        ]
+
+    def check_simultaneous(source, token):
+        start = Barrier(2)
+
+        def race(host, cwd):
+            start.wait(timeout=15)
+            return launch(arguments(host, source, token), cwd)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(race, "run", work)
+            second = pool.submit(race, "run-js", other_cwd)
+            results = sorted(
+                (first.result(), second.result()), key=lambda p: p.returncode
+            )
+        winner, denied = results
+        if (
+            (winner.returncode, winner.stdout) != (0, b"ready\n")
+            or (denied.returncode, denied.stdout) != (2, b"")
+            or b"already spent" not in denied.stderr
+        ):
+            raise AssertionError(f"Both hosts raced one credential: {results!r}")
+
+    results = []
     cases = (
         ("once", ['pour "ready"'], "matching", 0, b"ready\n"),
         (
@@ -79,22 +142,6 @@ def verify(work: Path) -> None:
             if 'pour "ready"' in body
             else []
         )
-        bindings = ["--policy", str(policy)]
-        if credential == "unsigned":
-            bindings.extend(["--authority", "status-worker"])
-        else:
-            grants = [] if credential == "empty" else expected
-            token = issuer.issue("status-worker", grants, ttl_seconds=1800)
-            token_file = work / f"{name}.claim.json"
-            token_file.write_text(token.to_json(), encoding="utf-8")
-            bindings.extend(
-                [
-                    "--authority-token",
-                    str(token_file),
-                    "--authority-key-file",
-                    str(key_file),
-                ]
-            )
         check(["build", path.name, "--target", "js", "--policy", str(policy)], 0)
         manifest = json.loads(
             path.with_suffix(".manifest.json").read_text(encoding="utf-8")
@@ -107,9 +154,53 @@ def verify(work: Path) -> None:
             or manifest["supported_effects"] != effects
         ):
             raise AssertionError(f"Wrong shield manifest for {name}: {manifest!r}")
-        check(["run", path.name, *bindings], code, output)
-        check(["run-js", path.with_suffix(".js").name, *bindings], code, output)
-        print(f"PASS {name}: both installed hosts returned {code} and {output!r}")
+        for host, other in (("run", "run-js"), ("run-js", "run")):
+            token = None
+            if credential != "unsigned":
+                grants = [] if credential == "empty" else expected
+                token = issue(f"{name}-{host}", grants)
+            check(arguments(host, path, token), code, output)
+            if name == "once":
+                # The signed content is identical under a new pathname, field order and spacing.
+                copied = other_cwd / token.name
+                claim = json.loads(token.read_text(encoding="utf-8"))
+                copied.write_text(json.dumps(claim, sort_keys=True), encoding="utf-8")
+                replay = check(arguments(other, path, copied), 2, b"", cwd=other_cwd)
+                if b"already spent" not in replay.stderr:
+                    raise AssertionError(
+                        f"{other} refused replay for another reason: {replay.stderr!r}"
+                    )
+
+        if name == "once":
+            check_simultaneous(path, issue("simultaneous-hosts", expected))
+            if not (state_dir / "stdout.sqlite3").is_file():
+                raise AssertionError(f"Missing shield spend ledger in {state_dir}")
+            results.append(
+                "PASS cross-host replay in both directions and simultaneous launches"
+            )
+            stopped, independent = uuid4().hex, uuid4().hex
+            token = issue("operator-stop", expected)
+            check(["shield-stop", stopped], 0, b"", cwd=other_cwd)
+            check(["shield-stop", stopped], 0, b"")
+            invalid = check(["shield-stop", "not-a-run-id"], 2, b"")
+            if b"32 lowercase hexadecimal digits" not in invalid.stderr:
+                raise AssertionError(f"Unexpected invalid ID error: {invalid.stderr!r}")
+            for host in ("run", "run-js", "run", "run-js"):
+                args = [*arguments(host, path, token), "--shield-run-id", stopped]
+                denied = check(args, 2, b"", cwd=other_cwd)
+                if b"shield run stopped by operator" not in denied.stderr:
+                    raise AssertionError(f"Unexpected stop denial: {denied.stderr!r}")
+            check(
+                [*arguments("run-js", path, token), "--shield-run-id", independent],
+                0,
+                b"ready\n",
+            )
+            results.append(
+                "PASS independent operator stop on both hosts and restarts; "
+                "another run with the unused grant still published"
+            )
+        results.append(f"PASS {name}: both hosts returned {code} and {output!r}")
+    return results
 
 
 if __name__ == "__main__":
