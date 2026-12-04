@@ -657,7 +657,9 @@ The embedding shield supervisor can also release a bounded, opaque input
 through a named recipient adapter after checking the signed scope and the TARL
 release policy. Both hosts also send fixed, signed incident selectors to a
 bounded review inbox through the same durable admission boundary. An
-operator reviews reports and decides whether to intervene.
+operator reviews reports and decides whether to intervene. A managed shield
+can capture one bounded, digest-verified UTF-8 file using held-path reads and
+obtain separate authority to deliver it to the data-report consumer.
 OS worker isolation remains open.
 
 1. **Effect types and capability attenuation.** Local development implements

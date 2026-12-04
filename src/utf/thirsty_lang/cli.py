@@ -2503,14 +2503,22 @@ def _shield_javascript(
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
         _JS_PRIMITIVES,
-        shield_channel(release=bool(body.releases), report=bool(body.reports)),
+        shield_channel(
+            release=bool(body.releases),
+            report=bool(body.reports),
+            file=bool(body.file_reads),
+        ),
     ]
     if context_schema is not None:
         lines.insert(
             1, f"// Shield stdout v1 context schema {context_schema.fingerprint()}"
         )
     for stmt in body.statements:
-        if isinstance(stmt, VariableDecl):
+        if id(stmt) in body.file_reads:
+            lines.append(
+                f"__shield('capture-file', {json.dumps(body.file_reads[id(stmt)])});"
+            )
+        elif isinstance(stmt, VariableDecl):
             _js_stmt(stmt, lines)
         elif isinstance(stmt, PourStmt):
             text = json.dumps(public_record(stmt))
@@ -2518,6 +2526,9 @@ def _shield_javascript(
         elif id(stmt) in body.releases:
             selectors = json.dumps("\0".join(body.releases[id(stmt)]))
             lines.append(f"__shield('release', {selectors});")
+        elif id(stmt) in body.file_releases:
+            selectors = json.dumps("\0".join(body.file_releases[id(stmt)]))
+            lines.append(f"__shield('release-file', {selectors});")
         elif id(stmt) in body.reports:
             selectors = json.dumps(body.reports[id(stmt)].wire_payload())
             lines.append(f"__shield('report', {selectors});")
@@ -3792,6 +3803,27 @@ def _emit_manifest(
                 manifest["build"]["supported_effects"].extend(
                     {"action": "report", "target": target}
                     for target in sorted({item.target for item in profiles})
+                )
+            if body.file_reads:
+                manifest["build"]["shield"]["file_reads"] = list(
+                    body.file_reads.values()
+                )
+                manifest["build"]["supported_effects"].append(
+                    {"action": "read", "target_prefix": "thirst::fs.read_file:"}
+                )
+            if body.file_releases:
+                routes = sorted(set(body.file_releases.values()))
+                manifest["build"]["shield"]["file_releases"] = [
+                    {"file": name, "recipient": recipient} for name, recipient in routes
+                ]
+                declared_recipients = {
+                    recipient for _, recipient in body.releases.values()
+                }
+                manifest["build"]["supported_effects"].extend(
+                    {"action": "release", "target": release_target(recipient)}
+                    for recipient in sorted(
+                        {recipient for _, recipient in routes} - declared_recipients
+                    )
                 )
     # Backward-compatible policy envelope retained for existing consumers.
     manifest["governance_policy"] = {

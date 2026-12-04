@@ -87,6 +87,8 @@ class ShieldBody:
     statements: tuple[Stmt, ...]
     releases: dict[int, tuple[str, str]]
     reports: dict[int, ReportSelectors]
+    file_reads: dict[int, str]
+    file_releases: dict[int, tuple[str, str]]
 
 
 def _call_named(expr: Expr | None, name: str, arity: int) -> TypeGuard[CallExpr]:
@@ -112,10 +114,12 @@ def checked_body(block: SecurityBlock) -> ShieldBody:
             block, "shield requires a block of at most 64 statements"
         )
     names: set[str] = set()
-    protected: dict[str, str] = {}
+    protected: dict[str, tuple[str, bool]] = {}
     statements: list[Stmt] = []
     releases: dict[int, tuple[str, str]] = {}
     reports: dict[int, ReportSelectors] = {}
+    file_reads: dict[int, str] = {}
+    file_releases: dict[int, tuple[str, str]] = {}
     for stmt in block.body.statements:
         if type(stmt) is VariableDecl:
             if (
@@ -131,11 +135,21 @@ def checked_body(block: SecurityBlock) -> ShieldBody:
             initializer = stmt.init_expr
             binding = None
             if _call_named(initializer, "sealed_input", 1):
-                binding = _selector(initializer.args[0])
-                if binding is None:
+                selector = _selector(initializer.args[0])
+                if selector is None:
                     raise ShieldProfileError(
                         stmt, "sealed_input requires a literal input name"
                     )
+                binding = (selector, False)
+            elif _call_named(initializer, "sealed_file", 1):
+                selector = _selector(initializer.args[0])
+                if selector is None or file_reads:
+                    raise ShieldProfileError(
+                        stmt, "shield requires one literal sealed_file binding"
+                    )
+                binding = (selector, True)
+                file_reads[id(stmt)] = selector
+                statements.append(stmt)
             elif type(initializer) is Identifier:
                 binding = protected.get(initializer.name)
             if binding is not None:
@@ -166,7 +180,9 @@ def checked_body(block: SecurityBlock) -> ShieldBody:
                     stmt,
                     "release_to requires a literal recipient and an opaque shield input",
                 )
-            releases[id(stmt)] = (binding, recipient)
+            name, is_file = binding
+            effects = file_releases if is_file else releases
+            effects[id(stmt)] = (name, recipient)
         elif type(stmt) is ExprStmt and _call_named(stmt.expr, "report_peer", 4):
             fields = [
                 arg.value if type(arg) is StringLiteral else None
@@ -183,4 +199,4 @@ def checked_body(block: SecurityBlock) -> ShieldBody:
                 stmt, "operation outside the stdout shield effect bound"
             )
         statements.append(stmt)
-    return ShieldBody(tuple(statements), releases, reports)
+    return ShieldBody(tuple(statements), releases, reports, file_reads, file_releases)

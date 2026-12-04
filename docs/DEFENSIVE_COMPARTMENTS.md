@@ -175,6 +175,59 @@ flush, the grant stays spent with an unknown outcome. Keep the nonce, record
 and recipient adapter under the supervisor's control. The profile provides no
 general-purpose label propagation or OS isolation.
 
+## Read-only shield file input
+
+A managed shield can capture one approved UTF-8 file as an opaque value.
+The compiler keeps the path and bytes in the supervisor. A local alias
+retains the opaque reference. The entry point can then release the captured
+bytes to a receiver with a separate grant.
+
+```thirsty
+module input_report: governed
+shield {
+    drink orders = sealed_file("orders")
+    release_to("report-worker", orders)
+}
+```
+
+Configure `ShieldFile(root, relative_path, expected_sha256, max_bytes=...)`
+from `utf.thirsty_lang.shield_files` in the trusted embedding supervisor.
+Pass `files={"orders": spec}` and the desired recipient mapping to
+`ShieldRun`. Choose an absolute filesystem root and a confined relative
+path. The existing held-file adapter opens the exact path read-only from its
+filesystem anchor and refuses links, non-regular files and spelling
+changes. The maximum byte ceiling is 1 MiB. The expected digest is the
+SHA-256 of the exact original bytes, including any line endings. The
+supervisor accepts only correctly decoded UTF-8, and release preserves those
+original bytes. The guest sees only the alias, not the path, bytes or nonce.
+
+An issuer approves the reviewed configuration and source with
+`file_read_grant(source, site, "orders", spec, run_id=run_id,
+generation=generation)`. To permit delivery, also issue
+`file_release_grant(source, site, "orders", "report-worker", spec,
+run_id=run_id, generation=generation)`. The signed scopes bind the capture
+bounds and expected contents through the specification's private nonce.
+Retain the same nonce for recovery of unspent grants. TARL must allow
+`read` on the exact host-computed `spec.read_target`, then independently
+allow `release` on `shield-recipient:report-worker`. An additional
+reference-host PathGuard uses its usual canonical path context.
+
+The shield commits the read spend before opening the file. A capture has
+its own live slot, distinct from the single publication slot. Policy or
+required-audit refusal preserves the relevant grant. A failed read or digest
+check leaves the read spent and records `withheld`. A successful capture
+records `captured`. The operator's audit report provides
+`last_audited_file_read` and `unconfirmed_file_reads` alongside publication
+observations. A crash before a confirmed outcome can leave it `unknown`.
+Stop closes new admissions, including release after a capture. An admitted
+native read can finish while stop is in effect.
+
+The recipient's binary sink can forward the approved snapshot into the
+packaged data-report application. That downstream program continues to use
+its ordinary policy for JSON input and report output. The build manifest
+lists the symbolic file name and exact recipient. Operator path
+configuration and credentials remain in the embedding API.
+
 ## Bounded peer-report inbox
 
 A sealed shield can submit a suspected incident to a designated supervisor.
@@ -292,5 +345,5 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
 2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation, invalidate its unspent grants, and require durable audit before dispatch. Operator stop remains available during an audit archive outage when the shield ledger is available. OS worker isolation is a later milestone.
-3. **Local development.** The managed shield supervisor supports opaque releases and a bounded peer-report inbox on both hosts. Next, add a read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
+3. **Local development.** The managed shield supervisor supports opaque release, a bounded peer-report inbox and a held read-only file adapter for the packaged data-report workload on both hosts. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
 4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.

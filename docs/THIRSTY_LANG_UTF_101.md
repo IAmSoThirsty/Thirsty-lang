@@ -1495,6 +1495,9 @@ an opaque input and route it to a named recipient with a signed release grant
 and a TARL release policy. A managed shield can also send a one-use incident
 report to its designated supervisor for review. See [opaque shield inputs](DEFENSIVE_COMPARTMENTS.md#opaque-inputs-and-recipient-specific-release)
 and [bounded peer-report inbox](DEFENSIVE_COMPARTMENTS.md#bounded-peer-report-inbox).
+The [read-only shield file adapter](DEFENSIVE_COMPARTMENTS.md#read-only-shield-file-input)
+can pass approved UTF-8 snapshots to the data-report program under separate
+read and release grants.
 Compatibility builds require explicit `--allow-governance-loss` and reject shields.
 
 The manifest is mandatory and is persisted before executable output or

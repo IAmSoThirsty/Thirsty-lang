@@ -57,7 +57,7 @@ function __shield(op, text) {
   if (typeof exchange !== 'function') {
     throw Object.assign(new Error('Governance denied: private shield channel required'), {status: 2});
   }
-  const id = op === 'check' ? 1 : op === 'write' ? 2 : op === 'surrender' ? 3 : /*__RELEASE_OPCODE__*//*__REPORT_OPCODE__*/0;
+  const id = op === 'check' ? 1 : op === 'write' ? 2 : op === 'surrender' ? 3 : /*__RELEASE_OPCODE__*//*__REPORT_OPCODE__*//*__FILE_OPCODES__*/0;
   if (!id || (id === 3 ? text !== undefined : typeof text !== 'string')) {
     throw Error('invalid shield operation');
   }
@@ -81,10 +81,17 @@ function __shield(op, text) {
 _CHANNEL_TEMPLATE = f"const __shieldLimit = {MAX_RECORD_BYTES};\n" + _CHANNEL_TEMPLATE
 
 
-def shield_channel(*, release: bool, report: bool) -> str:
-    return _CHANNEL_TEMPLATE.replace(
-        "/*__RELEASE_OPCODE__*/", "op === 'release' ? 4 : " if release else ""
-    ).replace("/*__REPORT_OPCODE__*/", "op === 'report' ? 5 : " if report else "")
+def shield_channel(*, release: bool, report: bool, file: bool = False) -> str:
+    return (
+        _CHANNEL_TEMPLATE.replace(
+            "/*__RELEASE_OPCODE__*/", "op === 'release' ? 4 : " if release else ""
+        )
+        .replace("/*__REPORT_OPCODE__*/", "op === 'report' ? 5 : " if report else "")
+        .replace(
+            "/*__FILE_OPCODES__*/",
+            "op === 'capture-file' ? 6 : op === 'release-file' ? 7 : " if file else "",
+        )
+    )
 
 
 class ShieldTransportError(Exception):
@@ -100,6 +107,7 @@ def invoke_node(
     *,
     authorize_release: Callable[[str], object] | None = None,
     authorize_report: Callable[[str], object] | None = None,
+    authorize_file: Callable[[str, str], object] | None = None,
 ) -> int:
     """Execute caller-verified bytes with private child stdio and bounded frames."""
     if type(code) is not bytes or len(code) > _MAX_CODE_BYTES:
@@ -174,7 +182,7 @@ def invoke_node(
                 op = header[0]
                 size = int.from_bytes(header[1:], "big")
                 if (
-                    op not in (1, 2, 3, 4, 5)
+                    op not in (1, 2, 3, 4, 5, 6, 7)
                     or size >= MAX_RECORD_BYTES
                     or (op == 3 and size)
                 ):
@@ -185,7 +193,7 @@ def invoke_node(
                 if op == 3:
                     # A voluntary surrender is for the guest's actual lineage.
                     run.surrender()
-                elif op == 4:
+                elif op in (4, 7):
                     names = payload.decode("ascii").split("\0")
                     if (
                         authorize_release is None
@@ -196,7 +204,8 @@ def invoke_node(
                         raise ShieldTransportError(
                             "invalid Node shield release selectors"
                         )
-                    channel.release(
+                    release = channel.release if op == 4 else channel.release_file
+                    release(
                         names[0],
                         names[1],
                         lambda target: authorize_live(authorize_release, target),
@@ -215,6 +224,16 @@ def invoke_node(
                     channel.report(
                         selectors,
                         lambda target: authorize_live(authorize_report, target),
+                    )
+                elif op == 6:
+                    selector = payload.decode("ascii")
+                    if authorize_file is None or not _valid_release_name(selector):
+                        raise ShieldTransportError("invalid Node shield file selector")
+                    channel.capture_file(
+                        selector,
+                        lambda target, path: authorize_live(
+                            authorize_file, target, path
+                        ),
                     )
                 else:
                     text = payload.decode("utf-8")

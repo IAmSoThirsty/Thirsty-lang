@@ -578,6 +578,7 @@ def _launch_shield(
             env,
             authorize_release=lambda target: authorize("release", target),
             authorize_report=lambda target: authorize("report", target),
+            authorize_file=lambda target, path: authorize("read", target),
         )
     finally:
         runtime.shutdown()

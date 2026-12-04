@@ -599,7 +599,14 @@ def extract_proof_obligations(
                     CapabilityObligation(
                         "release", release_target(recipient), "release_to"
                     )
-                    for _, recipient in body.releases.values()
+                    for _, recipient in (
+                        *body.releases.values(),
+                        *body.file_releases.values(),
+                    )
+                )
+                capabilities.extend(
+                    CapabilityObligation("read", f"sealed_file:{name}", "sealed_file")
+                    for name in body.file_reads.values()
                 )
                 capabilities.extend(
                     CapabilityObligation("report", selectors.target, "report_peer")

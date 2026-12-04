@@ -18,7 +18,8 @@ from uuid import uuid4
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.authority import AuthorityVerifier, VerifiedAuthority
 from utf.tarl.broker import BrokerDecision
-from utf.thirsty_lang import shield_reports
+from utf.thirsty_lang import shield_files, shield_reports
+from utf.thirsty_lang.shield_files import ShieldFile
 from utf.thirsty_lang.shield_reports import (
     PendingReport,
     ReportQueueFull,
@@ -141,6 +142,57 @@ def release_grant(
     _validate_generation(generation)
     return _release_scope(
         _site_binding(source, site), binding, recipient, value, run_id, generation
+    )
+
+
+def _file_scope(
+    site: str,
+    binding: str,
+    spec: ShieldFile,
+    run_id: str,
+    generation: str,
+    recipient: str | None = None,
+) -> str:
+    if not _valid_release_name(binding) or type(spec) is not ShieldFile:
+        raise ValueError("invalid sealed file binding")
+    selection = f"read:{binding}"
+    if recipient is not None:
+        release_target(recipient)
+        selection = f"release:{binding}:{recipient}"
+    return f"shield:v5:file:{selection}:{site}{run_id}:{generation}:{spec.commitment()}"
+
+
+def file_read_grant(
+    source: str,
+    site: tuple[int, int],
+    binding: str,
+    spec: ShieldFile,
+    *,
+    run_id: str,
+    generation: str,
+) -> str:
+    """Bind one protected file capture to the source and managed generation."""
+    _validate_run_id(run_id)
+    _validate_generation(generation)
+    return _file_scope(_site_binding(source, site), binding, spec, run_id, generation)
+
+
+def file_release_grant(
+    source: str,
+    site: tuple[int, int],
+    binding: str,
+    recipient: str,
+    spec: ShieldFile,
+    *,
+    run_id: str,
+    generation: str,
+) -> str:
+    """Bind release of the independently captured file to an exact recipient."""
+    _validate_run_id(run_id)
+    _validate_generation(generation)
+    release_target(recipient)
+    return _file_scope(
+        _site_binding(source, site), binding, spec, run_id, generation, recipient
     )
 
 
@@ -461,6 +513,7 @@ def shield_audit_report(
                 "SELECT COUNT(*) FROM shield_admissions WHERE run_id = ? AND outcome = 'unknown'",
                 (run_id,),
             ).fetchone()[0]
+            captured, unconfirmed_reads = shield_files.capture_summary(db, run_id)
             gap = db.execute(
                 "SELECT generation, occurrences, recorded_at, "
                 "'required_archive_unavailable' AS reason FROM shield_audit_gaps WHERE run_id = ?",
@@ -471,6 +524,8 @@ def shield_audit_report(
                 "active_generation": active.id if active is not None else None,
                 "audit_required": active is not None and active.audit_db is not None,
                 "unconfirmed_dispatches": unconfirmed,
+                "last_audited_file_read": captured,
+                "unconfirmed_file_reads": unconfirmed_reads,
                 "stopped": stopped is not None,
                 "last_audited_dispatch": (
                     dict(admission) if admission is not None else None
@@ -492,6 +547,7 @@ def _reserve_grant(
     audit: _AuditIntent | None = None,
     *,
     report: PendingReport | None = None,
+    file_read: bool = False,
 ) -> Iterator[bool]:
     """Order stop, generation, audit, and the durable spend at final admission."""
     with _ledger_transaction(directory) as db:
@@ -511,7 +567,12 @@ def _reserve_grant(
                 shield_reports.enqueue(
                     db, report, audit.id if audit is not None else None
                 )
-            if audit is not None:
+            if audit is not None and file_read:
+                assert run_id is not None and generation is not None
+                shield_files.record_admission(
+                    db, audit.id, run_id, generation, audit.scope_hash
+                )
+            elif audit is not None:
                 db.execute(
                     "INSERT INTO shield_admissions (intent_id, run_id, generation, scope_hash, outcome) "
                     "VALUES (?, ?, ?, ?, ?)",
@@ -541,6 +602,7 @@ class ShieldStatus:
     stopped: bool
     policy_refusals: int
     policy_refusal_limit: int | None
+    file_outcome: str = "unused"
 
 
 @dataclass(slots=True)
@@ -556,6 +618,7 @@ class _SharedRun:
     inputs: dict[str, ShieldInput]
     recipients: dict[str, BinaryIO]
     report_supervisor: str | None
+    files: dict[str, ShieldFile]
     policy_refusals: int = 0
     lock: Lock = field(default_factory=Lock)
     stopped: bool = False
@@ -563,6 +626,9 @@ class _SharedRun:
     # A single adapter slot. Once it owns a record, admission can never reopen.
     admitted: bool = False
     audit_intent_id: str | None = None
+    file_outcome: str = "unused"
+    file_intent_id: str | None = None
+    captured_file: tuple[str, bytes] | None = None
 
 
 class ShieldRun:
@@ -584,6 +650,7 @@ class ShieldRun:
         inputs: Mapping[str, ShieldInput] | None = None,
         recipients: Mapping[str, BinaryIO] | None = None,
         report_supervisor: str | None = None,
+        files: Mapping[str, ShieldFile] | None = None,
     ) -> None:
         if policy_refusal_limit is not None and (
             type(policy_refusal_limit) is not int
@@ -593,8 +660,10 @@ class ShieldRun:
                 "policy_refusal_limit must be a positive signed 64-bit integer"
             )
         _validate_run_binding(run_id, generation)
-        if (inputs or recipients) and generation is None:
+        if (inputs or recipients or files) and generation is None:
             raise ValueError("sealed inputs require a managed shield generation")
+        if files is not None and len(files) > 64:
+            raise ValueError("shield file binding limit exceeded")
         if report_supervisor is not None and (
             not _valid_release_name(report_supervisor) or generation is None
         ):
@@ -607,6 +676,14 @@ class ShieldRun:
             raise ValueError("shield input or recipient limit exceeded")
         protected = dict(inputs) if inputs is not None else {}
         routes = dict(recipients) if recipients is not None else {}
+        sources = dict(files) if files is not None else {}
+        for name, spec in sources.items():
+            if (
+                not _valid_release_name(name)
+                or type(spec) is not ShieldFile
+                or name in protected
+            ):
+                raise ValueError("invalid sealed shield file binding")
         for name, value in protected.items():
             if not _valid_release_name(name) or type(value) is not ShieldInput:
                 raise ValueError("invalid sealed shield input")
@@ -631,6 +708,7 @@ class ShieldRun:
             protected,
             routes,
             report_supervisor,
+            sources,
         )
         self._lineage = _Lineage()
 
@@ -653,6 +731,7 @@ class ShieldRun:
                 state.stopped,
                 state.policy_refusals,
                 state.policy_refusal_limit,
+                state.file_outcome,
             )
 
     def matches(self, source: str, site: tuple[int, int]) -> bool:
@@ -700,6 +779,10 @@ class ShieldRun:
             lineage = lineage.parent
         if state.admitted:
             raise ShieldDenied(f"shield {kind} grant already spent")
+        if kind == "file-read" and state.file_outcome != "unused":
+            raise ShieldDenied("shield file read slot already spent")
+        if state.file_outcome == "in_flight":
+            raise ShieldDenied("shield file capture is in progress")
         authority = state.authority
         if authority is None or authority.expires_at is None:
             raise ShieldDenied("shield requires a verified, expiring credential")
@@ -758,6 +841,7 @@ class ShieldRun:
         ).digest()
         handed_off = False
         audit = None
+        file_read = kind == "file-read"
         try:
             if state.run_id is not None and state.generation is not None:
                 with _ledger_transaction(state.state_dir) as db:
@@ -790,11 +874,12 @@ class ShieldRun:
                 state.generation,
                 audit,
             )
-            reservation = (
-                _reserve_grant(*arguments, report=report)
-                if report is not None
-                else _reserve_grant(*arguments)
-            )
+            if file_read:
+                reservation = _reserve_grant(*arguments, file_read=True)
+            elif report is not None:
+                reservation = _reserve_grant(*arguments, report=report)
+            else:
+                reservation = _reserve_grant(*arguments)
             with reservation as fresh:
                 with state.lock:
                     self._require_live(grant, kind)
@@ -803,9 +888,17 @@ class ShieldRun:
                     with AuthorityVerifier.admission_guard(authority) as error:
                         if error is not None:
                             raise ShieldDenied(f"shield credential denied: {error}")
-                        state.admitted = True
-                        state.audit_intent_id = audit.id if audit is not None else None
-                        state.outcome = "in_flight"
+                        if file_read:
+                            state.file_outcome = "in_flight"
+                            state.file_intent_id = (
+                                audit.id if audit is not None else None
+                            )
+                        else:
+                            state.admitted = True
+                            state.audit_intent_id = (
+                                audit.id if audit is not None else None
+                            )
+                            state.outcome = "in_flight"
                         handed_off = True
             # Only a confirmed commit can expose the sink or a queued report.
             if report is not None:
@@ -816,7 +909,10 @@ class ShieldRun:
         except (OSError, sqlite3.Error) as exc:
             if handed_off:
                 with state.lock:
-                    state.outcome = "unknown"
+                    if file_read:
+                        state.file_outcome = "unknown"
+                    else:
+                        state.outcome = "unknown"
             raise ShieldDenied(
                 f"shield spend ledger unavailable; {kind} denied"
             ) from exc
@@ -868,6 +964,72 @@ class ShieldRun:
         )
         self._authorize(grant, lambda: authorize(target), dispatch=True, kind="release")
         self._publish(payload.record, endpoint, "release")
+
+    def _configured_file(self, binding: str) -> tuple[ShieldFile, str, str]:
+        state = self._shared
+        if (
+            not _valid_release_name(binding)
+            or state.run_id is None
+            or state.generation is None
+        ):
+            raise ShieldDenied("shield file binding unavailable")
+        spec = state.files.get(binding)
+        if spec is None:
+            raise ShieldDenied("shield file binding unavailable")
+        return spec, state.run_id, state.generation
+
+    def capture_file(
+        self, binding: str, authorize: Callable[[str, str], object]
+    ) -> None:
+        """Admit one bounded, read-only capture and keep its bytes in the supervisor."""
+        state = self._shared
+        spec, run_id, generation = self._configured_file(binding)
+        grant = _file_scope(state.site, binding, spec, run_id, generation)
+        self._authorize(
+            grant,
+            lambda: authorize(spec.read_target, spec.canonical_path),
+            dispatch=True,
+            kind="file-read",
+        )
+        outcome = "unknown"
+        data = None
+        try:
+            data = shield_files.capture(spec)
+            outcome = "captured"
+        except (OSError, ValueError):
+            outcome = "withheld"
+            raise ShieldDenied("shield file capture withheld") from None
+        finally:
+            with state.lock:
+                if data is not None:
+                    state.captured_file = (binding, data)
+                state.file_outcome = outcome
+            if state.file_intent_id is not None and outcome != "unknown":
+                try:
+                    with _ledger_transaction(state.state_dir) as db:
+                        shield_files.confirm_capture(db, state.file_intent_id, outcome)
+                except (ShieldDenied, OSError, sqlite3.Error):
+                    # The durable result stays unknown if confirmation cannot commit.
+                    pass
+
+    def release_file(
+        self, binding: str, recipient: str, authorize: Callable[[str], object]
+    ) -> None:
+        """Release only the exact bytes captured by this live supervisor."""
+        state = self._shared
+        spec, run_id, generation = self._configured_file(binding)
+        try:
+            target = release_target(recipient)
+            endpoint = state.recipients[recipient]
+        except (KeyError, ValueError):
+            raise ShieldDenied("shield file release recipient unavailable") from None
+        with state.lock:
+            snapshot = state.captured_file
+        if snapshot is None or snapshot[0] != binding:
+            raise ShieldDenied("shield file has no verified capture")
+        grant = _file_scope(state.site, binding, spec, run_id, generation, recipient)
+        self._authorize(grant, lambda: authorize(target), dispatch=True, kind="release")
+        self._publish(snapshot[1], endpoint, "release")
 
     def report(
         self, selectors: ReportSelectors, authorize: Callable[[str], object]

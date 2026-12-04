@@ -2199,20 +2199,29 @@ class Interpreter:
 
         body = checked_body(block)
 
-        def authorize(action="write", target="stdout"):
+        def authorize(action="write", target="stdout", path=None):
             if self._verified_authority is not run.authority:
                 raise ShieldDenied("shield holder does not match interpreter authority")
-            self._gate_capability(action, target)
+            self._gate_capability(action, target, path=path, expected_canonical=path)
 
         previous = self.env
         self.env = previous.enter_scope()
         try:
             for stmt in body.statements:
-                if isinstance(stmt, VariableDecl):
+                if isinstance(stmt, VariableDecl) and id(stmt) not in body.file_reads:
                     self._execute(stmt)
                     continue
                 self._execution_domain.checkpoint(step=True)
-                if isinstance(stmt, PourStmt):
+                if id(stmt) in body.file_reads:
+                    if run is None:
+                        raise ShieldDenied(
+                            "shield file capture requires a supervised run"
+                        )
+                    run.capture_file(
+                        body.file_reads[id(stmt)],
+                        lambda target, path: authorize("read", target, path),
+                    )
+                elif isinstance(stmt, PourStmt):
                     if run is None:
                         raise ShieldDenied("shield stdout requires a signed grant")
                     run.check(public_record(stmt), authorize)
@@ -2222,6 +2231,15 @@ class Interpreter:
                         raise ShieldDenied("shield release requires a supervised run")
                     binding, recipient = body.releases[id(stmt)]
                     run.release(
+                        binding, recipient, lambda target: authorize("release", target)
+                    )
+                elif id(stmt) in body.file_releases:
+                    if run is None:
+                        raise ShieldDenied(
+                            "shield file release requires a supervised run"
+                        )
+                    binding, recipient = body.file_releases[id(stmt)]
+                    run.release_file(
                         binding, recipient, lambda target: authorize("release", target)
                     )
                 elif id(stmt) in body.reports:
