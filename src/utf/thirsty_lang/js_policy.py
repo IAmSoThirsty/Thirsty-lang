@@ -19,11 +19,12 @@ from typing import BinaryIO, TextIO
 
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.broker import CapabilityBroker, CapabilityDenied
-from utf.tarl.context import load_context_json
+from utf.tarl.context import load_context_json, prepare_context
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.runtime import TarlRuntime
-from utf.tarl.spec import TarlPolicy
+from utf.tarl.spec import TarlPolicy, TarlVerdict
+from utf.tarl.verifier import positive_context_authority_admissible
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
@@ -38,6 +39,8 @@ from utf.thirsty_lang.file_output import (
     write_bytes_atomic,
     write_file_atomic,
 )
+from utf.thirsty_lang.governed_values import governed_call_context
+from utf.thirsty_lang.js_governed import MAX_CALL_FIELDS, decode_governed_snapshot
 from utf.thirsty_lang.js_input import (
     READ_TARGETS,
     canonical_exists,
@@ -66,6 +69,7 @@ from utf.thirsty_lang.js_stdlib import (
     GuestOperationError,
     json_response,
 )
+from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 from utf.thirsty_lang.stdout_audit import (
     PublicationDispatch,
@@ -113,6 +117,8 @@ _PRIVATE_OPS = (
     *CLOCK_TARGETS,
     *PATH_READS,
     *_FILE_WRITES,
+    "governed-call",
+    "validate-governed-context",
 )
 
 
@@ -147,18 +153,22 @@ class _DelimitedExpression(SafeExpr):
         return ("call", name.upper(), arguments)
 
 
-def _condition_key(condition: str) -> str:
+def _condition_key(condition: str, call_fields: frozenset[str]) -> str:
     tokens = PolicyParser._tokenize(condition)
     for index, token in enumerate(tokens):
         if token.type == "STRING" and token.pos > len(condition):
             raise ValueError("unterminated policy string")
-        if token.type in {"SOURCE", "DOT"}:
+        if token.type == "SOURCE" or (token.type == "DOT" and not call_fields):
             raise ValueError("the stdout adapter has no external or nested context")
         if token.type == "IDENT":
             if tokens[index + 1].type == "LPAREN":
                 if token.value.upper() not in _STATIC_FUNCTIONS:
                     raise ValueError(f"unsupported policy function {token.value}")
-            elif token.value not in _FIELDS:
+            elif (
+                (index == 0 or tokens[index - 1].type != "DOT")
+                and token.value not in _FIELDS
+                and token.value not in call_fields
+            ):
                 raise ValueError(f"unknown stdout policy field {token.value}")
     parser = _DelimitedExpression(tokens)
     tree = parser.parse_expr()
@@ -166,7 +176,9 @@ def _condition_key(condition: str) -> str:
     return repr(tree)
 
 
-def parse_js_policy(policy_text: str) -> TarlPolicy:
+def parse_js_policy(
+    policy_text: str, *, call_fields: frozenset[str] = frozenset()
+) -> TarlPolicy:
     if type(policy_text) is not str:
         raise ValueError("a TARL policy string is required")
     # Proofs bind the UTF-8 policy source. JSON can also encode lone surrogates.
@@ -189,7 +201,7 @@ def parse_js_policy(policy_text: str) -> TarlPolicy:
         if rule is None or rule.group(3) is not None:
             raise ValueError(f"line {number}: expected a static TARL rule")
         try:
-            key = _condition_key(rule.group(1).strip())
+            key = _condition_key(rule.group(1).strip(), call_fields)
         except (SafeExpr.ParseError, ValueError, RecursionError) as error:
             raise ValueError(
                 f"line {number}: invalid stdout policy condition: {error}"
@@ -207,14 +219,20 @@ def parse_js_policy(policy_text: str) -> TarlPolicy:
             "the stdout policy requires a completely derived context schema"
         )
     for field in schema.fields:
-        if _FIELDS.get(field["name"]) not in field["kinds"]:
-            raise ValueError(f"unsupported stdout policy type for {field['name']}")
+        name = field["name"]
+        if name in _FIELDS:
+            if _FIELDS[name] not in field["kinds"]:
+                raise ValueError(f"unsupported stdout policy type for {name}")
+        elif name.split(".", 1)[0] not in call_fields:
+            raise ValueError(f"unsupported stdout policy field {name}")
     return policy
 
 
-def validate_js_policy(policy_text: str) -> None:
+def validate_js_policy(
+    policy_text: str, *, call_fields: frozenset[str] = frozenset()
+) -> None:
     """Validate the single-policy, fixed-context profile used by the Node host."""
-    parse_js_policy(policy_text)
+    parse_js_policy(policy_text, call_fields=call_fields)
 
 
 def _serve(
@@ -241,6 +259,19 @@ def _serve(
         if type(op) is not str:
             raise ValueError("expected an operation name")
         keys = {"op", "policy", "authority"}
+        call_fields: frozenset[str] = frozenset()
+        if "call_fields" in request:
+            keys.add("call_fields")
+            fields = request["call_fields"]
+            if (
+                type(fields) is not list
+                or len(fields) > MAX_CALL_FIELDS
+                or any(not is_identifier_spelling(name) for name in fields)
+            ):
+                raise ValueError("Invalid governed function parameter inventory")
+            call_fields = frozenset(fields)
+            if len(fields) != len(call_fields) or "result" in call_fields:
+                raise ValueError("Invalid governed function parameter inventory")
         bound = None
         if "effects" in request:
             keys.add("effects")
@@ -267,6 +298,8 @@ def _serve(
                 keys.add("form")
             elif op == "json-parse-checked":
                 keys.add("schema")
+            elif op == "governed-call":
+                keys.add("name")
         allowed = (
             _PRIVATE_OPS
             if private_json
@@ -296,6 +329,7 @@ def _serve(
         env_key = fallback = file_text = ""
         file_bytes = b""
         directory_only = False
+        arguments: dict = {}
         if op == "write":
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
@@ -323,6 +357,27 @@ def _serve(
             # This request addresses embedded, already verified bytes. Do not
             # resolve or reopen the guest file after comparing the artifact.
             action, target = "import", str(Path(root).joinpath(*parts))
+        elif op in {"governed-call", "validate-governed-context"}:
+            if "call_fields" not in request or type(request["value"]) is not str:
+                raise ValueError("Invalid governed function context")
+            try:
+                arguments = decode_governed_snapshot(request["value"])
+                permitted = call_fields
+                if op == "validate-governed-context":
+                    permitted = permitted | {"result"}
+                if set(arguments) - permitted:
+                    raise ValueError("Invalid governed function argument inventory")
+            except (ValueError, RecursionError):
+                print("Governance denied: invalid governed context", file=stderr)
+                return 2
+            if op == "validate-governed-context":
+                if expired():
+                    return 124
+                stdout.write(b"true")
+                return 0
+            action = request["name"]
+            if not is_identifier_spelling(action):
+                raise ValueError("Invalid governed function name")
         elif op in PATH_OPERATIONS:
             try:
                 pathname_args = path_arguments(op, request["value"])
@@ -388,14 +443,14 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = WRITE_MODULE
             target = _FILE_WRITES[op] + relative + ("/" if directory_only else "")
-        policy = parse_js_policy(request["policy"])
+        policy = parse_js_policy(request["policy"], call_fields=call_fields)
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
         return 1
 
     if (
         bound is not None
-        and op != "bind"
+        and op not in {"bind", "governed-call"}
         and op not in _DATA_IMPORTS
         and (action, target) not in bound
     ):
@@ -449,6 +504,27 @@ def _serve(
             source_integrity=source_integrity if launch_binding is not None else None,
         )
         if op == "bind":
+            return 0
+        if op == "governed-call":
+            try:
+                context = governed_call_context(
+                    action, arguments, broker._authority_context()
+                )
+                expected = prepare_context(context).original_context_hash
+                call_decision, call_proof = runtime.evaluate_with_proof(context)
+                admitted = (
+                    call_decision.verdict == TarlVerdict.ALLOW
+                    and positive_context_authority_admissible(call_proof)
+                    and call_proof.original_context_hash == expected
+                )
+            except Exception:
+                admitted = False
+            if expired():
+                return 124
+            if not admitted:
+                print("Governance denied: governed function policy", file=stderr)
+                return 2
+            stdout.write(b"true")
             return 0
         try:
             if operation_module is not None:

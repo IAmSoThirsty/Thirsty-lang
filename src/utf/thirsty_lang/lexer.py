@@ -3,8 +3,28 @@ Thirsty-Lang Lexer
 Character-by-character tokenizer with source span tracking and error handling.
 """
 
+from typing import TypeGuard
+
 from utf.thirsty_lang.diagnostics import Diagnostic
 from utf.thirsty_lang.token import KEYWORDS, Token, TokenType
+
+
+def _identifier_start(character: str) -> bool:
+    return character == "_" or character.isalpha()
+
+
+def _identifier_continue(character: str) -> bool:
+    return character == "_" or character.isalnum()
+
+
+def is_identifier_spelling(value: object) -> TypeGuard[str]:
+    """Recognize one source identifier spelling, including Unicode letters."""
+    return (
+        type(value) is str
+        and bool(value)
+        and _identifier_start(value[0])
+        and all(_identifier_continue(character) for character in value[1:])
+    )
 
 
 class Lexer:
@@ -116,7 +136,7 @@ class Lexer:
             handler()
         elif ch.isdigit() or (ch == "0" and self._peek() in "xXbBoO"):
             self._number(ch)
-        elif ch.isalpha() or ch == "_":
+        elif _identifier_start(ch):
             self._identifier()
         else:
             self._error("E001", f"Unrecognized character: '{ch}'")
@@ -200,7 +220,7 @@ class Lexer:
             self._add_token(TokenType.SLASH)
 
     def _identifier(self):
-        while self._peek().isalnum() or self._peek() == "_":
+        while _identifier_continue(self._peek()):
             self._advance()
         text = self.source[self.start : self.current]
         token_type = KEYWORDS.get(text, TokenType.IDENTIFIER)

@@ -11,6 +11,7 @@ from threading import RLock
 from typing import Any, cast
 from uuid import uuid4
 
+from utf.tarl.context import compose_context_layers
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 
@@ -24,6 +25,17 @@ MAX_INTEGER_BITS = 4096
 
 class GovernedValueError(ValueError):
     """A value cannot be represented by the governed native-value profile."""
+
+
+def governed_call_context(
+    name: str, arguments: dict[str, Any], authority: dict[str, Any]
+) -> dict[str, Any]:
+    """Compose a call policy context with exact collision checks."""
+    return compose_context_layers(
+        ("function arguments", arguments),
+        ("verified authority", authority),
+        ("governed action", {"action": name}),
+    )
 
 
 @dataclass(frozen=True, eq=False)

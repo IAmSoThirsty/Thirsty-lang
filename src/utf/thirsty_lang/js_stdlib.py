@@ -706,7 +706,7 @@ function __makeRange(start, stop, step = 1n) {
   if (step === 0n) throw new RangeError('Range step cannot be zero');
   const value = Object.freeze(Object.create(null));
   const record = new Map([['start', start], ['stop', stop], ['step', step]]);
-  __nominalValues.set(value, {name: 'Range', tag: __rangeTag, schema: new Map(), record});
+  __nominalValues.set(value, {kind: 'range', name: 'Range', tag: __rangeTag, schema: new Map(), record});
   return value;
 }
 """

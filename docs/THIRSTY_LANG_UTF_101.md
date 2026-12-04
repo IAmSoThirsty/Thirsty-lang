@@ -499,6 +499,13 @@ design-by-contract even with host Core opt-out. Under the default governance
 floor, contracted methods and governed top-level calls also require policy and
 authority admission. Contracts do not supply authority themselves.
 
+Named function contracts also run on governed Node. Both hosts check
+effective arguments and live snapshots at entry, and validate the actual
+return before exit predicates. The Node host sends the entry context through
+TARL and binds its positive decision to the same projected values. See
+[Portable governed function contracts](GENERAL_PURPOSE_LANGUAGE.md#portable-governed-function-contracts)
+for a program and policy that work on both hosts.
+
 #### 7.3.1 Governed native values: M3.5
 
 Governed function and contract-bearing method entry/exit contexts accept exact

@@ -452,6 +452,55 @@ M3-M7 remain incomplete and robotics stays deferred. Consult the separate
 [M3.5 verification record](operations/M3_VALUE_IDENTITY_VERIFICATION.md) for the
 increment's integration outcome; earlier totals do not verify it.
 
+### Portable governed function contracts
+
+The reference and governed Node hosts enforce `requires`, `ensures` and
+`invariant` on named functions. Entry binds positional, named and default
+arguments, validates their declared types, and captures a bounded snapshot.
+The host checks the precondition and entry invariant before sending the
+function action, projected arguments and host authority to TARL. A successful
+decision binds the exact composed context to its proof. Declared effect bounds
+still apply inside predicates and the body.
+
+After a successful body and its finalizers, the host validates the return
+type and binds the actual value as `result`. The postcondition and exit
+invariant run against that new snapshot. A failed predicate, invalid
+projection or changed snapshot is a terminal governance denial. Already
+completed body effects remain visible after exit denial.
+
+Save the following program as `reserve.thirsty`.
+
+```thirsty
+module reserve: governed
+glass reserve(units: Int, approved: Bool) -> Int effects []
+    requires units > 0 ensures result == units invariant units <= 40 {
+    return units
+}
+reserve(12, true)
+```
+
+Save this policy as `reserve.tarl`.
+
+```tarl
+when action == "reserve" and IS_TRUE(approved) and units <= 40 => ALLOW
+when true => DENY
+```
+
+Use `thirsty run reserve.thirsty --policy reserve.tarl --authority operator`
+on the reference host. For Node, build with
+`thirsty build reserve.thirsty --policy reserve.tarl` and run with
+`thirsty run-js reserve.js --policy reserve.tarl --authority operator`.
+Use an operator-owned archive outside the Node launch directory with
+`--audit-db` and `--require-audit` to persist the entry decision.
+
+Node accepts TARL paths rooted at declared function parameters, including
+native record paths such as `row.fields.amount`. The existing derived policy
+schema applies to every evaluated context. A rule that derives a required
+parameter field can also cause an ordinary effect to fail schema validation
+when its context lacks that field. This example evaluates only the call.
+Node uses a single static TARL policy with a host-asserted subject. Registered
+sources and fountain method contracts require the reference host.
+
 ## Collection library
 
 Import with `import "thirst::collections" as c`. Arguments are positional.

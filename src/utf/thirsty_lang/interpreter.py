@@ -2762,11 +2762,11 @@ class Interpreter:
             if self.tarl_runtime is not None and self.authority is not None:
                 from utf.tarl.context import (
                     ContextResolutionError,
-                    compose_context_layers,
                     prepare_context,
                 )
                 from utf.thirsty_lang.governed_values import (
                     GovernedValueError,
+                    governed_call_context,
                     project_governed_context,
                 )
 
@@ -2780,12 +2780,11 @@ class Interpreter:
                 )
                 if context_denial is not None:
                     return context_denial
-                action_context = {"action": decl.name if decl is not None else "<call>"}
                 try:
-                    policy_ctx = compose_context_layers(
-                        ("function arguments", project_governed_context(context)),
-                        ("verified authority", self._authority_context()),
-                        ("governed action", action_context),
+                    policy_ctx = governed_call_context(
+                        action_name,
+                        project_governed_context(context),
+                        self._authority_context(),
                     )
                 except (ContextResolutionError, GovernedValueError) as exc:
                     deny_trace = trace + [

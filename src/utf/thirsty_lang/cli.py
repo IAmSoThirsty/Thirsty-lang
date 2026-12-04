@@ -30,6 +30,7 @@ from utf.thirsty_lang.ast import (
     FunctionDecl,
     GeneratorDecl,
     GeneratorExpr,
+    GovernedFunctionDecl,
     Identifier,
     IfStmt,
     ImportStmt,
@@ -1631,6 +1632,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     }
     reads = bool(imported_paths & input_modules)
     runtime_features: set[type] = set()
+    call_fields: set[str] = set()
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -1648,7 +1650,13 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             lines.append(f"return __inMode({flags}, () => {{")
             runtime_features.update(
                 _emit_js_module(
-                    module.program, lines, True, modules, module.imports, index
+                    module.program,
+                    lines,
+                    True,
+                    modules,
+                    module.imports,
+                    index,
+                    call_fields,
                 )
             )
             _emit_js_exports(module.program, lines)
@@ -1657,7 +1665,13 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         lines.append("function __executeGuest() {")
     runtime_features.update(
         _emit_js_module(
-            ast, lines, guarded, modules, modules[0].imports if modules else {}, 0
+            ast,
+            lines,
+            guarded,
+            modules,
+            modules[0].imports if modules else {},
+            0,
+            call_fields,
         )
     )
     if policy is not None:
@@ -1673,6 +1687,11 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
             local_sources=len(modules) > 1,
+            governed_calls=(
+                frozenset(call_fields)
+                if GovernedFunctionDecl in runtime_features
+                else None
+            ),
         )
         lines.append("}")
         if SipStmt in runtime_features:
@@ -1707,7 +1726,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     return "\n".join(lines)
 
 
-def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
+def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fields):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.generator_support import generator_paths
@@ -1755,6 +1774,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 ForStmt,
                 GeneratorDecl,
                 GeneratorExpr,
+                GovernedFunctionDecl,
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
@@ -1803,6 +1823,9 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
+        if isinstance(node, GovernedFunctionDecl):
+            runtime_features.add(GovernedFunctionDecl)
+            call_fields.update(name for name, _ in node.params if name != "result")
         if isinstance(node, ImportStmt) and (
             id(node) not in imports
             or (node.module_path not in NODE_MODULES and id(node) not in local_imports)
@@ -1814,13 +1837,19 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             raise ValueError(
                 "Governed JS requires module-scope enum and struct declarations"
             )
-        if isinstance(node, (FunctionDecl, LambdaExpr)) and node.defaults:
+        if (
+            isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr))
+            and node.defaults
+        ):
             if not guarded:
                 raise ValueError(
                     "Standalone JavaScript does not support parameter defaults"
                 )
             validate_defaults(node.defaults, len(node.params))
-        if isinstance(node, (FunctionDecl, GeneratorExpr)) and node.effects is not None:
+        if (
+            isinstance(node, (FunctionDecl, GovernedFunctionDecl, GeneratorExpr))
+            and node.effects is not None
+        ):
             if not guarded:
                 raise ValueError(
                     "An effects clause requires a policy-bound JavaScript host"
@@ -1846,7 +1875,15 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         seen = set(names)
         for stmt in statements:
             if isinstance(
-                stmt, (VariableDecl, FunctionDecl, ImportStmt, EnumDecl, StructDecl)
+                stmt,
+                (
+                    VariableDecl,
+                    FunctionDecl,
+                    GovernedFunctionDecl,
+                    ImportStmt,
+                    EnumDecl,
+                    StructDecl,
+                ),
             ):
                 name = (
                     (stmt.alias or stmt.module_path)
@@ -1856,7 +1893,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
                 seen.add(name)
-            if type(stmt) is FunctionDecl:
+            if type(stmt) in (FunctionDecl, GovernedFunctionDecl):
                 body = (
                     stmt.body.statements
                     if isinstance(stmt.body, BlockStmt)
@@ -1947,7 +1984,10 @@ def _emit_js_exports(ast, lines):
     for stmt in ast.stmts:
         if isinstance(stmt, ImportStmt):
             name = stmt.alias or stmt.module_path
-        elif isinstance(stmt, (VariableDecl, FunctionDecl, EnumDecl, StructDecl)):
+        elif isinstance(
+            stmt,
+            (VariableDecl, FunctionDecl, GovernedFunctionDecl, EnumDecl, StructDecl),
+        ):
             name = stmt.name
         else:
             continue
@@ -2355,6 +2395,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
 
     prefix = "  " * indent
     guarded = contracts is not None
+    governed = isinstance(stmt, GovernedFunctionDecl)
     parameter_names = [name for name, _ in stmt.params]
     param_bindings = [_js_name(name) for name in parameter_names]
     params = ", ".join(param_bindings)
@@ -2413,6 +2454,47 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         if stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
+    def predicates(phase, names_at_boundary, types_at_boundary):
+        entry = phase == "entry"
+        items = (
+            (
+                ("precondition", stmt.requires_expr)
+                if entry
+                else ("postcondition", stmt.ensures_expr)
+            ),
+            (f"invariant ({phase})", stmt.invariant_expr),
+        )
+        parts = [
+            f"[{json.dumps(label)}, () => "
+            f"{_js_expression(expr, names_at_boundary, guarded=True, contracts=types_at_boundary, contract_for=contract_for, pure=pure)}]"
+            for label, expr in items
+            if expr is not None
+        ]
+        return "[" + ", ".join(parts) + "]"
+
+    if governed:
+        # Snapshot parameters only. A later exit snapshot binds the reserved
+        # result in the declaration environment, outside all body scopes.
+        assert body_names is not None and local is not None
+        predicate_names = dict(body_names)
+        predicate_types = dict(local)
+        if "result" in parameter_names:
+            lines.append(
+                f"{prefix}  __failTerminal('Governance denied: reserved result parameter', 2);"
+            )
+        entries = ", ".join(
+            f"[{json.dumps(name)}, {param}]"
+            for name, param in zip(parameter_names, param_bindings, strict=True)
+        )
+        lines.append(f"{prefix}  const __governedArguments = new Map([{entries}]);")
+        entry = predicates("entry", predicate_names, predicate_types)
+        lines.append(
+            f"{prefix}  const __callContext = __governedChecks(__governedArguments, 'entry', {entry});"
+        )
+        lines.append(
+            f"{prefix}  __broker('governed-call', {{name: {json.dumps(stmt.name)}, value: __callContext}});"
+        )
+
     generator = isinstance(stmt, (GeneratorDecl, GeneratorExpr))
     body_indent = indent + 1
     if generator:
@@ -2420,7 +2502,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             f"{prefix}  const __returned = __makeGenerator(function*(__cursor) {{"
         )
         body_indent += 1
-    elif result_contract is not None:
+    elif governed or result_contract is not None:
         # Complete the body and its finalizers before validating a return.
         lines.append(f"{prefix}  const __returned = (() => {{")
         body_indent += 1
@@ -2445,11 +2527,28 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         lines.append(f"{prefix}  }});")
         checked = bind_expression("__returned", result_contract, stmt.span)
         lines.append(f"{prefix}  return {checked};")
-    elif result_contract is not None:
+    elif governed or result_contract is not None:
         lines.append(f"{prefix}  }})();")
         checked = bind_expression("__returned", result_contract, stmt.span)
-        lines.append(f"{prefix}  return {checked};")
-    effects = stmt.effects if isinstance(stmt, (FunctionDecl, GeneratorExpr)) else None
+        if governed:
+            lines.append(f"{prefix}  const __checkedResult = {checked};")
+            lines.append(
+                f"{prefix}  __governedArguments.set('result', __checkedResult);"
+            )
+            predicate_names["result"] = "__checkedResult"
+            predicate_types["result"] = result_contract
+            exit_checks = predicates("exit", predicate_names, predicate_types)
+            lines.append(
+                f"{prefix}  __governedChecks(__governedArguments, 'exit', {exit_checks});"
+            )
+            lines.append(f"{prefix}  return __checkedResult;")
+        else:
+            lines.append(f"{prefix}  return {checked};")
+    effects = (
+        stmt.effects
+        if isinstance(stmt, (FunctionDecl, GovernedFunctionDecl, GeneratorExpr))
+        else None
+    )
     if effects is not None:
         bounds = json.dumps(sorted(checked_effects(effects) or ()))
         lines.append(f"{prefix}}}, {bounds});")
@@ -2543,7 +2642,7 @@ def _js_stmt(
         lines.append(f"{prefix}{remember}null;")
     if isinstance(stmt, ExprStmt):
         lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
-    elif type(stmt) in (FunctionDecl, GeneratorDecl) and (
+    elif type(stmt) in (FunctionDecl, GovernedFunctionDecl, GeneratorDecl) and (
         contracts is not None or not in_function
     ):
         # Initialize in source order and expose the declaration to its own body.

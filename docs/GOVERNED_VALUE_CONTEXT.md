@@ -5,6 +5,15 @@ governed call boundaries. This document explains the original defects, the
 implemented contract and the remaining work on portable identity.
 [M3.5 verification record](operations/M3_VALUE_IDENTITY_VERIFICATION.md)
 
+The governed Node host now implements the shared projection for named
+function calls. It checks snapshot budgets and native shape in the private
+host protocol and takes a fresh exit snapshot after the body. Struct and
+enum identities describe one launch. The installed-host contract and its
+policy example are documented under
+[Portable governed function contracts](GENERAL_PURPOSE_LANGUAGE.md#portable-governed-function-contracts).
+The historical reference evidence below covers its broader receiver and
+trusted embedding paths.
+
 ## Problem and observed baseline
 
 The interpreter binds language values to parameters and contracts. TARL

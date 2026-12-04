@@ -150,10 +150,12 @@ def host_prelude(
     typed_unfolds: bool = False,
     generators: bool = False,
     local_sources: bool = False,
+    governed_calls: frozenset[str] | None = None,
 ) -> str:
+    from utf.thirsty_lang.js_governed import governed_runtime
     from utf.thirsty_lang.js_policy import validate_js_policy
 
-    validate_js_policy(policy)
+    validate_js_policy(policy, call_fields=governed_calls or frozenset())
     host = _NODE_HOST.replace(
         "/*__SOURCE_IMPORT_ARG__*/", "source_integrity, " if local_sources else ""
     ).replace(
@@ -191,6 +193,7 @@ def host_prelude(
         + (TSCGB_RUNTIME if tscgb else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
+        + (governed_runtime(governed_calls) if governed_calls is not None else "")
     )
 
 
@@ -415,6 +418,7 @@ function __broker(op, fields = {}) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
+  if (typeof __callPolicyFields !== 'undefined') request.call_fields = __callPolicyFields;
   if (__effectBound !== null) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
@@ -423,7 +427,7 @@ function __broker(op, fields = {}) {
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
-    op === 'remove-entry' ||
+    op === 'remove-entry' || op === 'governed-call' || op === 'validate-governed-context' ||
     op === 'clock-now' || op === 'clock-epoch-ms' ||
     op === 'normalize-text' || op.startsWith('path-');
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
@@ -458,6 +462,10 @@ function __brokerResult(op, reply, result) {
         throw new Error('Invalid JSON transport');
       }
       const value = JSON.parse(result.stdout.toString('ascii'));
+      if (op === 'governed-call' || op === 'validate-governed-context') {
+        if (value !== true) throw new Error('Invalid governed call reply');
+        return value;
+      }
       if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
@@ -601,7 +609,7 @@ function __defineEnum(name, tag, names, loc) {
   for (const variant of names) {
     __step(loc);
     const value = Object.freeze(Object.create(null));
-    __nominalValues.set(value, {name, tag, variant});
+    __nominalValues.set(value, {kind: 'enum', name, tag, variant});
     variants.set(variant, value);
   }
   const constructor = __stdlibFunction(value => {
@@ -619,7 +627,7 @@ function __defineStruct(name, tag, fields, loc) {
     __bindValues(bindings, loc);
     const value = Object.freeze(Object.create(null));
     const record = new Map(fields.map(([field], index) => [field, args[index]]));
-    __nominalValues.set(value, {name, tag, schema, record});
+    __nominalValues.set(value, {kind: 'struct', name, tag, schema, record});
     return value;
   }, fields.length);
   __callParameters.set(construct, [fields.map(([name]) => name), fields.length]);

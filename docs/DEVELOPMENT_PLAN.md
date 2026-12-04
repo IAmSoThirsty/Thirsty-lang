@@ -536,6 +536,13 @@ Both hosts protect the active operator audit archive and its SQLite
 companions. The CLI and broker tests cover exact authority, terminal
 denial, qualified directory names and nonrecursive removal.
 
+Both hosts now enforce `requires`, `ensures` and `invariant` for named
+functions. The Node compiler retains argument bindings, result checks,
+and effect bounds. The Node broker evaluates the exact projected entry
+context under the static TARL policy and can persist its launch-bound proof.
+The installed conformance suite checks proof parity, terminal denials,
+snapshot mutation, local imports, and large integer values in native policy paths.
+
 Both hosts support bounded exact `Decimal` values with explicit rounding.
 The parity fixture calculates a report in a pure imported module, uses the
 same V2 project lock on both hosts, and publishes the result through a
