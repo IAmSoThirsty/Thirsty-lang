@@ -53,6 +53,7 @@ from utf.thirsty_lang.typesys import (
     DictType,
     EnumType,
     FunctionType,
+    InterfaceType,
     QuenchedType,
     RangeType,
     ReservoirType,
@@ -128,6 +129,43 @@ function __assignContract(source, target, exact = false) {
         "  __callableSignatures.set(construct, ['Callable', ['Nominal', tag], ...fields.map(([, type]) => type)]);\n"
     ),
 }
+_INTERFACE_RUNTIME = r"""
+function __defineInterface(name, tag, methods, loc) {
+  const parameters = methods.map(([method]) => method);
+  const contracts = methods.map(([, , contract]) => contract);
+  const construct = __stdlibFunction((...implementations) => {
+    __bindValues(implementations.map((value, index) => [value, contracts[index]]), loc);
+    const record = new Map();
+    for (const [index, [method, names, contract]] of methods.entries()) {
+      __step(loc);
+      const dispatch = __stdlibFunction((...args) => {
+        __bindValues(args.map((argument, slot) => [argument, contract[slot + 2]]), loc);
+        const value = __call(implementations[index], args, loc);
+        return __bindCollection(value, contract[1], loc);
+      }, names.length);
+      __callParameters.set(dispatch, [names, names.length]);
+      __callableSignatures.set(dispatch, contract);
+      record.set(method, dispatch);
+    }
+    const value = Object.freeze(Object.create(null));
+    __nominalValues.set(value, {kind: 'interface', name, tag, record});
+    return value;
+  }, parameters.length);
+  __callParameters.set(construct, [parameters, parameters.length]);
+  __callableSignatures.set(construct, ['Callable', ['Nominal', tag], ...contracts]);
+  return construct;
+}
+"""
+_INTERFACE_HOOKS = {
+    "/*__INTERFACE_READONLY__*/": (
+        "  if (nominal?.kind === 'interface') throw new TypeError(loc + ': Interface methods are read-only');\n"
+    ),
+    "/*__INTERFACE_DISPLAY__*/": (
+        "  if (nominal.kind === 'interface') return '<' + nominal.name + ' interface>';\n"
+    ),
+    "/*__INTERFACE_EQUALITY__*/": "  if (left.kind === 'interface') return false;\n",
+}
+
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
@@ -173,7 +211,7 @@ def collection_contract(
             if not isinstance(descriptor.item_type, AnyType):
                 return ("Unfold", encode(descriptor.item_type))
             return ("Nominal", UNFOLD_TAG)
-        if isinstance(descriptor, (EnumType, StructType)):
+        if isinstance(descriptor, (EnumType, StructType, InterfaceType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
             if tag is None:
                 raise ValueError(unsupported)
@@ -202,11 +240,16 @@ def collection_contract(
     except UnknownTypeName as exc:
         raise ValueError(unsupported) from exc
     contract = encode(descriptor)
-    if field or contract in (
-        "Bytes",
-        "Decimal",
-        ("Nominal", RANGE_TAG),
-        ("Nominal", UNFOLD_TAG),
+    if (
+        field
+        or isinstance(descriptor, InterfaceType)
+        or contract
+        in (
+            "Bytes",
+            "Decimal",
+            ("Nominal", RANGE_TAG),
+            ("Nominal", UNFOLD_TAG),
+        )
     ):
         return contract
     # The reference runtime checks collection and Decimal bindings. Other
@@ -281,6 +324,7 @@ def host_prelude(
     crypto: bool = False,
     graphemes: bool = False,
     callables: bool = False,
+    interfaces: bool = False,
     bytes_contracts: bool = False,
     tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
@@ -373,6 +417,8 @@ def host_prelude(
         host = host.replace(marker, hook if generators else "")
     for marker, hook in _CALLABLE_HOOKS.items():
         host = host.replace(marker, hook if callables else "")
+    for marker, hook in _INTERFACE_HOOKS.items():
+        host = host.replace(marker, hook if interfaces else "")
     return (
         f"const __policy = {json.dumps(policy)};\n"
         + (
@@ -438,6 +484,7 @@ def host_prelude(
         + (RANGE_RUNTIME if ranges else "")
         + (TSCGB_RUNTIME if tscgb else "")
         + (BINARY_RUNTIME if binary else "")
+        + (_INTERFACE_RUNTIME if interfaces else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
         + (governed_runtime(governed_calls) if governed_calls is not None else "")
@@ -977,13 +1024,13 @@ function __defineStruct(name, tag, fields, loc) {
 function __setMember(value, target, name, loc) {
 /*__SOURCE_WRITE__*/  if (target instanceof Map) return __set(value, target, name, loc);
   const nominal = __nominalValues.get(target);
-  if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
+/*__INTERFACE_READONLY__*/  if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
   if (!nominal.schema.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
   __bindValues([[value, nominal.schema.get(name)]], loc, () => nominal.record.set(name, value));
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -998,7 +1045,7 @@ function __displayNominal(value, nominal, active) {
 function __equalNominal(left, right) {
   if (!left || !right || left.tag !== right.tag) return false;
   if (left === right) return true;
-  if (!left.record || !right.record) return false;
+/*__INTERFACE_EQUALITY__*/  if (!left.record || !right.record) return false;
   for (const [name, value] of left.record) {
     __step('struct equality');
     const other = right.record.get(name);

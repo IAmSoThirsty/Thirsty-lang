@@ -266,7 +266,6 @@ def test_array_inference_visits_all_elements_and_widens():
         "defend protection(rules) { action }",
         "sanitize(1)",
         "armor(1)",
-        "interface Shape { area() -> Int }",
     ],
 )
 def test_unimplemented_protections_never_succeed_silently(source):

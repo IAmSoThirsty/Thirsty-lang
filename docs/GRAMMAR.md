@@ -404,10 +404,11 @@ interface_signature = identifier parameters [ "->" type_name ] ;
 ```
 
 Enum variants are names only; payload-bearing variants are not supported.
-Interface signatures contain named parameters (with optional type annotations),
-an optional `->` return type, and no body. The Tier 1 parser does not support
-interface inheritance or an `implements` clause on fountains; this syntax does
-not claim either feature.
+Declare interfaces at module scope with at least one distinct method.
+Each method signature lists the parameter names, optional type annotations,
+and an optional `->` return type. Call the interface's constructor with one
+implementation per method. Constructor arguments follow declaration order or
+use method names. See [interface contracts](GENERAL_PURPOSE_LANGUAGE.md#interface-contracts).
 
 ### 5.5 Higher-tier marker forms accepted by Tier 1
 

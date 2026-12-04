@@ -393,20 +393,23 @@ class Checker:
         # refer to the same descriptor later populated below. Runtime order
         # is unchanged: this is compile-time type information only.
         for stmt in stmts:
-            if isinstance(stmt, (EnumDecl, StructDecl)):
+            if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
                 self._declare_nominal(stmt)
         for stmt in stmts:
             if isinstance(stmt, EnumDecl):
                 self._check_enum_decl(stmt)
                 self._prechecked_nominals.add(id(stmt))
-            elif isinstance(stmt, StructDecl):
+            elif isinstance(stmt, (StructDecl, InterfaceDecl)):
                 # Populate forward field information provisionally. The actual
                 # declaration is checked again in source order, after preceding
                 # constructor aliases exist. Report its diagnostics there once.
                 diagnostics = self.errors
                 self.errors = []
                 try:
-                    self._check_struct_decl(stmt)
+                    if isinstance(stmt, StructDecl):
+                        self._check_struct_decl(stmt)
+                    else:
+                        self._check_interface_decl(stmt)
                 finally:
                     self.errors = diagnostics
         for stmt in stmts:
@@ -642,8 +645,10 @@ class Checker:
             if id(stmt) not in self._prechecked_nominals:
                 self._check_struct_decl(stmt)
         elif isinstance(stmt, InterfaceDecl):
-            self._check_interface_decl(stmt)
-            self._unsupported(stmt, "interface contracts are not yet enforced")
+            if self.scope.parent is not None:
+                self._unsupported(stmt, "Interface declarations require module scope")
+            else:
+                self._check_interface_decl(stmt)
         elif isinstance(stmt, GovernedFunctionDecl):
             self._check_governed_function_decl(stmt)
         elif isinstance(stmt, ShadowThirstMutation):
@@ -692,8 +697,8 @@ class Checker:
                         f"'{leaf}' is mutable. Use an immutable constructor alias in a type annotation"
                     )
                 return value_type.instance_type
-            if isinstance(value_type, (EnumType, StructType)) and info:
-                if info.get("kind") not in ("enum", "struct"):
+            if isinstance(value_type, (EnumType, StructType, InterfaceType)) and info:
+                if info.get("kind") not in ("enum", "struct", "interface"):
                     raise ValueError(f"'{leaf}' names an instance, not a nominal type")
             if isinstance(value_type, (FunctionUnionType, ValueChoiceType)) and any(
                 isinstance(item, ConstructorType) for item in value_type.alternatives
@@ -1556,30 +1561,35 @@ class Checker:
             self.errors.append(make_error("E010", span=stmt.span, name=alias))
 
     def _declare_nominal(
-        self, stmt: EnumDecl | StructDecl
-    ) -> EnumType | StructType | None:
+        self, stmt: EnumDecl | StructDecl | InterfaceDecl
+    ) -> EnumType | StructType | InterfaceType | None:
         info = self.scope.bindings.get(stmt.name)
         if info is not None:
             descriptor = info.get("type")
             if isinstance(descriptor, ConstructorType):
                 descriptor = descriptor.instance_type
             if (
-                isinstance(descriptor, (EnumType, StructType))
+                isinstance(descriptor, (EnumType, StructType, InterfaceType))
                 and descriptor.declaration_id is stmt
             ):
                 return descriptor
             return None
-        nominal: EnumType | StructType = (
-            EnumType(stmt.name, stmt.variants, declaration_id=stmt)
-            if isinstance(stmt, EnumDecl)
-            else StructType(stmt.name, declaration_id=stmt)
-        )
+        nominal: EnumType | StructType | InterfaceType
+        if isinstance(stmt, EnumDecl):
+            nominal = EnumType(stmt.name, stmt.variants, declaration_id=stmt)
+            kind = "enum"
+        elif isinstance(stmt, StructDecl):
+            nominal = StructType(stmt.name, declaration_id=stmt)
+            kind = "struct"
+        else:
+            nominal = InterfaceType(stmt.name, declaration_id=stmt)
+            kind = "interface"
         self.scope.declare(
             stmt.name,
             {
                 "type": ConstructorType(nominal),
                 "is_mut": False,
-                "kind": "enum" if isinstance(stmt, EnumDecl) else "struct",
+                "kind": kind,
             },
         )
         return nominal
@@ -1618,20 +1628,36 @@ class Checker:
         descriptor.field_types.update(field_types)
 
     def _check_interface_decl(self, stmt: InterfaceDecl):
-        method_sigs = {}
-        for mname, params, _ret_type in stmt.methods:
-            method_sigs[mname] = [
-                self._resolve_type(p[1], stmt) if p[1] else AnyType() for p in params
-            ]
-        if not self.scope.declare(
-            stmt.name,
-            {
-                "type": InterfaceType(stmt.name, method_sigs, declaration_id=stmt),
-                "is_mut": False,
-                "kind": "interface",
-            },
-        ):
+        descriptor = self._declare_nominal(stmt)
+        if not isinstance(descriptor, InterfaceType):
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+            return
+        signatures: dict[str, FunctionType] = {}
+        if not stmt.methods:
+            self._unsupported(stmt, "An interface requires at least one method")
+        for name, params, result in stmt.methods:
+            names = tuple(parameter for parameter, _ in params)
+            if name in signatures:
+                self._unsupported(
+                    stmt, f"duplicate method '{name}' in interface '{stmt.name}'"
+                )
+            if len(names) != len(set(names)):
+                self._unsupported(
+                    stmt, f"duplicate parameter in interface method '{name}'"
+                )
+            signatures[name] = FunctionType(
+                [
+                    self._resolve_type(annotation, stmt, deferred=True)
+                    if annotation
+                    else AnyType()
+                    for _, annotation in params
+                ],
+                self._resolve_type(result, stmt, deferred=True)
+                if result
+                else AnyType(),
+                param_names=names,
+            )
+        descriptor.method_sigs.update(signatures)
 
     def _check_governed_function_decl(self, stmt: GovernedFunctionDecl):
         # The parser only builds a GovernedFunctionDecl when at least one
@@ -1894,8 +1920,20 @@ class Checker:
                 self._unsupported(
                     expr, f"'{instance_type.name}' has no variant '{expr.member}'"
                 )
+            elif isinstance(instance_type, InterfaceType):
+                self._unsupported(expr, "Interface methods require an implementation")
             else:
                 self._unsupported(expr, "Struct fields require an instance")
+        elif isinstance(object_type, InterfaceType):
+            signature = object_type.method_sigs.get(expr.member)
+            if signature is not None and not assignment:
+                return signature
+            if assignment:
+                self._unsupported(expr, "Interface methods are read-only")
+            else:
+                self._unsupported(
+                    expr, f"'{object_type.name}' has no method '{expr.member}'"
+                )
         elif isinstance(object_type, StructType):
             if expr.member in object_type.field_types:
                 return object_type.field_types[expr.member]

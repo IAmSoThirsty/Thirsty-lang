@@ -4,7 +4,7 @@ Base types, generic types, unification, and assignability checking.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from utf.thirsty_lang.effect_bounds import EffectBound, format_effects
 
@@ -172,9 +172,7 @@ class StructType(Type):
 @dataclass
 class InterfaceType(Type):
     name: str
-    method_sigs: dict[str, list[Type]] = field(
-        default_factory=dict
-    )  # name -> [param_types]
+    method_sigs: dict[str, "FunctionType"] = field(default_factory=dict)
     declaration_id: object | None = field(default=None, compare=False, repr=False)
 
 
@@ -219,14 +217,21 @@ class ConstructorType(Type):
     retain their identity when their fields are populated by the checker.
     """
 
-    instance_type: EnumType | StructType
+    instance_type: EnumType | StructType | InterfaceType
 
     def __post_init__(self):
-        if not isinstance(self.instance_type, (EnumType, StructType)):
-            raise TypeError("constructor requires an enum or struct instance type")
+        if not isinstance(self.instance_type, (EnumType, StructType, InterfaceType)):
+            raise TypeError("constructor requires a nominal instance type")
 
     @property
     def signature(self) -> FunctionType:
+        if isinstance(self.instance_type, InterfaceType):
+            methods = self.instance_type.method_sigs
+            return FunctionType(
+                [replace(method, param_names=None) for method in methods.values()],
+                self.instance_type,
+                param_names=tuple(methods),
+            )
         params: list[Type] = (
             list(self.instance_type.field_types.values())
             if isinstance(self.instance_type, StructType)

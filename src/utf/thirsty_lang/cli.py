@@ -42,6 +42,7 @@ from utf.thirsty_lang.ast import (
     Identifier,
     IfStmt,
     ImportStmt,
+    InterfaceDecl,
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
@@ -2088,7 +2089,16 @@ def _transpile_to_js(
         *(module for module, _ in READ_TARGETS.values()),
     }
     programs = tuple(module.program for module in modules) if modules else (ast,)
-    callables = any(_uses_callable_annotations(program) for program in programs)
+    interfaces = any(
+        isinstance(stmt, InterfaceDecl)
+        for program in programs
+        for stmt in program.stmts
+    )
+    if interfaces and not guarded:
+        raise ValueError("Interfaces require a policy-bound JavaScript host")
+    callables = interfaces or any(
+        _uses_callable_annotations(program) for program in programs
+    )
     if callables and not guarded:
         raise ValueError("Callable annotations require a policy-bound JavaScript host")
     imported_paths = {
@@ -2158,6 +2168,7 @@ def _transpile_to_js(
             csv=CSV_MODULE in imported_paths,
             graphemes=GRAPHEME_MODULE in imported_paths,
             callables=callables,
+            interfaces=interfaces,
             crypto=CRYPTO_MODULE in imported_paths,
             tuple_contracts=TupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
@@ -2216,7 +2227,7 @@ def _js_nominal_tags(ast, index: int) -> dict[int, str]:
     return {
         id(stmt): f"{stmt.name}@{prefix}{stmt.span[0]}:{stmt.span[1]}"
         for stmt in ast.stmts
-        if isinstance(stmt, (EnumDecl, StructDecl))
+        if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
     }
 
 
@@ -2285,6 +2296,7 @@ def _emit_js_module(
                 GuardExpr,
                 IfStmt,
                 ImportStmt,
+                InterfaceDecl,
                 LambdaExpr,
                 LoopControlStmt,
                 MemberAccess,
@@ -2344,6 +2356,8 @@ def _emit_js_module(
             raise ValueError(
                 "Governed JS requires module-scope enum and struct declarations"
             )
+        if isinstance(node, InterfaceDecl) and id(node) not in nominal_tags:
+            raise ValueError("Governed JS requires module-scope interface declarations")
         if (
             isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr, MorphDef))
             and node.defaults
@@ -2389,6 +2403,7 @@ def _emit_js_module(
                     GovernedFunctionDecl,
                     ImportStmt,
                     EnumDecl,
+                    InterfaceDecl,
                     MorphDef,
                     StructDecl,
                 ),
@@ -2454,11 +2469,28 @@ def _emit_js_module(
     globals_ = bindings(ast.stmts) if guarded else None
     # Generate main execution
     for stmt in ast.stmts:
-        if isinstance(stmt, (EnumDecl, StructDecl)):
+        if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
             if isinstance(stmt, EnumDecl):
                 definition = "__defineEnum"
                 entries = stmt.variants
+            elif isinstance(stmt, InterfaceDecl):
+                definition = "__defineInterface"
+                entries = [
+                    (
+                        name,
+                        tuple(parameter for parameter, _ in params),
+                        (
+                            "Callable",
+                            contract_for(stmt, result, field=True),
+                            *(
+                                contract_for(stmt, annotation, field=True)
+                                for _, annotation in params
+                            ),
+                        ),
+                    )
+                    for name, params, result in stmt.methods
+                ]
             else:
                 definition = "__defineStruct"
                 entries = [
@@ -2508,6 +2540,7 @@ def _emit_js_exports(ast, lines):
                 GovernedFunctionDecl,
                 MorphDef,
                 EnumDecl,
+                InterfaceDecl,
                 StructDecl,
             ),
         ):

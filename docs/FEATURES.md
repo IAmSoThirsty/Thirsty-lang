@@ -30,7 +30,8 @@ checker, a type system, and a formatter.
 | `fountain C { field: T  glass init(self){…}  glass m(self,…){…} }` | class with fields, constructor, methods |
 | `enum`, `struct` | nominal enum values and typed mutable struct fields |
 | `shield` | signed one-use stdout, named-recipient release, bounded file capture, and peer reporting on reference and Node |
-| `interface`, `sanitize`, `armor`, `detect`, `defend` | reserved; execution reports unsupported semantics |
+| `interface` | nominal method contracts and read-only implementations on the reference and governed Node hosts |
+| `sanitize`, `armor`, `detect`, `defend` | reserved; execution reports unsupported semantics |
 | `symbol`, `morph` | symbolic binding / transformation forms; no implied security guarantee |
 
 ### 1.2 Statements

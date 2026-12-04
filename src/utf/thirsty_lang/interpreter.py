@@ -139,6 +139,7 @@ from utf.thirsty_lang.typesys import (
     EnumType,
     FunctionType,
     GenericType,
+    InterfaceType,
     RangeType,
     StringType,
     StructType,
@@ -229,6 +230,17 @@ class StructInstance:
 
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
+class InterfaceInstance:
+    """A nominal implementation with an immutable method table."""
+
+    descriptor: InterfaceType
+    methods: MappingProxyType[str, Callable[..., object]]
+
+    def __repr__(self) -> str:
+        return f"<{self.descriptor.name} interface>"
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
 class _SourceNamespace:
     """A local module's export snapshot, with identity per import instance."""
 
@@ -287,7 +299,7 @@ class Environment:
         self.vars: dict[str, object] = {}
         self.mutable: dict[str, bool] = {}
         self.contracts: dict[str, tuple[MutableContracts, Type]] = {}
-        self.pending_nominals: set[str] = set()
+        self.pending_nominals: dict[str, type] = {}
 
     def define(self, name: str, value: object, is_mut: bool = False):
         self.contracts.pop(name, None)
@@ -318,12 +330,18 @@ class Environment:
     def has(self, name: str) -> bool:
         return name in self.vars or bool(self.parent and self.parent.has(name))
 
-    def annotation_binding(self, name: str) -> object:
+    def annotation_binding(self, name: str, *, interface_only: bool = False) -> object:
         if name in self.pending_nominals:
+            if interface_only and self.pending_nominals[name] is not InterfaceDecl:
+                return None
             raise TypeError(f"Nominal type '{name}' has not been initialized")
         if name in self.vars:
             return self.vars[name]
-        return self.parent.annotation_binding(name) if self.parent else None
+        return (
+            self.parent.annotation_binding(name, interface_only=interface_only)
+            if self.parent
+            else None
+        )
 
     def enter_scope(self) -> "Environment":
         return Environment(self)
@@ -794,9 +812,9 @@ class Interpreter:
                 # The checker resolves these names before values exist. Block
                 # annotation fallback until each declaration has run.
                 self.env.pending_nominals.update(
-                    stmt.name
+                    (stmt.name, type(stmt))
                     for stmt in ast.stmts
-                    if isinstance(stmt, (EnumDecl, StructDecl))
+                    if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
                 )
                 for stmt in ast.stmts:
                     result = self._execute(stmt)
@@ -924,12 +942,12 @@ class Interpreter:
                 [StringType()], EnumType(stmt.name, declaration_id=enum_type)
             )
             self.env.define(stmt.name, enum_type)
-            self.env.pending_nominals.discard(stmt.name)
+            self.env.pending_nominals.pop(stmt.name, None)
             return enum_type
         elif isinstance(stmt, StructDecl):
             return self._execute_struct_decl(stmt)
         elif isinstance(stmt, InterfaceDecl):
-            raise NotImplementedError("interface contracts are not yet enforced")
+            return self._execute_interface_decl(stmt)
         elif isinstance(stmt, GovernedFunctionDecl):
             return self._execute_governed_function_decl(stmt)
         elif isinstance(stmt, ShadowThirstMutation):
@@ -987,6 +1005,8 @@ class Interpreter:
                 self._set_struct_field(obj, stmt.target.member, value)
             elif isinstance(obj, _SourceNamespace):
                 raise TypeError("Module exports are read-only")
+            elif isinstance(obj, InterfaceInstance):
+                raise TypeError("Interface methods are read-only")
             elif isinstance(obj, dict):
                 checked_setitem(obj, stmt.target.member, value)
             else:
@@ -1842,12 +1862,17 @@ class Interpreter:
         if opening and not container:
             return None
         if not (container or base in ("bytes", "decimal", "range") or check_scalars):
-            return None
+            return Interpreter._interface_type(
+                environment.annotation_binding(annotation, interface_only=True)
+            )
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
 
         def resolve(name: str) -> Type | None:
             binding = environment.annotation_binding(name)
+            interface = Interpreter._interface_type(binding)
+            if interface is not None:
+                return interface
             declaration = getattr(binding, "_thirsty_struct_declaration", None)
             if isinstance(declaration, StructDecl):
                 return StructType(declaration.name, declaration_id=declaration)
@@ -1863,9 +1888,17 @@ class Interpreter:
         if isinstance(descriptor, GenericType):
             return descriptor if container else None
         if check_scalars or isinstance(
-            descriptor, (BytesType, DecimalType, RangeType, FunctionType)
+            descriptor, (BytesType, DecimalType, RangeType, FunctionType, InterfaceType)
         ):
             return descriptor
+        return None
+
+    @staticmethod
+    def _interface_type(binding: object) -> InterfaceType | None:
+        if type(binding) is PythonFunction:
+            descriptor = vars(binding).get("_thirsty_interface_type")
+            if isinstance(descriptor, InterfaceType):
+                return descriptor
         return None
 
     def _callable_signature(self, params, return_type, environment, required):
@@ -2152,7 +2185,63 @@ class Interpreter:
             ),
         )
         self.env.define(stmt.name, bound, is_mut=False)
-        self.env.pending_nominals.discard(stmt.name)
+        self.env.pending_nominals.pop(stmt.name, None)
+        return bound
+
+    def _execute_interface_decl(self, stmt: InterfaceDecl):
+        if self.env.parent is not None:
+            raise TypeError("Interface declarations require module scope")
+        environment = self.env
+        names = tuple(name for name, _, _ in stmt.methods)
+        if not names or len(names) != len(set(names)):
+            raise TypeError("An interface requires distinct method declarations")
+        for name, params, _ in stmt.methods:
+            self._require_parameter_bindings(name, params)
+
+        descriptor = InterfaceType(stmt.name, declaration_id=object())
+
+        def describe():
+            return FunctionType(
+                [
+                    self._callable_signature(params, result, environment, len(params))
+                    for _, params, result in stmt.methods
+                ],
+                descriptor,
+            )
+
+        def wrap(implementation, name, params, contract):
+            def dispatch(*args):
+                self._require_call_arity(name, len(params), len(args))
+                contracts = self._restrictions.mutable_contracts
+                contracts.bind(zip(args, contract.param_types, strict=True))
+                result = self._invoke(implementation, *args)
+                contracts.bind(((result, contract.return_type),))
+                return result
+
+            return self._bind_callable(
+                dispatch,
+                parameters=tuple(parameter for parameter, _ in params),
+                signature=lambda: contract,
+            )
+
+        def construct(*args):
+            self._require_call_arity(stmt.name, len(names), len(args))
+            signatures = describe().param_types
+            self._restrictions.mutable_contracts.bind(
+                zip(args, signatures, strict=True)
+            )
+            methods = {}
+            for (name, params, _), implementation, signature in zip(
+                stmt.methods, args, signatures, strict=True
+            ):
+                self._execution_domain.checkpoint(step=True)
+                methods[name] = wrap(implementation, name, params, signature)
+            return InterfaceInstance(descriptor, MappingProxyType(methods))
+
+        bound = self._bind_callable(construct, parameters=names, signature=describe)
+        bound.__dict__["_thirsty_interface_type"] = descriptor
+        self.env.define(stmt.name, bound, is_mut=False)
+        self.env.pending_nominals.pop(stmt.name, None)
         return bound
 
     def _set_struct_field(self, instance: StructInstance, name: str, value: Any):
@@ -3411,6 +3500,10 @@ class Interpreter:
             if name not in obj.fields:
                 raise NameError(f"'{obj.declaration.name}' has no field '{name}'")
             return obj.fields[name]
+        if isinstance(obj, InterfaceInstance):
+            if name not in obj.methods:
+                raise NameError(f"'{obj.descriptor.name}' has no method '{name}'")
+            return obj.methods[name]
         if isinstance(obj, FountainInstance):
             if name in obj.fields:
                 return obj.fields[name]

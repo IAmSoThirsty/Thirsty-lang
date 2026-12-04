@@ -134,8 +134,9 @@ types. Struct validation occurs at construction and field replacement; mutation
 through an alias to a nested container can still escape those checks.
 Nested collection annotations such as `Dict[String, Reservoir[Int]]`
 are parsed and literal elements are checked, including function arguments and
-returns. Interfaces/protocol conformance and polymorphic generic functions
-remain planned.
+returns. Interface constructors create read-only method
+implementations. Structural conformance and polymorphic generic functions remain
+planned.
 
 Ordinary `and`/`or` short-circuit and return the selected operand. TARL retains
 its stricter eager validation rules for policy expressions. An uncaught language
@@ -359,6 +360,38 @@ authority, and effect bounds still apply on invocation. `Callable` describes
 types and arity. Intrinsics and host-injected callables without guest signature
 metadata require a typed Thirsty-Lang adapter. Proof context remains subject to
 the TARL value model.
+
+### Interface contracts
+
+An interface defines a named contract for a set of methods. Supply compatible
+Thirsty-Lang callables to construct a read-only implementation. Two different
+interface declarations have distinct types even if all their signatures match.
+
+```thirsty
+interface Scaler {
+    scale(value: Int) -> Int
+}
+glass double(number: Int) -> Int { return number * 2 }
+drink scaler: Scaler = Scaler(scale: double)
+pour scaler.scale(value: 42)
+```
+
+Construction checks every supplied signature before creating the implementation.
+An implementation can accept broader inputs or return a narrower type. Each
+method exposes the argument names declared in the interface. Both hosts check
+the method's actual arguments and result, including when a call arrives through
+`Any`. An omitted annotation is `Any`. Method tables cannot be reassigned,
+including through aliases.
+
+The original callable's authority and effect bounds still apply. The method
+also retains the execution restrictions of its construction and caller.
+Interface implementations carry executable methods and are outside the TARL
+data context. Send ordinary data to a governed decision and use an interface
+method to process the result within its permitted effects.
+
+Both hosts can import an interface's constructor and invoke its methods.
+`thirsty check` and the governed Node builder resolve imported nominal types
+through immutable local aliases.
 
 ### Runtime arity
 
@@ -1914,7 +1947,7 @@ existing inspection commands. In-place writes, directory operations,
 network effects, and foreign calls still require outcome evidence.
 
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
-`detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
+`detect`, `defend`, `sanitize`, and `armor` are rejected
 until their actual semantics exist. Their names do not provide protection.
 
 The interpreter is the reference target. JS supports checked scalar/collection

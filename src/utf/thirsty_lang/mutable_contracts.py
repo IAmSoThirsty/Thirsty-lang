@@ -27,6 +27,7 @@ from utf.thirsty_lang.typesys import (
     FloatType,
     FunctionType,
     GenericType,
+    InterfaceType,
     IntType,
     QuenchedType,
     RangeType,
@@ -112,6 +113,13 @@ def _matches(value: Any, expected: Type) -> bool:
         return isinstance(value, Exception)
     if isinstance(expected, EnumType):
         return type(value) is expected.declaration_id
+    if isinstance(expected, InterfaceType):
+        from utf.thirsty_lang.interpreter import InterfaceInstance
+
+        return (
+            type(value) is InterfaceInstance
+            and value.descriptor.declaration_id is expected.declaration_id
+        )
     if isinstance(expected, StructType):
         from utf.thirsty_lang.interpreter import StructInstance
 

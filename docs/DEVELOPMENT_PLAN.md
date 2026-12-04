@@ -440,6 +440,11 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 | M7: sustained usefulness | M2 onward; CLI automation, report processing, small local services, database programs and package consumers | Maintained applications; published reproducible benchmarks with workload/hardware/version data; compatibility policy |
 | M8: ecological robotics and swarms | Deferred by user; start only after priority fixes and general-purpose implementation | A separate approved requirements/assurance plan before physical-world features |
 
+M3 now includes explicit [interface implementations](GENERAL_PURPOSE_LANGUAGE.md#interface-contracts)
+on the reference and governed Node hosts. Calls check arguments and results
+and retain caller, construction, and defining effect restrictions. The C10
+rejection describes the earlier parser-only interface form.
+
 There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
