@@ -476,30 +476,59 @@ glass reserve(units: Int, approved: Bool) -> Int effects []
     requires units > 0 ensures result == units invariant units <= 40 {
     return units
 }
-reserve(12, true)
+pour reserve(12, true)
 ```
 
 Save this policy as `reserve.tarl`.
 
 ```tarl
-when action == "reserve" and IS_TRUE(approved) and units <= 40 => ALLOW
+when action == "reserve" and IS_TRUE(approved) and VALUE_OR(units, 41) <= 40 => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
 when true => DENY
 ```
 
-Use `thirsty run reserve.thirsty --policy reserve.tarl --authority operator`
-on the reference host. For Node, build with
-`thirsty build reserve.thirsty --policy reserve.tarl` and run with
-`thirsty run-js reserve.js --policy reserve.tarl --authority operator`.
+Save this explicit schema as `reserve.json`.
+
+```json
+{
+  "fields": [
+    {"name": "action", "kinds": ["string"]},
+    {"name": "approved", "kinds": ["bool"], "required": false},
+    {"name": "target", "kinds": ["string"], "required": false},
+    {"name": "units", "kinds": ["int"], "required": false}
+  ]
+}
+```
+
+```text
+thirsty run reserve.thirsty --policy reserve.tarl --context-schema reserve.json --authority operator
+thirsty build reserve.thirsty --policy reserve.tarl --context-schema reserve.json
+thirsty run-js reserve.js --policy reserve.tarl --context-schema reserve.json --authority operator
+```
+
+Both launchers print `12`. Node binds the canonical schema in the built
+artifact and rechecks it at launch. Field order and JSON whitespace can
+change. A different schema or an omitted schema fails artifact verification.
+The verified host pins the same fingerprint for every broker request.
 Use an operator-owned archive outside the Node launch directory with
-`--audit-db` and `--require-audit` to persist the entry decision.
+`--audit-db` and `--require-audit` to persist both decisions. Their proofs
+carry the active context schema fingerprint.
 
 Node accepts TARL paths rooted at declared function parameters, including
-native record paths such as `row.fields.amount`. The existing derived policy
-schema applies to every evaluated context. A rule that derives a required
-parameter field can also cause an ordinary effect to fail schema validation
-when its context lacks that field. This example evaluates only the call.
-Node uses a single static TARL policy with a host-asserted subject. Registered
-sources and fountain method contracts require the reference host.
+native record paths such as `row.fields.amount`. `VALUE_OR(path, fallback)`
+uses an explicit scalar literal only when a field is absent. Present values
+must match the fallback's Boolean, string, or numeric kind. Malformed paths,
+conflicting representations, nulls, and wrong kinds fail closed. A field used
+only through `VALUE_OR` or `IS_TRUE` is optional in the derived schema. Direct
+references keep the required-field contract. TARL still validates both sides
+of Boolean operators.
+
+In this policy, each fallback is outside the granting condition, so an absent
+field cannot satisfy that rule. The explicit schema further limits `units` to
+Int. The default build derives a schema if the host supplies neither schema
+argument. Ordinary Node uses a single static policy and a host-asserted
+subject. Registered sources and fountain method contracts require the
+reference host.
 
 ## Collection library
 

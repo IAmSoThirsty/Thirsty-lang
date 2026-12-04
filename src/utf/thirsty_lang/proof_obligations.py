@@ -282,7 +282,7 @@ def derive_context_schema(policy_text: str) -> DerivedContextSchema:
     """
     policy = PolicyParser.parse(policy_text)
     refs: dict[str, set[str]] = {}
-    optional_booleans: set[str] = set()
+    optional_fields: dict[str, set[str]] = {}
     ordinary_accesses: set[str] = set()
     gaps: list[str] = []
 
@@ -292,20 +292,18 @@ def derive_context_schema(policy_text: str) -> DerivedContextSchema:
             parser = SafeExpr(tokens)
             node = parser.parse_expr()
             _infer_node(node, refs, gaps, expected="bool")
-            for field_name, optional in _field_accesses(node):
-                if optional:
-                    optional_booleans.add(field_name)
+            for field_name, optional_kind in _field_accesses(node):
+                if optional_kind is not None:
+                    optional_fields.setdefault(field_name, set()).add(optional_kind)
                 else:
                     ordinary_accesses.add(field_name)
         except Exception as exc:
             gaps.append(f"rule {rule.source_line or '?'} could not be analyzed: {exc}")
 
     fields_out: list[dict[str, Any]] = []
-    for name in sorted(refs.keys() | optional_booleans):
-        required = name in refs or name in ordinary_accesses
-        kinds = refs.get(name, set())
-        if name in optional_booleans:
-            kinds = kinds | {"bool"}
+    for name in sorted(refs.keys() | optional_fields.keys()):
+        required = name in ordinary_accesses or name not in optional_fields
+        kinds = refs.get(name, set()) | optional_fields.get(name, set())
         norm = _normalize_kinds(kinds)
         if norm is None:
             gaps.append(
@@ -359,6 +357,8 @@ def _literal_kind(node: Any) -> str | None:
     if not isinstance(node, tuple):
         return None
     tag = node[0]
+    if tag == "value_or":
+        return _literal_kind(node[2])
     if tag in {"int", "float"}:
         return "number"
     if tag == "string":
@@ -372,16 +372,20 @@ def _literal_kind(node: Any) -> str | None:
 
 def _field_accesses(
     node: Any, bound: frozenset[str] = frozenset()
-) -> Iterator[tuple[str, bool]]:
+) -> Iterator[tuple[str, str | None]]:
     """Find field accesses independently of type inference for enclosing expressions."""
     children: tuple[Any, ...] | list[Any]
     if isinstance(node, tuple):
         tag = node[0]
-        optional = tag == "is_true"
-        name = ".".join(node[1]) if optional else _field_name(node)
+        optional_kind = None
+        if tag == "is_true":
+            optional_kind = "bool"
+        elif tag == "value_or":
+            optional_kind = _literal_kind(node[2])
+        name = ".".join(node[1]) if optional_kind is not None else _field_name(node)
         if name:
             if name not in RESERVED_CONTEXT_FIELDS and not _is_bound_field(name, bound):
-                yield name, optional
+                yield name, optional_kind
             return
         if tag in {"all", "any"}:
             yield from _field_accesses(node[1], bound)
@@ -543,6 +547,7 @@ def extract_proof_obligations(
     target: str | None = None,
     governance_loss: bool = False,
     *,
+    explicit_schema: DerivedContextSchema | None = None,
     mode: str | None = None,
     allow_ungoverned: bool = False,
 ) -> dict[str, Any]:
@@ -608,7 +613,9 @@ def extract_proof_obligations(
             }
             for ref in policy.includes
         ]
-        if explicit_schema_path:
+        if explicit_schema is not None:
+            schema = explicit_schema
+        elif explicit_schema_path:
             schema = load_explicit_context_schema(explicit_schema_path)
         else:
             schema = derive_context_schema(policy_text)

@@ -9,6 +9,7 @@ from pathlib import Path
 
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
+from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
@@ -151,21 +152,40 @@ def host_prelude(
     generators: bool = False,
     local_sources: bool = False,
     governed_calls: frozenset[str] | None = None,
+    context_schema: ContextSchema | None = None,
 ) -> str:
     from utf.thirsty_lang.js_governed import governed_runtime
     from utf.thirsty_lang.js_policy import validate_js_policy
 
-    validate_js_policy(policy, call_fields=governed_calls or frozenset())
-    host = _NODE_HOST.replace(
-        "/*__SOURCE_IMPORT_ARG__*/", "source_integrity, " if local_sources else ""
-    ).replace(
-        "/*__SOURCE_IMPORT_FIELD__*/", ", source_integrity" if local_sources else ""
+    validate_js_policy(
+        policy, call_fields=governed_calls or frozenset(), context_schema=context_schema
+    )
+    host = (
+        _NODE_HOST.replace(
+            "/*__SOURCE_IMPORT_ARG__*/", "source_integrity, " if local_sources else ""
+        )
+        .replace(
+            "/*__SOURCE_IMPORT_FIELD__*/", ", source_integrity" if local_sources else ""
+        )
+        .replace(
+            "/*__CONTEXT_SCHEMA_REQUEST__*/",
+            (
+                "  request.context_schema = __contextSchema;\n"
+                if context_schema is not None
+                else ""
+            ),
+        )
     )
     for marker, hook in GENERATOR_TERMINAL_HOOKS.items():
         host = host.replace(marker, hook if generators else "")
     return (
         f"const __policy = {json.dumps(policy)};\n"
-        f"const __inputLimit = {INPUT_LIMIT};\n"
+        + (
+            f"const __contextSchema = {json.dumps(context_schema.to_dict(), sort_keys=True)};\n"
+            if context_schema is not None
+            else ""
+        )
+        + f"const __inputLimit = {INPUT_LIMIT};\n"
         f"const __directoryEntryLimit = {DIRECTORY_ENTRY_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
@@ -208,6 +228,7 @@ def launch_verified(
     require_audit: bool = False,
     entry_source: str | None = None,
     lock_integrity: str | None = None,
+    context_schema: ContextSchema | None = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
@@ -250,6 +271,8 @@ def launch_verified(
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
+    if context_schema is not None:
+        env["THIRSTY_JS_CONTEXT_SCHEMA_HASH"] = context_schema.fingerprint()
     if uses_stdin(expected):
         return launch_with_stdin(node, code, env, limits.timeout_seconds)
     return run_with_deadline(
@@ -262,7 +285,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     with artifact.open("rb") as stream:
         if stream.read(len(code) + 1) != code:
             raise ValueError(
-                "JS artifact does not match its source, host-selected policy, and lock selection"
+                "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
@@ -280,6 +303,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     selected = {
         "NODE_OPTIONS",
         "THIRSTY_JS_SOURCE_ROOT",
+        "THIRSTY_JS_CONTEXT_SCHEMA_HASH",
         "THIRSTY_JS_AUDIT_DB",
         "THIRSTY_JS_REQUIRE_AUDIT",
         "THIRSTY_JS_LAUNCH_BINDING",
@@ -290,7 +314,14 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     return node, code, env
 
 
-def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -> int:
+def run_shield(
+    artifact: Path,
+    policy_text: str,
+    run,
+    *,
+    locked: bool = False,
+    context_schema: ContextSchema | None = None,
+) -> int:
     """Verify an installed Node artifact and use the embedding host's live grant."""
     from utf.thirsty_lang.cli import (
         _check_source,
@@ -314,22 +345,38 @@ def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -
     block = module_shield(ast)
     if errors or block is None:
         raise ValueError("expected a checked governed stdout shield module")
+    if context_schema is not None:
+        context_schema = ContextSchema.from_dict(context_schema.to_dict())
     expected = _compile_governed_js(
         ast,
         source,
         policy_text,
         lock_identity=lock.fingerprint if lock is not None else None,
+        context_schema=context_schema,
     )
     try:
         return _launch_shield(
-            artifact, expected, source, block.span[:2], policy_text, run
+            artifact,
+            expected,
+            source,
+            block.span[:2],
+            policy_text,
+            run,
+            context_schema=context_schema,
         )
     except ShieldTransportError:
         return 1
 
 
 def _launch_shield(
-    artifact: Path, expected: str, source: str, site: tuple[int, int], policy: str, run
+    artifact: Path,
+    expected: str,
+    source: str,
+    site: tuple[int, int],
+    policy: str,
+    run,
+    *,
+    context_schema: ContextSchema | None = None,
 ) -> int:
     from utf.tarl.broker import CapabilityBroker, CapabilityDenied
     from utf.tarl.runtime import TarlRuntime
@@ -340,8 +387,10 @@ def _launch_shield(
     if not run.matches(source, site):
         raise ShieldDenied("shield source or site does not match the run")
     node, code, env = _verified_node(artifact, expected)
-    runtime = TarlRuntime(parse_js_policy(policy))
+    runtime = TarlRuntime(parse_js_policy(policy, context_schema=context_schema))
     try:
+        if context_schema is not None:
+            runtime.set_context_schema(context_schema)
         if not runtime.ensure_context_schema():
             raise ValueError("invalid shield policy schema")
         broker = CapabilityBroker(
@@ -419,7 +468,7 @@ function __broker(op, fields = {}) {
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
   if (typeof __callPolicyFields !== 'undefined') request.call_fields = __callPolicyFields;
-  if (__effectBound !== null) {
+/*__CONTEXT_SCHEMA_REQUEST__*/  if (__effectBound !== null) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');

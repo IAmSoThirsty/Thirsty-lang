@@ -23,6 +23,7 @@ from utf.tarl.context import load_context_json, prepare_context
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.runtime import TarlRuntime
+from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
 from utf.thirsty_lang.effect_bounds import checked_effects
@@ -90,6 +91,7 @@ _FIELDS = {
 }
 _STATIC_FUNCTIONS = {
     "IS_TRUE",
+    "VALUE_OR",
     "LOWER",
     "UPPER",
     "LEN",
@@ -144,7 +146,7 @@ class _DelimitedExpression(SafeExpr):
         return ("set", self._arguments("RBRACKET", self.parse_primary))
 
     def _parse_function_body(self, name):
-        if name.upper() == "IS_TRUE":
+        if name.upper() in {"IS_TRUE", "VALUE_OR"}:
             return super()._parse_function_body(name)
         arguments = self._arguments("RPAREN", self.parse_expr)
         arity = 1 if name.upper() in {"LOWER", "UPPER", "LEN"} else 2
@@ -177,7 +179,10 @@ def _condition_key(condition: str, call_fields: frozenset[str]) -> str:
 
 
 def parse_js_policy(
-    policy_text: str, *, call_fields: frozenset[str] = frozenset()
+    policy_text: str,
+    *,
+    call_fields: frozenset[str] = frozenset(),
+    context_schema: ContextSchema | None = None,
 ) -> TarlPolicy:
     if type(policy_text) is not str:
         raise ValueError("a TARL policy string is required")
@@ -213,8 +218,10 @@ def parse_js_policy(
         raise ValueError("at least one static TARL rule is required")
 
     policy = PolicyParser.parse(policy_text)
+    if context_schema is not None:
+        context_schema.fingerprint()
     schema = derive_context_schema(policy_text)
-    if not schema.complete:
+    if not schema.complete and context_schema is None:
         raise ValueError(
             "the stdout policy requires a completely derived context schema"
         )
@@ -229,10 +236,13 @@ def parse_js_policy(
 
 
 def validate_js_policy(
-    policy_text: str, *, call_fields: frozenset[str] = frozenset()
+    policy_text: str,
+    *,
+    call_fields: frozenset[str] = frozenset(),
+    context_schema: ContextSchema | None = None,
 ) -> None:
     """Validate the single-policy, fixed-context profile used by the Node host."""
-    parse_js_policy(policy_text, call_fields=call_fields)
+    parse_js_policy(policy_text, call_fields=call_fields, context_schema=context_schema)
 
 
 def _serve(
@@ -259,6 +269,18 @@ def _serve(
         if type(op) is not str:
             raise ValueError("expected an operation name")
         keys = {"op", "policy", "authority"}
+        context_schema = None
+        schema_hash = os.environ.get("THIRSTY_JS_CONTEXT_SCHEMA_HASH")
+        if schema_hash is not None:
+            keys.add("context_schema")
+            raw_schema = request.get("context_schema")
+            if type(raw_schema) is not dict:
+                raise ValueError("Context schema required by the verified Node launch")
+            context_schema = ContextSchema.from_dict(raw_schema)
+            if context_schema.fingerprint() != schema_hash:
+                raise ValueError(
+                    "Context schema does not match the verified Node launch"
+                )
         call_fields: frozenset[str] = frozenset()
         if "call_fields" in request:
             keys.add("call_fields")
@@ -443,7 +465,9 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = WRITE_MODULE
             target = _FILE_WRITES[op] + relative + ("/" if directory_only else "")
-        policy = parse_js_policy(request["policy"], call_fields=call_fields)
+        policy = parse_js_policy(
+            request["policy"], call_fields=call_fields, context_schema=context_schema
+        )
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
         return 1
@@ -495,6 +519,8 @@ def _serve(
             .set_require_audit(require_audit)
         )
         resources.callback(runtime.shutdown)
+        if context_schema is not None:
+            runtime.set_context_schema(context_schema)
         if not runtime.ensure_context_schema():
             print("Invalid governed stdout broker schema", file=stderr)
             return 1

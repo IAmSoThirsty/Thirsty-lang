@@ -1081,14 +1081,28 @@ class SafeExpr:
 
     def _parse_function_body(self, name: str):
         """Parse arg1, arg2, ...) — opening ( already consumed."""
-        if name.upper() == "IS_TRUE":
+        operation = name.upper()
+        if operation in {"IS_TRUE", "VALUE_OR"}:
             reference = self.parse_primary()
             if reference[0] == "ident" and reference[1] not in _TEMPORAL_BUILTINS:
                 path = [reference[1]]
             elif reference[0] == "attr" and reference[1][0] not in _TEMPORAL_BUILTINS:
                 path = reference[1]
             else:
-                raise self.ParseError("IS_TRUE requires one context field path")
+                raise self.ParseError(f"{operation} requires a context field path")
+            if operation == "VALUE_OR":
+                self.expect(COMMA)
+                fallback = self.parse_unary()
+                if fallback[0] == "neg" and fallback[1][0] in {"int", "float"}:
+                    fallback = (fallback[1][0], -fallback[1][1])
+                if fallback[0] not in {"int", "float", "string", "bool"} or (
+                    fallback[0] == "float" and not math.isfinite(fallback[1])
+                ):
+                    raise self.ParseError(
+                        "VALUE_OR requires a finite scalar fallback literal"
+                    )
+                self.expect(RPAREN)
+                return ("value_or", path, fallback)
             self.expect(RPAREN)
             return ("is_true", path)
 
@@ -1144,6 +1158,20 @@ class SafeExpr:
             if field.state is ContextResolutionState.MISSING:
                 return False
             return _require_boolean(field.require_value(), "IS_TRUE")
+
+        if tag == "value_or":
+            field = resolve_context_path(context, node[1])
+            kind, fallback = node[2]
+            if field.state is ContextResolutionState.MISSING:
+                return fallback
+            value = field.require_value()
+            if kind in {"int", "float"}:
+                return _require_numeric(value, "VALUE_OR")
+            if kind == "bool":
+                return _require_boolean(value, "VALUE_OR")
+            if type(value) is not str:
+                raise ConditionTypeError("VALUE_OR expected a string field")
+            return value
 
         # Dynamic source (list injected by TarlRuntime as "source:<name>")
         if tag == "source":

@@ -1,4 +1,4 @@
-"""Finite context partitions for standalone TARL policies with optional Booleans."""
+"""Finite context partitions for standalone TARL optional Boolean and string fields."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class UnsupportedOptionalAnalysis(ValueError):
     """The optional Boolean model cannot reason exactly about this policy."""
 
 
-def _has_optional_rule(policy: TarlPolicy) -> bool:
+def _has_optional_rule(policy: TarlPolicy, names: frozenset[str]) -> bool:
     for rule in policy.rules:
         try:
             tokens = PolicyParser._tokenize(rule.condition)
@@ -31,7 +31,7 @@ def _has_optional_rule(policy: TarlPolicy) -> bool:
             continue
         if any(
             token.type == IDENT
-            and token.value.upper() == "IS_TRUE"
+            and token.value.upper() in names
             and following.type == LPAREN
             for token, following in zip(tokens, tokens[1:], strict=False)
         ):
@@ -39,18 +39,27 @@ def _has_optional_rule(policy: TarlPolicy) -> bool:
     return False
 
 
-def uses_optional_boolean(policies: tuple[TarlPolicy, ...]) -> bool:
+def _uses_optional(policies: tuple[TarlPolicy, ...], names: frozenset[str]) -> bool:
     for policy in policies:
-        if _has_optional_rule(policy):
+        if _has_optional_rule(policy, names):
             return True
-        if "IS_TRUE" in policy.source.upper():
+        source = policy.source.upper()
+        if any(name in source for name in names):
             try:
                 source_policy = PolicyParser.parse(policy.source)
             except (SafeExpr.ParseError, ValueError):
                 continue
-            if _has_optional_rule(source_policy):
+            if _has_optional_rule(source_policy, names):
                 return True
     return False
+
+
+def uses_optional_boolean(policies: tuple[TarlPolicy, ...]) -> bool:
+    return _uses_optional(policies, frozenset({"IS_TRUE"}))
+
+
+def uses_optional_field(policies: tuple[TarlPolicy, ...]) -> bool:
+    return _uses_optional(policies, frozenset({"IS_TRUE", "VALUE_OR"}))
 
 
 def _condition_kind(node: tuple, kinds: dict[str, str], literals: set[str]) -> str:
@@ -65,6 +74,12 @@ def _condition_kind(node: tuple, kinds: dict[str, str], literals: set[str]) -> s
         kind = kinds.get(name)
         if kind is None or (tag == "is_true" and kind != "bool"):
             raise UnsupportedOptionalAnalysis(f"unsupported field '{name}'")
+        return kind
+    if tag == "value_or":
+        name = ".".join(node[1])
+        kind = kinds.get(name)
+        if kind is None or kind != _condition_kind(node[2], kinds, literals):
+            raise UnsupportedOptionalAnalysis(f"unsupported fallback for '{name}'")
         return kind
     if tag in {"and", "or", "not"}:
         if all(_condition_kind(part, kinds, literals) == "bool" for part in node[1:]):

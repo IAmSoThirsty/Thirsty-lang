@@ -543,6 +543,12 @@ context under the static TARL policy and can persist its launch-bound proof.
 The installed conformance suite checks proof parity, terminal denials,
 snapshot mutation, local imports, and large integer values in native policy paths.
 
+Reference and Node can share an explicit TARL context schema. Node verifies
+the canonical schema against the artifact before starting guest execution.
+`VALUE_OR` supports mixed call and effect policies by giving an absent
+field a typed fallback while retaining fail-closed validation of malformed
+and wrong-type context.
+
 Both hosts support bounded exact `Decimal` values with explicit rounding.
 The parity fixture calculates a report in a pure imported module, uses the
 same V2 project lock on both hosts, and publishes the result through a

@@ -17,6 +17,81 @@ from utf.thirsty_lang.proof_obligations import derive_context_schema
 from .test_js_source_modules import launch, write
 
 
+@pytest.mark.parametrize(
+    "expression, context, expected",
+    [
+        ("VALUE_OR(ticket.units, -1) == -1", {}, True),
+        ("VALUE_OR(ticket.units, -1) == 0", {"ticket": {"units": 0}}, True),
+        ('VALUE_OR(target, "") == ""', {}, True),
+        ("VALUE_OR(ready, false)", {"ready": True}, True),
+        ("VALUE_OR(ready, true)", {"ready": False}, False),
+    ],
+)
+def test_value_or_uses_its_typed_default_only_for_a_missing_field(
+    expression, context, expected
+):
+    assert SafeExpr.evaluate(expression, context) is expected
+
+
+@pytest.mark.parametrize(
+    "context",
+    [
+        {"ticket": 0},
+        {"ticket": {"units": "2"}},
+        {"ticket": {"units": True}},
+        {"ticket": {"units": None}},
+        {"ticket": {"units": 1}, "ticket.units": 2},
+    ],
+)
+def test_value_or_keeps_bad_context_terminal_through_a_later_allow(context):
+    policy = PolicyParser.parse(
+        "when false and VALUE_OR(ticket.units, -1) == 0 => DENY\n"
+        "when true => ALLOW\n"
+    )
+    runtime = TarlRuntime(policy)
+    try:
+        decision, proof = runtime.evaluate_with_proof(context)
+    finally:
+        runtime.shutdown()
+    assert decision.verdict is TarlVerdict.DENY and proof.verdict is TarlVerdict.DENY
+
+
+@pytest.mark.parametrize(
+    "expression",
+    [
+        "VALUE_OR(CURRENT_DAY, 0) == 0",
+        "VALUE_OR(ticket.units 0) == 0",
+        "VALUE_OR(ticket.units, other) == 0",
+        "VALUE_OR(ticket.units, 1 + 2) == 0",
+        "VALUE_OR(ticket.units, 0, 1) == 0",
+    ],
+)
+def test_value_or_requires_one_path_and_one_scalar_literal(expression):
+    with pytest.raises(SafeExpr.ParseError):
+        SafeExpr.evaluate(expression, {})
+
+
+def test_value_or_does_not_make_direct_references_optional():
+    derived = derive_context_schema(
+        'when VALUE_OR(target, "") == "stdout" => ALLOW\n'
+        "when VALUE_OR(amount, -1) > 0 => ALLOW\n"
+        "when amount == 0 => DENY\n"
+    )
+    assert derived.complete
+    assert derived.fields == [
+        {"name": "amount", "kinds": ["number"], "required": True},
+        {"name": "target", "kinds": ["string"], "required": False},
+    ]
+
+
+def test_optional_string_analysis_accounts_for_the_explicit_default():
+    policy = PolicyParser.parse(
+        'when VALUE_OR(target, "") == "stdout" => ALLOW\nwhen true => DENY\n'
+    )
+    result = PolicyAnalyzer(policy).check_coverage()
+    assert result.available and result.passed
+
+
 def test_is_true_infers_only_explicitly_optional_access():
     policy = (
         "when IS_TRUE(flags.ready) => ALLOW\n"

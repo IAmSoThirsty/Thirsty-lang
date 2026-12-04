@@ -506,6 +506,11 @@ TARL and binds its positive decision to the same projected values. See
 [Portable governed function contracts](GENERAL_PURPOSE_LANGUAGE.md#portable-governed-function-contracts)
 for a program and policy that work on both hosts.
 
+For a policy shared by governed calls and ordinary effects, `VALUE_OR` allows
+a typed fallback for an absent field and still rejects malformed values.
+Both hosts accept an explicit TARL schema. Node binds the schema into its
+artifact and checks it again at launch.
+
 #### 7.3.1 Governed native values: M3.5
 
 Governed function and contract-bearing method entry/exit contexts accept exact

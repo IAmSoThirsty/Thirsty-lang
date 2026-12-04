@@ -9,7 +9,9 @@ import sys
 import traceback
 from contextlib import ExitStack
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang import __version__
 from utf.thirsty_lang.ast import (
     ArrayLiteral,
@@ -64,6 +66,9 @@ from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
 from utf.thirsty_lang.token import TokenType
+
+if TYPE_CHECKING:
+    from utf.thirsty_lang.proof_obligations import DerivedContextSchema
 
 
 def _add_execution_limit_options(parser, *, node=False):
@@ -303,7 +308,7 @@ def main():
         "--context-schema",
         type=str,
         metavar="FILE",
-        help="Path to an explicit context schema JSON file for the emitted manifest",
+        help="Explicit TARL context schema JSON for the manifest and any governed Node build",
     )
     build_parser.add_argument(
         "--locked", action="store_true", help="Bind the Node build to the project lock"
@@ -316,6 +321,11 @@ def main():
     )
     js_runner.add_argument(
         "--policy", required=True, help="Host-selected policy used for this build"
+    )
+    js_runner.add_argument(
+        "--context-schema",
+        metavar="FILE",
+        help="Explicit TARL context schema used to build this artifact",
     )
     js_runner.add_argument(
         "--authority",
@@ -877,7 +887,6 @@ result
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            from utf.tarl.schema import ContextSchema
             from utf.thirsty_lang.proof_obligations import (
                 load_explicit_context_schema,
             )
@@ -1294,6 +1303,9 @@ def cmd_build(args):
             "a shield requires a policy-bound host that enforces its one-use grant"
         )
     policy_path = getattr(args, "policy", None)
+    context_schema_path = getattr(args, "context_schema", None)
+    context_schema = None
+    described_schema = None
     policy_text = None
     if target == "js" and not opt_out:
         if policy_path is None:
@@ -1304,11 +1316,8 @@ def cmd_build(args):
             sys.exit(1)
         if Path(args.file).suffix != ".thirsty":
             raise ValueError("Governed JS requires a .thirsty source file")
-        if getattr(args, "context_schema", None) is not None:
-            raise ValueError(
-                "Governed JS requires a schema derived from the bound policy"
-            )
         policy_text = _read_optional_policy(policy_path)
+        context_schema, described_schema = _node_context_schema(context_schema_path)
         governance_loss = False
     else:
         governance_loss = _authorize_build_governance_loss(target, opt_out)
@@ -1328,6 +1337,7 @@ def cmd_build(args):
                 policy_text,
                 modules=modules,
                 lock_identity=lock.fingerprint if lock is not None else None,
+                context_schema=context_schema,
             )
         else:
             compiled_code = _transpile_to_js(ast)
@@ -1342,7 +1352,8 @@ def cmd_build(args):
         policy_path=policy_path,
         policy_text=policy_text,
         guarded_js=target == "js" and not governance_loss,
-        context_schema_path=getattr(args, "context_schema", None),
+        context_schema_path=context_schema_path,
+        explicit_schema=described_schema,
         source_root=source_root,
         source_modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
@@ -1376,6 +1387,7 @@ def cmd_run_js(args):
     lock = _node_project_lock(getattr(args, "locked", False))
     source, ast, text = _checked_node_entry(artifact.with_suffix(".thirsty"), lock)
     policy = Path(args.policy).read_text(encoding="utf-8")
+    context_schema, _ = _node_context_schema(getattr(args, "context_schema", None))
     source_root, modules = _governed_js_sources(source, ast, lock=lock)
     expected = _compile_governed_js(
         ast,
@@ -1383,6 +1395,7 @@ def cmd_run_js(args):
         policy,
         modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
+        context_schema=context_schema,
     )
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
@@ -1419,7 +1432,13 @@ def cmd_run_js(args):
                 generation=generation,
             ) as run:
                 status = _launch_shield(
-                    artifact, expected, text, block.span[:2], policy, run
+                    artifact,
+                    expected,
+                    text,
+                    block.span[:2],
+                    policy,
+                    run,
+                    context_schema=context_schema,
                 )
         except ShieldDenied as error:
             print(f"Governance denied: {error}", file=sys.stderr)
@@ -1450,6 +1469,7 @@ def cmd_run_js(args):
             audit_db=audit_db,
             entry_source=text,
             lock_integrity=lock.fingerprint if lock is not None else None,
+            context_schema=context_schema,
             require_audit=require_audit,
         )
     if status:
@@ -1515,8 +1535,28 @@ def _governed_js_sources(path, ast, *, lock=None):
     return None, ()
 
 
+def _node_context_schema(
+    path: str | None,
+) -> tuple[ContextSchema | None, "DerivedContextSchema | None"]:
+    """Read one schema snapshot for artifact verification and its manifest."""
+    from utf.thirsty_lang.proof_obligations import load_explicit_context_schema
+
+    if path is None:
+        return None, None
+    if not Path(path).is_file():
+        raise ValueError(f"Context schema file not found: {path}")
+    described = load_explicit_context_schema(path)
+    return ContextSchema.from_dict(described.to_dict()), described
+
+
 def _compile_governed_js(
-    ast, source: str, policy: str, *, modules=(), lock_identity: str | None = None
+    ast,
+    source: str,
+    policy: str,
+    *,
+    modules=(),
+    lock_identity: str | None = None,
+    context_schema: ContextSchema | None = None,
 ) -> str:
     import hashlib
 
@@ -1524,7 +1564,9 @@ def _compile_governed_js(
     header = f"// Thirsty-Lang source SHA-256: {digest}\n"
     if lock_identity is not None:
         header += f"// Thirsty-Lang project lock: {lock_identity}\n"
-    return header + _transpile_to_js(ast, policy=policy, modules=modules)
+    return header + _transpile_to_js(
+        ast, policy=policy, modules=modules, context_schema=context_schema
+    )
 
 
 def _checked_build_source(path, *, lock=None):
@@ -1593,7 +1635,13 @@ def _validate_build_mode(ast) -> None:
             pending.extend(node)
 
 
-def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
+def _transpile_to_js(
+    ast,
+    *,
+    policy: str | None = None,
+    modules=(),
+    context_schema: ContextSchema | None = None,
+) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
@@ -1614,7 +1662,9 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     if block is not None:
         if policy is None:
             raise ValueError("a shield requires a policy-bound Node host")
-        return _shield_javascript(checked_body(block), policy)
+        return _shield_javascript(
+            checked_body(block), policy, context_schema=context_schema
+        )
     lines = ["// Generated by Thirsty-Lang compiler", _JS_PRIMITIVES, ""]
 
     guarded = policy is not None
@@ -1687,6 +1737,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
             local_sources=len(modules) > 1,
+            context_schema=context_schema,
             governed_calls=(
                 frozenset(call_fields)
                 if GovernedFunctionDecl in runtime_features
@@ -2180,19 +2231,25 @@ function __binary(op, a, b) {
 )
 
 
-def _shield_javascript(body: BlockStmt, policy: str) -> str:
+def _shield_javascript(
+    body: BlockStmt, policy: str, *, context_schema: ContextSchema | None = None
+) -> str:
     import hashlib
 
     from utf.thirsty_lang.js_policy import validate_js_policy
     from utf.thirsty_lang.shield_node import JS_CHANNEL
 
-    validate_js_policy(policy)
+    validate_js_policy(policy, context_schema=context_schema)
     digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
         _JS_PRIMITIVES,
         JS_CHANNEL,
     ]
+    if context_schema is not None:
+        lines.insert(
+            1, f"// Shield stdout v1 context schema {context_schema.fingerprint()}"
+        )
     for stmt in body.statements:
         if isinstance(stmt, VariableDecl):
             _js_stmt(stmt, lines)
@@ -3276,6 +3333,7 @@ def _emit_manifest(
     governance_loss=False,
     policy_path: str | None = None,
     context_schema_path: str | None = None,
+    explicit_schema: "DerivedContextSchema | None" = None,
     policy_text: str | None = None,
     guarded_js: bool = False,
     source_root: Path | None = None,
@@ -3305,10 +3363,18 @@ def _emit_manifest(
         policy_text=policy_text,
         policy_path=policy_path,
         explicit_schema_path=context_schema_path,
+        explicit_schema=explicit_schema,
         target=target,
         governance_loss=governance_loss,
     )
     if guarded_js:
+        if explicit_schema is not None:
+            manifest["build"]["context_schema"] = {
+                "mode": "explicit",
+                "fingerprint": ContextSchema.from_dict(
+                    explicit_schema.to_dict()
+                ).fingerprint(),
+            }
         if lock_identity is not None:
             manifest["build"]["project_lock"] = {"integrity": lock_identity}
         programs = (
