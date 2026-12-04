@@ -565,10 +565,11 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         return f"({result})" if precedence > op_prec else result
 
     elif isinstance(node, GuardExpr):
-        expr = format_expr(node.expr, 2)
-        cond = format_expr(node.condition, 2)
+        expr = format_expr(node.expr)
+        cond = format_expr(node.condition)
         result = f"thirst {expr} quench {cond}"
-        return result
+        # quench consumes a full condition; keep enclosing operators outside it.
+        return f"({result})" if precedence > 0 else result
 
     elif isinstance(node, ArrayLiteral):
         return "[" + ", ".join(format_expr(e, 0) for e in node.elements) + "]"

@@ -2162,18 +2162,13 @@ class Checker:
                 ]
             )
         elif isinstance(expr, GuardExpr):
-            cond_type = self._check_expr(expr.condition)
-            if not isinstance(cond_type, BoolType) and not isinstance(
-                cond_type, AnyType
-            ):
-                self.errors.append(
-                    make_error(
-                        "E024",
-                        span=expr.condition.span,
-                        found=type_to_string(cond_type),
-                    )
-                )
-            return unify(self._check_expr(expr.expr), VoidType())
+            self._check_condition(expr.condition)
+            yes, _ = guard_facts(expr.condition)
+            with self._isolated_assignments(), self._under_guard(yes):
+                value_type = self._check_expr(expr.expr)
+            if isinstance(expr.condition, BoolLiteral):
+                return value_type if expr.condition.value else VoidType()
+            return unify(value_type, VoidType())
         elif isinstance(expr, FloodExpr):
             return _join_types(
                 [

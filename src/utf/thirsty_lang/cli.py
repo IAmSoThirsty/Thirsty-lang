@@ -34,6 +34,7 @@ from utf.thirsty_lang.ast import (
     GeneratorDecl,
     GeneratorExpr,
     GovernedFunctionDecl,
+    GuardExpr,
     Identifier,
     IfStmt,
     ImportStmt,
@@ -1998,6 +1999,7 @@ def _emit_js_module(
                 GeneratorDecl,
                 GeneratorExpr,
                 GovernedFunctionDecl,
+                GuardExpr,
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
@@ -2584,6 +2586,8 @@ def _js_expression_value(
     elif isinstance(expr, MemberAccess):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
+    elif guarded and isinstance(expr, GuardExpr):
+        return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         fallback = "value" if isinstance(expr, PipeExpr) else "stage"

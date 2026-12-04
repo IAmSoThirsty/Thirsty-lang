@@ -448,6 +448,10 @@ this register before their milestone can close.
 both hosts through the ordinary checked call path. The formatter preserves
 mixed precedence and grouped right-hand stages.
 
+[Guarded expressions](GENERAL_PURPOSE_LANGUAGE.md#guarded-expressions) share
+short-circuit behavior and branch-aware checking on both hosts. The formatter
+preserves the boundary between the condition and enclosing operators.
+
 [Named arguments](GENERAL_PURPOSE_LANGUAGE.md#named-arguments) bind values by
 declared names while preserving source-order evaluation on both hosts.
 Known callable descriptors carry names and both hosts verify dynamic binding

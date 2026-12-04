@@ -2016,6 +2016,33 @@ group left-to-right. The arrow binds tighter than binary arithmetic and `|` bind
 more loosely than Boolean operators. Use parentheses to group mixed operators
 and right-hand pipelines. The formatter preserves those groups.
 
+### Guarded expressions
+
+`thirst value quench condition` evaluates the condition once. When it is
+true, both the reference interpreter and governed Node evaluate the value.
+When it is false, they return `none` and skip the value entirely. Conditions
+with a known type must be `Bool`. Dynamic `Any` conditions use the host's
+ordinary truth test.
+
+```thirsty
+glass next_count(maybe: Quenched[Int]) {
+    drink count = condense maybe
+    return thirst count + 1 quench count != none
+}
+
+pour next_count(quenched(4))
+pour next_count(quenched())
+```
+
+This prints `5` and `None`. The checker uses stable true-path facts inside
+the value expression. A variable condition produces an optional result.
+Literal `true` preserves the value type, and literal `false` yields `none`.
+Both subexpressions are checked. Parenthesize a guard used as a pipe operand
+or subscript receiver so the enclosing operation stays outside the condition.
+
+A value evaluated on the true path still follows the ordinary call, execution
+budget, and TARL authority rules.
+
 ### Named arguments
 
 Supply a named argument as `parameter: expression`. Positional arguments
