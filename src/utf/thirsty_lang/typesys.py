@@ -47,6 +47,11 @@ class StringType(Type):
 
 
 @dataclass
+class BytesType(Type):
+    pass
+
+
+@dataclass
 class VoidType(Type):
     pass
 
@@ -310,6 +315,7 @@ TYPE_NAME_MAP: "dict[str, type[Type]]" = {
     "Unfold": UnfoldType,
     "Bool": BoolType,
     "String": StringType,
+    "Bytes": BytesType,
     "Void": VoidType,
     "Any": AnyType,
     "Error": ErrorType,
@@ -636,6 +642,8 @@ def type_to_string(t: Type) -> str:
         return "Bool"
     elif isinstance(t, StringType):
         return "String"
+    elif isinstance(t, BytesType):
+        return "Bytes"
     elif isinstance(t, VoidType):
         return "Void"
     elif isinstance(t, AnyType):

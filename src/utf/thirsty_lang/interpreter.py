@@ -131,6 +131,7 @@ from utf.thirsty_lang.stdout_audit import (
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
+    BytesType,
     DecimalType,
     EnumType,
     GenericType,
@@ -1787,7 +1788,7 @@ class Interpreter:
         container = base in ("reservoir", "dict", "quenched", "result", "unfold")
         if opening and not container:
             return None
-        if not (container or base in ("decimal", "range") or check_scalars):
+        if not (container or base in ("bytes", "decimal", "range") or check_scalars):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
@@ -1808,7 +1809,7 @@ class Interpreter:
             raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
         if isinstance(descriptor, GenericType):
             return descriptor if container else None
-        if check_scalars or isinstance(descriptor, (DecimalType, RangeType)):
+        if check_scalars or isinstance(descriptor, (BytesType, DecimalType, RangeType)):
             return descriptor
         return None
 
@@ -3158,6 +3159,8 @@ class Interpreter:
         elif op == TokenType.SLASH:
             return left / right
         elif op == TokenType.PERCENT:
+            if type(left) is bytes or type(right) is bytes:
+                raise TypeError("Bytes do not support the remainder operator")
             return left % right
         raise NotImplementedError(f"unsupported binary operator: {op}")
 

@@ -1277,7 +1277,7 @@ Save this as `verify-report.thirsty`. The public key below is for this example.
 import "thirst::crypto" as crypto
 import "thirst::fs" as fs
 
-glass verify_report(data, signature: String) -> Bool effects [] {
+glass verify_report(data: Bytes, signature: String) -> Bool effects [] {
     drink key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
     return crypto.ed25519_verify(data, signature, key)
 }
@@ -1657,6 +1657,26 @@ concatenation and repetition. They reject indexed assignment. Tuple members
 can still hold mutable values under their original contracts. JSON renders
 tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
 and preserves a leading byte order mark.
+
+`Bytes` is a type annotation on the reference and governed Node hosts.
+Use it for variables, parameters, returns, struct fields, and nested types
+such as `Reservoir[Bytes]`. An annotation checks values supplied through
+`Any` at the binding boundary. A String, tuple, or reservoir requires an
+explicit conversion such as `collections.encode_utf8` or `collections.bytes`.
+Indexing and iteration produce `Int`. Slicing, concatenation, and repetition
+preserve `Bytes`. Assignment to an index is rejected.
+
+~~~thirsty
+import "thirst::collections" as collections
+
+glass first_two(data: Bytes) -> Bytes effects [] {
+    return data[:2]
+}
+
+drink packet: Bytes = collections.bytes([0, 255, 1])
+drink header: Bytes = first_two(packet)
+pour header[1]
+~~~
 
 Repeat a String or Reservoir with `sequence * count` or `count * sequence`.
 The count must be an Int, and the result keeps the sequence type. Zero and

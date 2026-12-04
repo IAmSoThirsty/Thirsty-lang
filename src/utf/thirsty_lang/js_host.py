@@ -60,7 +60,7 @@ from utf.thirsty_lang.typesys import (
     type_from_name,
 )
 
-_SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Void"}
+_SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
     | tuple[str, "str | _CollectionContract", "str | _CollectionContract"]
@@ -123,6 +123,7 @@ def collection_contract(
         raise ValueError(unsupported) from exc
     contract = encode(descriptor)
     if field or contract in (
+        "Bytes",
         "Decimal",
         ("Nominal", RANGE_TAG),
         ("Nominal", UNFOLD_TAG),
@@ -150,6 +151,7 @@ def host_prelude(
     strict: bool = False,
     csv: bool = False,
     crypto: bool = False,
+    bytes_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
@@ -190,6 +192,14 @@ def host_prelude(
             (
                 "      if (op === 'csv-parse') return __csvRows(value, false);\n"
                 if csv
+                else ""
+            ),
+        )
+        .replace(
+            "/*__BYTES_CONTRACT__*/",
+            (
+                "    case 'Bytes': return __immutableSequences.get(value)?.kind === 'bytes';\n"
+                if bytes_contracts
                 else ""
             ),
         )
@@ -634,7 +644,7 @@ function __matches(value, type) {
     case 'Float': return typeof value === 'number' || typeof value === 'bigint';
     case 'Decimal': return __decimalValues.has(value);
     case 'String': return typeof value === 'string';
-    case 'Bool': return typeof value === 'boolean';
+/*__BYTES_CONTRACT__*/    case 'Bool': return typeof value === 'boolean';
     case 'Void': return value === null;
     default: throw new TypeError('Unknown collection contract');
   }

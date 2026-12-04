@@ -52,7 +52,7 @@ def test_crypto_operations_on_exact_octets_with_separately_governed_file_read(
     digest = hashlib.sha256(REPORT).hexdigest()
     text = f"""import "thirst::fs" as fs
 import "thirst::collections" as seq
-glass verified(data, proof, key) -> Bool effects [] {{
+glass verified(data: Bytes, proof: String, key: Bytes) -> Bool effects [] {{
     return crypto.ed25519_verify(data, proof, key)
 }}
 drink data = fs.read_bytes("report.bin")

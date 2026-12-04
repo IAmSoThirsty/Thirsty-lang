@@ -1678,7 +1678,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
-    from utf.thirsty_lang.typesys import UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, UnfoldType
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -1758,6 +1758,7 @@ def _transpile_to_js(
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
             crypto=CRYPTO_MODULE in imported_paths,
+            bytes_contracts=BytesType in runtime_features,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
@@ -1820,7 +1821,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import Type, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, Type, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -1997,13 +1998,14 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
             field=field,
         )
         pending = [contract]
-        while pending and UnfoldType not in runtime_features:
+        while pending:
             part = pending.pop()
-            if isinstance(part, tuple):
+            if part == "Bytes":
+                runtime_features.add(BytesType)
+            elif isinstance(part, tuple):
                 if part[0] == "Unfold":
                     runtime_features.add(UnfoldType)
-                else:
-                    pending.extend(part[1:])
+                pending.extend(part[1:])
         return contract
 
     def bindings(statements):
@@ -3870,7 +3872,7 @@ main</code></pre>
     <p>Shadow Thirst: mutation, validated_canonical, shadow, invariant, canonical, promote, reject</p>
 
     <h2>Types</h2>
-     <p>Int, Float, Bool, String, Void, Any, Error, Quenched, Reservoir, Task, Result, Governed</p>
+     <p>Int, Float, Bool, String, Bytes, Void, Any, Error, Quenched, Reservoir, Task, Result, Governed</p>
 
     <h2>CLI</h2>
     <p><code>thirsty run file.thirsty</code> — Execute a program</p>
