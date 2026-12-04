@@ -11,6 +11,8 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
+from utf.thirsty_lang.source_limits import SourceImportBudget
+
 INPUT_LIMIT = 1_048_576
 DIRECTORY_ENTRY_LIMIT = 4096
 READ_TARGETS = {
@@ -443,10 +445,18 @@ def list_canonical_directory(path: str, *, bounded: bool = False) -> list[str]:
 
 
 def read_file_bytes(
-    parts: tuple[str, ...], limit: int, *, root: Path | None = None
+    parts: tuple[str, ...],
+    limit: int,
+    *,
+    root: Path | None = None,
+    source_budget: SourceImportBudget | None = None,
 ) -> bytes:
     with _open_input_file(parts, root=root) as stream:
-        data = stream.read(limit + 1)
+        data = (
+            stream.read(limit + 1)
+            if source_budget is None
+            else source_budget.read(stream, limit)
+        )
     if len(data) > limit:
         raise ValueError("File input exceeds max_bytes")
     return data

@@ -1,5 +1,6 @@
 """Shared execution defaults; source semantics cannot grant host authority."""
 
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -7,6 +8,8 @@ from dataclasses import dataclass
 from math import isfinite
 from threading import RLock, get_ident
 from time import monotonic
+
+from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
 
 
 class ExecutionError(RuntimeError):
@@ -74,6 +77,7 @@ class _ExecutionRun:
         self.steps = 0
         self.call_depth = 0
         self.stdout_bytes = 0
+        self.source_imports = SourceImportBudget()
         self.max_steps: int | None = None
         self.max_call_depth: int | None = None
         self.max_stdout_bytes: int | None = None
@@ -220,6 +224,19 @@ class ExecutionDomain:
 
     def checkpoint(self, *, step=False):
         checkpoint_execution(step=step)
+
+    @contextmanager
+    def importing_source(self) -> Iterator[SourceImportBudget]:
+        """Lend the shared import allowance without exposing it to guest handlers."""
+        with self.enter():
+            run = _CURRENT_RUN.get()
+            assert run is not None
+            try:
+                with run.source_imports.importing():
+                    yield run.source_imports
+            except SourceImportLimitError as error:
+                run.stop(str(error))
+                run.check()
 
     def prepare_stdout(self, record: str | None = None) -> None:
         """Check space for a record, or reserve its exact canonical UTF-8 size."""

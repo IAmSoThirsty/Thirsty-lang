@@ -24,6 +24,8 @@ from utf.thirsty_lang.mutable_contracts import (
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
 from utf.thirsty_lang.source_limits import (
+    SourceImportBudget,
+    SourceImportLimitError,
     SourceLimitError,
     normalize_source,
     read_source_bytes,
@@ -1858,17 +1860,21 @@ class LockedImports:
             raise ImportError(f"Source '{name}' is not in thirsty.lock")
         return expected
 
-    def read_source(self, path: str | Path) -> str:
+    def read_source(
+        self, path: str | Path, *, budget: SourceImportBudget | None = None
+    ) -> str:
         from utf.thirsty_lang.package_manager import content_integrity
 
         candidate = (self.root / path).resolve()
         expected = self.source_integrity(candidate)
         name = candidate.relative_to(self.root).as_posix()
         try:
-            content = read_source_bytes(candidate)
+            content = read_source_bytes(candidate, budget=budget)
             if content_integrity(content) != expected:
                 raise ImportError(f"Lockfile integrity check failed: '{name}' changed")
             return normalize_source(content.decode("utf-8"))
+        except SourceImportLimitError:
+            raise
         except (OSError, UnicodeError, SourceLimitError) as exc:
             raise ImportError(f"Cannot read locked source '{name}': {exc}") from exc
 
@@ -1883,13 +1889,18 @@ class LockedImports:
             )
 
 
-def read_guarded_source(path: Path, expected_digest: str | None) -> str:
+def read_guarded_source(
+    path: Path,
+    expected_digest: str | None,
+    *,
+    budget: SourceImportBudget | None = None,
+) -> str:
     """Read one authorized source and check its bytes against the lock digest."""
     from utf.thirsty_lang.js_input import open_canonical_input
     from utf.thirsty_lang.package_manager import content_integrity
 
     with open_canonical_input(str(path)) as stream:
-        content = read_source_stream(stream)
+        content = read_source_stream(stream, budget=budget)
     if expected_digest is not None and content_integrity(content) != expected_digest:
         raise ImportError(f"Lockfile integrity check failed: '{path.name}' changed")
     return normalize_source(content.decode("utf-8"))

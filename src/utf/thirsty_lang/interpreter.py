@@ -105,6 +105,7 @@ from utf.thirsty_lang.governed_values import NativeValueRegistry
 from utf.thirsty_lang.module_system import (
     BUILTINS,
     SENSITIVE_STDLIB_CAPABILITIES,
+    LockedImports,
     resolve_import,
     validate_stdlib_exports,
 )
@@ -116,7 +117,11 @@ from utf.thirsty_lang.mutable_contracts import (
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, repeat_sequence, set_index
-from utf.thirsty_lang.source_limits import read_source_text
+from utf.thirsty_lang.source_limits import (
+    SourceImportBudget,
+    check_source_text,
+    read_source_text,
+)
 from utf.thirsty_lang.stdin_input import read_stdin_line
 from utf.thirsty_lang.stdout_audit import (
     PublicationDispatch,
@@ -1614,6 +1619,10 @@ class Interpreter:
         shape stdlib modules use). File execution deliberately bypasses the
         global ``ModuleCache`` to avoid reusing closures under another binding.
         """
+        with self._execution_domain.importing_source() as budget:
+            return self._load_thirsty_file(path, budget)
+
+    def _load_thirsty_file(self, path: str, budget: SourceImportBudget) -> dict:
         from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.module_system import read_guarded_source
@@ -1653,20 +1662,31 @@ class Interpreter:
         if cyclic:
             raise ImportError(f"Cyclic file import: {source_path}")
         if guarded_name is not None:
-            source = self._invoke(read_guarded_source, source_path, expected_digest)
+            source = self._invoke(
+                read_guarded_source, source_path, expected_digest, budget=budget
+            )
         else:
             if not source_path.is_file():
                 raise ImportError(f"File not found: {path}")
             locks = self._active_import_locks()
             if locks:
-                checked_sources = [
-                    self._invoke(locked.read_source, source_path) for locked in locks
-                ]
+                checked_sources = []
+                for locked in locks:
+                    if type(locked) is LockedImports:
+                        captured = self._invoke(
+                            locked.read_source, source_path, budget=budget
+                        )
+                    else:
+                        # Existing trusted embedding adapters own their reads.
+                        # Charge their returned source before guest analysis.
+                        captured = self._invoke(locked.read_source, source_path)
+                        budget.charge(check_source_text(captured))
+                    checked_sources.append(captured)
                 source = checked_sources[0]
                 if any(candidate != source for candidate in checked_sources[1:]):
                     raise ImportError("active import locks disagree about source bytes")
             else:
-                source = self._invoke(read_source_text, source_path)
+                source = self._invoke(read_source_text, source_path, budget=budget)
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:

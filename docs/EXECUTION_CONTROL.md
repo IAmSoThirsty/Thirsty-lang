@@ -365,8 +365,9 @@ second module header also requires a cleared session.
 
 ## Concrete boundaries still requiring work
 
-- Frontend limits bound each source unit. They do not enforce a hard aggregate
-  time or memory budget for a full import graph or interrupt a blocking file read.
+- Frontend and import limits bound source acquisition. A hard aggregate time or
+  memory budget for the whole process and interruption of blocking file reads
+  remain open.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.
@@ -402,8 +403,8 @@ second module header also requires a cleared session.
 The frontend admits up to 1,048,576 raw UTF-8 bytes per source file before
 decoding or normalizing newlines. This covers entry files, reference source
 imports, lock source verification, formatting and proof commands. Node retains
-its 256 KiB per-dependency and locked-read ceiling and its separate import-graph
-limits. Locked imports verify the original bytes before normalizing newlines.
+its 256 KiB per-dependency and locked-read ceiling. Locked imports verify the
+original bytes before normalizing newlines.
 The standalone lexer applies the same UTF-8 byte ceiling to in-memory source.
 
 The lexer allows 65,536 tokens before EOF, including statement separators.
@@ -420,6 +421,33 @@ A reference importer can retain effects that completed before the import. The
 formatter and compiler reject the input before replacing their output. The REPL also
 checks its accumulated declarations against the AST limits. Use `.clear` to
 start a fresh session when the retained declarations reach those limits.
+
+## Local source import budget
+
+The reference interpreter and Node artifact compiler each allow up to 48
+local source import attempts, 12 simultaneously nested imports, and 4 MiB
+(4,194,304 bytes) across dependencies in one run or artifact build. The entry
+module has its own per-file ceiling. Bundled standard-library imports are
+outside the local source count.
+The host's lockfile inventory verification is a separate startup step with
+per-file limits. The aggregate allowance applies to imports admitted for source
+analysis and instantiation.
+
+The remaining byte allowance limits each source read before decoding,
+integrity checking, lexing, or parsing. File reads can request one additional
+byte to distinguish an exact fit from overflow. Repeated imports consume a
+new attempt and the full source size even when Node reuses the parsed source.
+The reference interpreter counts each captured source, including additional
+reads through stacked native locks. A failed import still uses an attempt,
+and captured bytes count even when analysis fails. Trusted embedding lock
+adapters own their I/O and contribute the UTF-8 bytes they return for analysis.
+
+The reference budget is shared across child interpreters, cascades, and
+same-run reentry. Exceeding it stops the logical run before the refused
+dependency executes. The Node compiler or verifier rejects an over-limit graph
+before emitting or running an artifact. TARL still authorizes each import,
+and earlier reference effects can remain visible. A fresh run or build gets a
+fresh allowance.
   Process-wide quotas, authenticated closure/capture provenance, rollback,
   deterministic replay, and equivalent limits for every backend remain open.
 
