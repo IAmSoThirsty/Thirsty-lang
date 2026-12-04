@@ -451,7 +451,8 @@ Broader M3-M7 implementation remains open and ecological robotics is deferred.
 | `thirsty audit` | Audit dependencies |
 | `thirsty lock` | Generate lockfile |
 | `thirsty doctor` | Project health check |
-| `thirsty lsp` | Start the TARL language server |
+| `thirsty lsp` | Start the TARL policy language server |
+| `thirsty lsp --language thirsty --stdio` | Serve Thirsty source diagnostics and document symbols over LSP |
 | `thirsty docs` | Generate documentation |
 
 Governed Node execution requires the adjacent `.thirsty` source, the installed language

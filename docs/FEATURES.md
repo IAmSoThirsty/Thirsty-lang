@@ -393,6 +393,9 @@ CLI: `tarl eval | parse | verify | audit | explain | test | analyze`, plus a
 
 - **`thirsty` CLI:** `run`, `run-js`, `repl`, `fmt`, `new` (scaffold), `build`, `govern`,
   `add` / `audit` / `lock` (dependency integrity), `doctor`, `lsp`, `docs`.
+- **Source language server:** `thirsty lsp --language thirsty --stdio` provides
+  live compiler diagnostics and a symbol outline to configured LSP clients.
+  See [Thirsty source language server](THIRSTY_LANG_UTF_101.md#thirsty-source-language-server).
 - **Console scripts:** `thirsty`, `thirst-of-gods`, `tarl`, `tarl-lsp`, `tscg`,
   `tscg-b`, `shadow-thirst`.
 - **UTF-8-safe** CLI output on Windows.

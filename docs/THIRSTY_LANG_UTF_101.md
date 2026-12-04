@@ -874,11 +874,32 @@ Notes:
 
 - `audit` here audits dependency-lock integrity. TARL archive audit is under
   `tarl audit`.
-- `lsp` launches the TARL policy language server over stdio or TCP. It is not a
-  separate Thirsty source-language LSP.
+- `lsp` launches the TARL policy language server by default. Use
+  `thirsty lsp --language thirsty --stdio` for the Thirsty source language server.
 - `prove` and `explain-denial` are static and do not execute effects.
 - `docs` generates the repository documentation site surface; this maintained
   manual and its manifest-driven PDF remain the canonical integrated guide.
+
+#### Thirsty source language server
+
+Configure an LSP client for the `thirsty-lang` language ID and the `.thirsty`
+file extension. Launch the server with the installed `thirsty` executable
+and the arguments `lsp --language thirsty --stdio`.
+
+```text
+thirsty lsp --language thirsty --stdio
+```
+
+The server publishes the lexer, parser, and checker diagnostics for each
+open buffer. It uses UTF-16 editor positions and includes the buffer version.
+When the buffer closes, the server clears its diagnostics. The editor's
+outline can navigate variables, types, functions, and nested declarations.
+
+The server analyzes the text sent by the editor. It uses URIs as document
+identifiers and leaves loading files, validating dependency closures, and
+executing programs to commands such as `thirsty check` and `thirsty run`.
+The compiler source size limit applies to each buffer. A session supports
+up to 64 open buffers and returns up to 2,048 symbols per document.
 
 ### 9.2 `tarl`
 

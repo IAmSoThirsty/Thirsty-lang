@@ -27,6 +27,8 @@ import threading
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 
+from utf.lsp_transport import write_message as _write_message
+
 try:
     PACKAGE_VERSION = version("thirsty-lang")
 except PackageNotFoundError:  # source checkout before installation
@@ -58,14 +60,6 @@ def _read_message(stream) -> dict | None:
     body = stream.read(length).decode("utf-8")
     message = json.loads(body)
     return message if isinstance(message, dict) else None
-
-
-def _write_message(stream, msg: dict) -> None:
-    """Write one Length-prefixed JSON-RPC message to stream."""
-    body = json.dumps(msg, separators=(",", ":")).encode("utf-8")
-    header = f"Content-Length: {len(body)}\r\n\r\n".encode()
-    stream.write(header + body)
-    stream.flush()
 
 
 # ── Diagnostic construction ───────────────────────────────────────────────────
@@ -418,7 +412,9 @@ class TarlLanguageServer:
                         label = (
                             f"{ds // 3600}h"
                             if ds % 3600 == 0
-                            else f"{ds // 60}m" if ds % 60 == 0 else f"{ds}s"
+                            else f"{ds // 60}m"
+                            if ds % 60 == 0
+                            else f"{ds}s"
                         )
                         dur = f"\n\n_Time-bound: `{label}`_"
                     return (

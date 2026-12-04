@@ -25,7 +25,11 @@ code --extensionDevelopmentPath "$PWD/vscode-extension" .
 
 In that window, open `src/utf/examples/hello.thirsty` and check that the status bar shows **Thirsty-Lang**. Open `src/utf/examples/hello.tarl` to see the **T.A.R.L.** language mode.
 
-The extension supplies editing features. Use the [Thirsty-Lang CLI](../README.md#quick-start) to check and run programs. The separate `tarl-lsp` executable provides policy diagnostics to configured LSP clients.
+The extension supplies editing features. To get live source diagnostics and
+outlines, configure an editor LSP client for `thirsty-lang` files to launch
+`thirsty lsp --language thirsty --stdio`. Use the
+[Thirsty-Lang CLI](../README.md#quick-start) to check complete dependency
+closures and run programs. The `tarl-lsp` executable serves TARL policy files.
 
 See the [language specification](../docs/LANGUAGE_SPEC.md) for current syntax and the [shield guide](../docs/DEFENSIVE_COMPARTMENTS.md) for the authority required by a shield snippet.
 

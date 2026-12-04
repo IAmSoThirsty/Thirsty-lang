@@ -85,8 +85,6 @@ from utf.thirsty_lang.shield_profile import (
     public_record,
 )
 from utf.thirsty_lang.source_limits import (
-    check_source_text,
-    normalize_source,
     read_source_text,
 )
 from utf.thirsty_lang.token import TokenType
@@ -645,7 +643,13 @@ def main():
     # lsp
     lsp_parser = subparsers.add_parser("lsp", help="Start LSP server")
     lsp_parser.add_argument("--stdio", action="store_true", help="Use stdio mode")
-    lsp_parser.add_argument("--port", type=int, default=9898, help="TCP port")
+    lsp_parser.add_argument("--port", type=int, help="TARL TCP port (default 9898)")
+    lsp_parser.add_argument(
+        "--language",
+        choices=("tarl", "thirsty"),
+        default="tarl",
+        help="Serve TARL policies (default) or Thirsty source over stdio",
+    )
 
     # docs
     docs_parser = subparsers.add_parser("docs", help="Generate documentation")
@@ -790,20 +794,9 @@ def _check_source(source, *, mode=None, effect_warnings=False):
 
 
 def _parse_source(source):
-    from utf.thirsty_lang.lexer import Lexer
-    from utf.thirsty_lang.parser import Parser
+    from utf.thirsty_lang.frontend import parse_source
 
-    check_source_text(source)
-    source = normalize_source(source)
-    lexer = Lexer(source)
-    tokens = lexer.lex()
-
-    parser = Parser(tokens)
-    ast = parser.parse()
-
-    # Check for lexer/parser errors
-    errors = list(lexer.errors)
-    errors.extend(parser.errors)
+    ast, errors, source, _ = parse_source(source)
     return ast, errors, source
 
 
@@ -4460,13 +4453,23 @@ def cmd_doctor(args):
 
 
 def cmd_lsp(args):
-    """Start the TARL language server (JSON-RPC over stdio or a TCP socket)."""
+    """Start the selected language server."""
+    if getattr(args, "language", "tarl") == "thirsty":
+        if args.port is not None:
+            raise ValueError("The Thirsty source language server uses stdio")
+        from utf.thirsty_lang.lsp import run_stdio
+
+        status = run_stdio()
+        if status:
+            sys.exit(status)
+        return
+
     from utf.tarl.lsp import TarlLanguageServer
 
     if args.stdio:
         TarlLanguageServer().run()
     else:
-        _serve_lsp_socket(args.port)
+        _serve_lsp_socket(9898 if args.port is None else args.port)
 
 
 def _serve_lsp_socket(port, host="127.0.0.1"):
