@@ -26,6 +26,7 @@ from utf.thirsty_lang.js_grapheme import RUNTIME as GRAPHEME_RUNTIME
 from utf.thirsty_lang.js_input import DIRECTORY_ENTRY_LIMIT, INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_sqlite_snapshot import SQLITE_SNAPSHOT_RUNTIME
+from utf.thirsty_lang.js_statistics import RUNTIME as STATISTICS_RUNTIME
 from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
@@ -416,6 +417,7 @@ def host_prelude(
     csv: bool = False,
     crypto: bool = False,
     graphemes: bool = False,
+    statistics: bool = False,
     callables: bool = False,
     interfaces: bool = False,
     bytes_contracts: bool = False,
@@ -577,6 +579,7 @@ def host_prelude(
         )
         + (CSV_RUNTIME if csv else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
+        + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")

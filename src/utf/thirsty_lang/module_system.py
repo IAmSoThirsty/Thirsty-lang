@@ -16,6 +16,7 @@ from utf.thirsty_lang import (
     binary_codec,
     crypto_tools,
     csv_codec,
+    decimal_statistics,
     decimal_value,
     grapheme_tools,
     text_tools,
@@ -136,6 +137,9 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
         }
     ),
     grapheme_tools.MODULE: frozenset({"split", "count"}),
+    decimal_statistics.MODULE: frozenset(
+        {"variance", "sample_variance", "stddev", "sample_stddev"}
+    ),
     binary_codec.MODULE: frozenset({"encode_int", "decode_int"}),
     text_tools.TEXT_MODULE: frozenset(
         {
@@ -1635,6 +1639,7 @@ STDLIB_MODULES = {
     RANGE_MODULE: lambda: {"between": RangeValue},
     UNFOLD_MODULE: lambda: {"unfold": unfold},
     decimal_value.MODULE: decimal_value.exports,
+    decimal_statistics.MODULE: decimal_statistics.exports,
     text_tools.TEXT_MODULE: _make_text_module,
     grapheme_tools.MODULE: _make_grapheme_module,
     binary_codec.MODULE: lambda: {

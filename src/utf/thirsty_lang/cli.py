@@ -2061,6 +2061,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
     from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
     from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
+    from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
     from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
@@ -2183,6 +2184,7 @@ def _transpile_to_js(
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
             graphemes=GRAPHEME_MODULE in imported_paths,
+            statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,
             crypto=CRYPTO_MODULE in imported_paths,

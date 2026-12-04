@@ -2864,6 +2864,38 @@ pour decimal.format(decimal.mean(readings, 2, "half_even"), 2, "half_even")
 pour decimal.format(decimal.median(readings, 2, "half_even"), 2, "half_even")
 ~~~
 
+### Exact decimal variance and standard deviation
+
+`thirst::statistics` computes the spread of Decimal readings on the reference
+and governed Node hosts. Use a reservoir or immutable tuple of up to 4,096
+Decimal observations. Repeated values each count as an observation.
+
+| Function | Result |
+|---|---|
+| `variance(values, scale, rounding)` | Population variance, with divisor `n`. |
+| `sample_variance(values, scale, rounding)` | Sample variance, with divisor `n - 1`. |
+| `stddev(values, scale, rounding)` | Square root of the exact population variance. |
+| `sample_stddev(values, scale, rounding)` | Square root of the exact sample variance. |
+
+Population operations accept one or more observations. Sample operations
+require at least two. All four return a Decimal rounded once to the requested
+scale, with the same rounding modes and result limits as `thirst::decimal`.
+Standard deviation takes its square root before rounding. Large common offsets
+and small differences retain their precision because all accumulation uses
+exact integers. Both hosts charge input validation, each accumulation, and
+each square-root iteration against the active execution budget.
+
+~~~thirsty
+import "thirst::decimal" as decimal
+import "thirst::statistics" as stats
+drink readings: Reservoir[Decimal] = [decimal.parse("2"), decimal.parse("4"), decimal.parse("6")]
+pour decimal.format(stats.stddev(readings, 4, "half_even"), 4, "half_even")
+~~~
+
+This prints `1.6330`. The run policy must admit imports of
+`thirst::decimal` and `thirst::statistics` and the write to `stdout`.
+The statistics operations themselves perform only bounded arithmetic.
+
 ### Guarded in-place text output
 
 This reference-host program writes a report in an existing `outputs` directory.

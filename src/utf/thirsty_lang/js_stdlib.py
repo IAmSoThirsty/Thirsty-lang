@@ -7,6 +7,7 @@ import re
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
+from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
@@ -28,6 +29,7 @@ from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
 NODE_MODULES = (
     DECIMAL_MODULE,
+    STATISTICS_MODULE,
     TIME_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,

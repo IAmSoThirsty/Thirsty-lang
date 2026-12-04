@@ -101,6 +101,9 @@ checker, a type system, and a formatter.
   positional calls. On the reference and governed Node hosts, annotations also
   validate dynamic bindings, arguments, returns, and nested collection writes.
   See [source callable annotations](GENERAL_PURPOSE_LANGUAGE.md#source-callable-annotations).
+- **Decimal statistics:** `thirst::statistics` computes population or sample
+  variance and standard deviation with one explicit rounding on both hosts.
+  See [decimal variance and standard deviation](GENERAL_PURPOSE_LANGUAGE.md#exact-decimal-variance-and-standard-deviation).
 - **M3.5 implementation:** distinct `ConstructorType` values preserve
   struct/enum constructor identity through aliases, collections, and callable
   alternatives. Ordinary calls, `new`, and known pipes check every retained

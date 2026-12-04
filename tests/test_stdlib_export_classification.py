@@ -49,7 +49,13 @@ def test_reviewed_inventory_covers_the_shipped_registry():
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::csv"] == {"parse", "stringify"}
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::sqlite"] == {"query_snapshot"}
     assert {"sum", "mean", "median"} <= NO_AMBIENT_STDLIB_EXPORTS["thirst::decimal"]
-    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 92
+    assert NO_AMBIENT_STDLIB_EXPORTS["thirst::statistics"] == {
+        "variance",
+        "sample_variance",
+        "stddev",
+        "sample_stddev",
+    }
+    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 96
     file_effects = SENSITIVE_STDLIB_CAPABILITIES["thirst::fs"]
     assert file_effects["read_bytes"] == "read"
     assert file_effects["write_bytes_atomic"] == "write"

@@ -652,6 +652,11 @@ The functions accept bounded reservoirs or tuples, preserve Decimal precision,
 round only where requested, and charge sample processing and sorting to the
 active run.
 
+[Exact decimal variance and standard deviation](GENERAL_PURPOSE_LANGUAGE.md#exact-decimal-variance-and-standard-deviation)
+add population and sample measurements through `thirst::statistics`. Both
+hosts charge the work to the active run and admit the module through ordinary
+import policy, including inside a locked source dependency.
+
 The governed Node host now exposes the reference pathname library. Lexical
 operations share the host's pathname rules, while working-directory reads
 keep the same argument-specific authority and function effect bounds.
