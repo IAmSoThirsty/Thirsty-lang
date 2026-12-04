@@ -3,9 +3,11 @@
 import json
 import os
 import shutil
+import sqlite3
 import sys
 from pathlib import Path
 
+from utf.tarl.archive import TarlAuditArchive
 from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
@@ -189,11 +191,29 @@ def launch_verified(
     *,
     limits: ExecutionLimits | None = None,
     source_root: Path | None = None,
+    audit_db: Path | None = None,
+    require_audit: bool = False,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
         raise ValueError("Governance denied: a nonempty host authority is required")
+    if require_audit and audit_db is None:
+        raise ValueError("--require-audit requires --audit-db")
     node, code, env = _verified_node(artifact, expected)
+    if audit_db is not None:
+        # The guest filesystem adapters can access names under the launch directory.
+        path = audit_db.resolve()
+        if path.is_relative_to(Path.cwd().resolve()):
+            raise ValueError(
+                "The Node audit archive must be outside the launch directory"
+            )
+        try:
+            TarlAuditArchive(str(path)).close()
+        except (OSError, sqlite3.Error) as exc:
+            raise ValueError("Node audit archive unavailable") from exc
+        env["THIRSTY_JS_AUDIT_DB"] = str(path)
+        if require_audit:
+            env["THIRSTY_JS_REQUIRE_AUDIT"] = "1"
     limits = limits if limits is not None else ExecutionLimits()
     env.update(
         THIRSTY_JS_PYTHON=sys.executable,
@@ -229,10 +249,16 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
                 break
     if node is None:
         raise ValueError("Node.js is required to execute a governed JavaScript build")
-    env = dict(os.environ)
     # A project-local JS preload must not run ahead of the verified program.
-    env.pop("NODE_OPTIONS", None)
-    env.pop("THIRSTY_JS_SOURCE_ROOT", None)
+    selected = {
+        "NODE_OPTIONS",
+        "THIRSTY_JS_SOURCE_ROOT",
+        "THIRSTY_JS_AUDIT_DB",
+        "THIRSTY_JS_REQUIRE_AUDIT",
+    }
+    env = {
+        key: value for key, value in os.environ.items() if key.upper() not in selected
+    }
     return node, code, env
 
 
@@ -267,7 +293,9 @@ def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -
         lock_identity=lock.fingerprint if lock is not None else None,
     )
     try:
-        return _launch_shield(artifact, expected, source, block.span[:2], policy_text, run)
+        return _launch_shield(
+            artifact, expected, source, block.span[:2], policy_text, run
+        )
     except ShieldTransportError:
         return 1
 
@@ -366,9 +394,11 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
+  const reply = op === 'json-parse' || op === 'json-parse-checked' ||
+    op === 'json-stringify' || op === 'read-file' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
-    op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms';
+    op === 'write-file' || op === 'make-directory' || op === 'clock-now' || op === 'clock-epoch-ms' ||
+    op === 'normalize-text' || op.startsWith('path-');
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');
@@ -401,8 +431,8 @@ function __brokerResult(op, reply, result) {
         throw new Error('Invalid JSON transport');
       }
       const value = JSON.parse(result.stdout.toString('ascii'));
-      if (op === 'json-parse') return __decodeJson(value);
-      if (op === 'file-exists') {
+      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+      if (op === 'file-exists' || op === 'make-directory') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
       }

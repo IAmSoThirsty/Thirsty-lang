@@ -373,6 +373,7 @@ def _field_accesses(
     node: Any, bound: frozenset[str] = frozenset()
 ) -> Iterator[tuple[str, bool]]:
     """Find field accesses independently of type inference for enclosing expressions."""
+    children: tuple[Any, ...] | list[Any]
     if isinstance(node, tuple):
         tag = node[0]
         optional = tag == "is_true"

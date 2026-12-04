@@ -92,16 +92,27 @@ jobs:
           printf 'policy p\nwhen action == "import" => ALLOW\nwhen true => DENY\n' > "$work/deny.tarl"
           printf 'module m: governed\nimport "thirst::log" as log\ndrink _ = log.info("governed-hello")\n' > "$work/app.thirsty"
           echo "--- expect ALLOW (granted)"
-          thirsty run "$work/app.thirsty" --thirst-level governed --hardened \
+          approved=$(thirsty run "$work/app.thirsty" --thirst-level governed --hardened \
             --policy "$work/allow.tarl" --authority-token "$work/token.json" \
             --authority-key-file "$work/issuer.key.pub" \
-            --sign-proofs-file "$work/signer.key"
+            --sign-proofs-file "$work/signer.key")
+          printf '%s\n' "$approved"
+          if ! grep -Fxq '[INFO] governed-hello' <<< "$approved"; then
+            echo "ERROR: the granted effect produced no log record" >&2
+            exit 1
+          fi
           echo "--- expect DENY (fail closed, exit 2)"
-          if thirsty run "$work/app.thirsty" --thirst-level governed --hardened \
+          denied_code=0
+          thirsty run "$work/app.thirsty" --thirst-level governed --hardened \
             --policy "$work/deny.tarl" --authority-token "$work/token.json" \
             --authority-key-file "$work/issuer.key.pub" \
-            --sign-proofs-file "$work/signer.key"; then
-            echo "ERROR: ungranted effect was not denied" >&2
+            --sign-proofs-file "$work/signer.key" > "$work/denied.stdout" || denied_code=$?
+          if [[ "$denied_code" -ne 2 ]]; then
+            printf 'ERROR: expected a policy denial (exit 2), got %s\n' "$denied_code" >&2
+            exit 1
+          fi
+          if [[ -s "$work/denied.stdout" ]]; then
+            echo "ERROR: the denied run wrote to stdout" >&2
             exit 1
           fi
           echo "production-acceptance OK"
@@ -138,11 +149,9 @@ jobs:
 
       - name: Test console scripts --help
         run: |
+          set -euo pipefail
           source test_env/bin/activate
-          thirsty --help > /dev/null && echo "thirsty --help OK"
-          thirst-of-gods --help > /dev/null && echo "thirst-of-gods --help OK"
-          tarl --help > /dev/null && echo "tarl --help OK"
-          tarl-lsp --help > /dev/null && echo "tarl-lsp --help OK"
-          tscg --help > /dev/null && echo "tscg --help OK"
-          tscg-b --help > /dev/null && echo "tscg-b --help OK"
-          shadow-thirst --help > /dev/null && echo "shadow-thirst --help OK"
+          for command in thirsty thirst-of-gods tarl tarl-lsp tscg tscg-b shadow-thirst; do
+            "$command" --help > /dev/null
+            echo "$command --help OK"
+          done

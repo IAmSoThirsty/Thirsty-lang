@@ -354,7 +354,7 @@ def test_adjacent_wide_tables_do_not_insert_a_blank_portrait_page(
 
 def test_manifest_is_complete_and_repository_confined():
     config = load_manifest(MANIFEST)
-    assert config.software_version == "0.9.7"
+    assert config.software_version == "0.9.8"
     assert len(config.documents) >= 14
     paths = {
         document.path.relative_to(ROOT).as_posix() for document in config.documents
@@ -434,7 +434,7 @@ def test_embedded_docs_report_the_package_version(tmp_path: Path):
         text=True,
     )
     generated = (output / "index.html").read_text(encoding="utf-8")
-    assert "v0.9.7" in generated
+    assert "v0.9.8" in generated
     assert "v1.0.0" not in generated
     assert "tarl-lsp" in generated
     assert "Documentation:" in completed.stdout

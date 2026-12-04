@@ -480,8 +480,10 @@ The portable
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix
 checks. Both hosts validate well-formed strings and bound UTF-8 sizes and
 piece counts. The namespace import is governed while the operations can run
-inside an empty function effect bound. Locale-aware transforms, normalization,
-and grapheme segmentation remain open.
+inside an empty function effect bound. The same namespace now offers explicit,
+bounded NFC, NFD, NFKC, and NFKD normalization through the Python supervisor's
+Unicode database on both hosts. Locale-aware transforms and grapheme
+segmentation remain open.
 
 The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid
@@ -524,6 +526,9 @@ The reference and Node hosts publish bounded UTF-8 output through
 `thirst::fs.write_file_atomic`. Policy authorizes the exact output target.
 Tests cover preserving an existing file on denial, cancellation and failed
 staging, and concurrent creation without overwriting a successful publisher.
+Both hosts also support guarded directory creation. Each missing ancestor
+requires its own write grant before the first creation. Node uses
+launch-relative targets and checks any declared function effect bound.
 
 Both hosts support bounded exact `Decimal` values with explicit rounding.
 The parity fixture calculates a report in a pure imported module, uses the
@@ -577,6 +582,21 @@ when another reader took the available input. The reference launcher bounds
 each admitted reader by the remaining step allowance and reaps it when the
 run stops.
 
+The reference and governed Node hosts can validate incoming JSON against an
+explicit structural schema before returning the decoded data. The same validator
+checks required and additional fields, nested values, array items, and bounds.
+The existing JSON namespace import governs both hosts' access to the operation.
+
+Exact Decimal totals, arithmetic means and medians now run on both hosts.
+The functions accept bounded reservoirs or tuples, preserve Decimal precision,
+round only where requested, and charge sample processing and sorting to the
+active run.
+
+The governed Node host now exposes the reference pathname library. Lexical
+operations share the host's pathname rules, while working-directory reads
+keep the same argument-specific authority and function effect bounds.
+The build manifest lists those read targets separately from filesystem access.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.
@@ -586,8 +606,10 @@ The first [stdout shield milestone](DEFENSIVE_COMPARTMENTS.md#running-the-first-
 ships in 0.9.1 on the reference and Node hosts. Local development adds a durable
 stdout grant ledger shared by both hosts across restarts and independent
 operator stop for new stdout dispatches. Trusted operators can replace a generation.
-Both hosts refuse retired-generation grants at dispatch. Required audit
-under failure and OS isolation remain open.
+Both hosts refuse retired-generation grants at dispatch. Trusted operators
+can require durable audit per managed run. An archive failure denies a new
+stdout dispatch and leaves independent stop available through the shield ledger.
+OS worker isolation remains open.
 
 1. **Effect types and capability attenuation.** Local development implements
    [exact function effect bounds](GENERAL_PURPOSE_LANGUAGE.md#function-effect-bounds)
@@ -605,6 +627,8 @@ under failure and OS isolation remain open.
    identities and adapter inputs/results, with redacted commitments for secrets.
    Define trusted input boundaries; signatures do not prove truthful sensors or
    external service responses.
+  Ordinary governed Node runs can now use the same TARL decision archive as
+  the reference host and require persistence before broker dispatch.
 4. **Resource effects and bounded evaluation.** Shadow sampling now has real AST
    budgets. Extend CPU/memory/output/network/time budgets to the runtime, ensure
    cancellation reaches blocking adapters, and use OS isolation for hostile code.

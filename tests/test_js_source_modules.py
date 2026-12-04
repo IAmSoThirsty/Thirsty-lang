@@ -37,13 +37,25 @@ def policy_file(project, *permitted):
 
 
 def launch(cwd, *args, code=0, output=None, error=None):
+    command = tuple(map(str, args))
+    traced = any(
+        os.environ.get(key)
+        for key in ("COVERAGE_PROCESS_CONFIG", "COVERAGE_PROCESS_START")
+    )
+    if (
+        traced
+        and command[:1] in (("run",), ("run-js",))
+        and not any(arg.split("=", 1)[0] == "--timeout-seconds" for arg in command[1:])
+    ):
+        # Keep semantics fixtures bounded while Python broker launches are traced.
+        command = (command[0], "--timeout-seconds", "120", *command[1:])
     launched = subprocess.run(
-        [sys.executable, "-I", "-B", "-m", "utf.thirsty_lang.cli", *map(str, args)],
+        [sys.executable, "-I", "-B", "-m", "utf.thirsty_lang.cli", *command],
         cwd=cwd,
         env={**os.environ, "PYTHONUTF8": "1"},
         capture_output=True,
         encoding="utf-8",
-        timeout=60,
+        timeout=150 if traced else 60,
     )
     assert launched.returncode == code, (launched.stdout, launched.stderr)
     if output is not None:
@@ -114,7 +126,9 @@ def test_batch_output_requires_an_explicit_governed_write(project, host):
     invoke("implicit", read, output="")
     invoke("implicit_with_permission", read, stdout_allow, output="")
     invoke("main_binding", "drink main = " + read, output="")
-    invoke("main_binding_with_permission", "drink main = " + read, stdout_allow, output="")
+    invoke(
+        "main_binding_with_permission", "drink main = " + read, stdout_allow, output=""
+    )
     invoke("implicit_read_denied", read, allow_read=False, code=2, output="")
     denied = invoke("explicit_denied", "pour " + read, code=2, output="")
     assert fixture.read_text(encoding="utf-8") not in denied.stderr

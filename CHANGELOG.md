@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.8] - 2026-12-04
+
+Development commits 61–70 after 0.9.1, ending at `ce22e7fc449369ff83242990f5349ec1fa02a1d9`. Local release tag `pypi-v0.9.8`.
+
+- Require durable audit for shield run generations (`78c9aaed379c`)
+- Add portable Unicode text normalization (`ab16a61a38e6`)
+- Add schema-checked JSON decoding on both hosts (`090807b38483`)
+- Add exact Decimal summaries on both hosts (`27e2b597f9db`)
+- Port the pathname library to governed Node (`037e6f2058c6`)
+- Restore the release type check (`facec6f8c831`)
+- Verify guarded directory creation stays silent (`87206e2e0e29`)
+- Add guarded directory creation to Node (`7e13744f2f2f`)
+- Qualify the local release and installed governance paths (`24e02035f746`)
+- Add durable audit to governed Node runs (`ce22e7fc4493`)
+
 ## [0.9.7] - 2026-12-04
 
 Development commits 51–60 after 0.9.1, ending at `09006ea7b4a9f1bb4fc4a5e507b3ccf70cf85b2d`. Local release tag `pypi-v0.9.7`.

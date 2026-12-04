@@ -814,6 +814,40 @@ this local demonstration; authenticated identity requires signed credentials
 and hardened configuration. The example's data-validation and policy limits
 are not an OS memory sandbox.
 
+## Pathname operations
+
+Import `thirst::path` on the reference or governed Node host. The operations
+use the host operating system's pathname rules. Windows and POSIX hosts can
+therefore produce different separator or drive text for the same arguments.
+Node computes ordinary lexical paths in-process and delegates Windows drive
+and share spellings to the reference pathname implementation.
+
+| Function | Behavior |
+|---|---|
+| `join(first, ...)` | Join pathname components using the host rules. |
+| `dirname(path)`, `basename(path)` | Return the directory or final pathname component. |
+| `ext(path)` | Return the final extension, including its leading dot when present. |
+| `absolute(path)` | Form an absolute pathname using the host working directory. |
+| `relative(path[, start])` | Form a pathname relative to `start`, which defaults to the host working directory. |
+
+~~~thirsty
+import "thirst::path" as path
+drink report = path.join("reports", "annual.json")
+pour path.basename(report)
+pour path.ext(report)
+~~~
+
+Both hosts require an `import thirst::path` grant. The first four functions
+can run inside `effects []`. The last two also require `read` authorization.
+The target uses the original first argument, such as
+`thirst::path.absolute:.` or `thirst::path.relative:reports/annual.json`.
+An empty first argument uses the bare function target. Reads are also
+subject to any active function effect bound. Node accepts up to 256 inputs
+per call and caps the combined UTF-8 arguments and the result at 1 MiB.
+
+These helpers calculate names. File operations still go through the
+filesystem broker, including its confined-path and symlink checks.
+
 ## Guarded file reads
 
 Save this program as `report.thirsty` and place a UTF-8 file at
@@ -932,6 +966,18 @@ directories. The host checks for cancellation before each creation.
 A cancellation or an OS error during execution can leave earlier,
 authorized directories in place.
 
+Run the same program on governed Node after
+`thirsty build create.thirsty --target js --policy mkdir.tarl` and launch it
+with `thirsty run-js create.js --policy mkdir.tarl --authority reporter`.
+Use a forward-slash relative path from the launch directory. Allow the
+`thirst::fs` import and `write` on the exact target
+`thirst::fs.mkdir:outputs/reports/daily`. If `outputs/reports` is missing,
+also allow `write` on `thirst::fs.mkdir:outputs/reports`. Apply the same
+target rules to any declared function effect bound. The Node host checks
+the requested directory and all missing ancestors before creating any of
+them. The call returns `True` when the requested directory exists after
+execution. Use an explicit `pour` and a stdout grant to display the result.
+
 ## Guarded removal
 
 With a disposable file at `outputs/temporary.txt`, save this program as
@@ -1025,6 +1071,49 @@ services were not contacted to establish these results.
   A lock is integrity evidence relative to its trusted baseline, not proof that
   an attacker-controlled replacement lock or runtime should be trusted.
 
+### Schema-checked JSON input
+
+Use `thirst::json.parse_checked(document, schema)` when a program needs to check an
+input record before using it. Both arguments are JSON text. The function returns
+the decoded document after checking the entire schema and document. Failure
+raises a recoverable data error, with the failed rule and a path when a value
+does not match. An undeclared field rejected by a closed object is reported at
+the containing object's path.
+
+~~~thirsty
+import "thirst::json" as json
+
+drink schema = '{"type":"object","properties":{"name":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0}},"required":["name","count"],"additionalProperties":false}'
+drink input = json.parse_checked('{"name":"inventory","count":4}', schema)
+pour json.get(input, "count")
+~~~
+
+Use Boolean schemas or typed objects. A typed object requires `type` (a single
+name or a list of distinct alternatives) and accepts only the keywords applicable
+to the declared types.
+
+| Type | Supported keywords |
+|---|---|
+| `object` | `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties` |
+| `array` | `items`, `minItems`, `maxItems` |
+| `string` | `minLength`, `maxLength` |
+| `integer`, `number` | `minimum`, `maximum` |
+| `boolean`, `null` | `type` only |
+
+An omitted `additionalProperties` accepts extra fields. Use `false` to close a
+record, or supply a schema to check each extra value. An omitted `items` accepts
+any array elements. Length counts Unicode scalars. An `integer` is a JSON token
+decoded into Thirsty-Lang `Int`, so `1` is accepted and `1.0` is decoded as a
+floating-point number. `number` accepts both representations. This structural
+profile rejects unknown keywords, including references, instead of silently
+skipping their assertions.
+
+A schema is limited to 64 KiB, depth 32 and 4,096 value nodes. A document is
+limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate
+object keys, invalid Unicode scalars and non-finite numbers. Both hosts
+use the same validator under the existing `import thirst::json` permission.
+The operation can run inside `effects []`.
+
 ## Security posture and execution targets
 
 Pure mode blocks mediated external effects through imports, aliases, callbacks,
@@ -1043,6 +1132,23 @@ when an effect must not occur unless its decision proof was persisted. Failure
 to attach/open/write the required archive denies execution. Audits record
 authorization decisions, not external-world completion. Retain a trusted
 external chain checkpoint to detect historical truncation/rewrite.
+
+Ordinary Node runs accept the same audit options. Select an operator-controlled
+SQLite file outside the launch directory. The host initializes it at launch,
+and each broker opens the existing file without recreating it. With
+`--require-audit`, an unavailable archive or failed append denies the effect.
+Without that flag, archive initialization is still checked and subsequent
+decision recording is best effort. The reference and Node hosts can append
+to the same chain.
+
+```text
+thirsty run-js report.js --policy report.tarl --authority reviewer --audit-db ../operator/audit.sqlite3 --require-audit
+```
+
+Node's archive records TARL decisions reached by the broker, including stdout
+preflight and publication admission. It omits effect payloads and uses the
+ordinary Node host's asserted subject. Shield runs select their archive
+through [shield-renew](DEFENSIVE_COMPARTMENTS.md#require-shield-audit).
 
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
@@ -1547,9 +1653,9 @@ authority checks. Build proof manifests record the declared pairs in
 ### Literal Unicode text tools
 
 On the reference and governed Node hosts, import `"thirst::text"` for
-portable operations on strings. These functions compare exact Unicode
-scalar sequences. Case, normalization, and grapheme cluster segmentation
-remain separate concerns.
+portable operations on strings. Comparisons use exact Unicode scalar
+sequences. Use `normalize` explicitly when an application needs a standard
+normalization form.
 
 ```thirsty
 import "thirst::text" as text
@@ -1570,6 +1676,7 @@ pour display_row("　alpha|🙂|beta　")
 | `find(value, needle)` | Return the first zero-based Unicode scalar index, or `-1` if absent. The empty needle matches at index zero. |
 | `starts_with(value, prefix)` and `ends_with(value, suffix)` | Return a Boolean for an exact prefix or suffix. An empty prefix or suffix always matches. |
 | `trim(value)` | Remove Unicode 17.0 White_Space scalars from the two ends of a string. Preserve internal spacing and the byte order mark (U+FEFF). |
+| `normalize(value[, form])` | Convert to NFC (the default), NFD, NFKC, or NFKD. Form names are case-sensitive. |
 
 A supplied count must be an Int from 0 to 1,048,576. Omit it to request all
 matches within the resource limits. Each text argument and result is limited
@@ -1580,6 +1687,16 @@ piece processing against its execution step budget.
 Importing the namespace requires TARL admission for `import thirst::text`.
 Subsequent text operations use no ambient resources and can run inside
 `effects []`. A text result sent to stdout still requires `write stdout`.
+
+Normalization uses the Python supervisor's Unicode database on both hosts.
+Node requests normalization over its private data channel under the same
+`import thirst::text` policy. Use the same Python Unicode database version
+when reproducing results across installations, especially for recently
+assigned characters. NFC and NFD preserve canonical equivalence. NFKC and
+NFKD also apply compatibility mappings that can merge distinct spellings.
+Both hosts enforce the 1 MiB UTF-8 limits before and after the operation.
+They refuse more than 30 consecutive nonstarters after the chosen
+decomposition to bound canonical reordering work.
 
 
 ### Calendar dates and UTC timestamps
@@ -1639,6 +1756,32 @@ arguments and returns as well as typed collection members and struct fields.
 Format decimals as text before writing JSON or passing a decimal value to a
 TARL context. The import requires an `import thirst::decimal` policy grant.
 Arithmetic has no ambient effects, so pure modules can perform it.
+
+### Exact decimal summaries
+
+`thirst::decimal` can summarize a reservoir or tuple of up to 4,096 Decimal
+values. Convert integer values with `from_int` and base-10 text with `parse`
+before adding them to the sample.
+
+| Function | Result |
+|---|---|
+| `sum(values)` | Exact sum, including zero for an empty sample. |
+| `mean(values, scale, rounding)` | Arithmetic mean rounded once at the requested scale. |
+| `median(values, scale, rounding)` | Middle sorted value, or the mean of the two middle values for an even sample, rounded once at the requested scale. |
+
+Mean and median require at least one value. They use the same scale and
+rounding modes as `divide`. All three apply the Decimal coefficient and scale
+limits to the result after internal exact arithmetic. The original sample
+keeps its order. Both hosts charge each sample to the active execution budget.
+For a sample of size n, median reserves `n * ceil(log2(n))` steps before
+sorting and charges one more step before returning.
+
+~~~thirsty
+import "thirst::decimal" as decimal
+drink readings: Reservoir[Decimal] = [decimal.parse("1.2"), decimal.parse("1.6"), decimal.parse("5")]
+pour decimal.format(decimal.mean(readings, 2, "half_even"), 2, "half_even")
+pour decimal.format(decimal.median(readings, 2, "half_even"), 2, "half_even")
+~~~
 
 ### Guarded in-place text output
 

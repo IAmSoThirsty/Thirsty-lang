@@ -1,6 +1,7 @@
 """Recursive mkdir authorizes each newly created directory before mutation."""
 
 import json
+import shutil
 import sys
 from contextlib import contextmanager
 
@@ -8,18 +9,20 @@ import pytest
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.pathguard import canonical_path
-from utf.thirsty_lang import file_output, js_input
+from utf.thirsty_lang import file_output, js_input, js_policy
 from utf.thirsty_lang.execution import ExecutionStopped
 from utf.thirsty_lang.interpreter import GovernanceViolation
 
 from .test_broker_unified_gate import _interp, _run
 from .test_js_source_modules import launch, write
+from .test_portable_file_metadata import request as node_request
 
 pytestmark = pytest.mark.skipif(
     sys.platform not in {"linux", "win32"}, reason="Held directory creation profile"
 )
 
 IMPORT = 'import "thirst::fs" as fs\n'
+MKDIR = "thirst::fs.mkdir:"
 
 
 def test_cli_checks_every_missing_ancestor_before_creating_any(tmp_path):
@@ -48,11 +51,11 @@ def test_cli_checks_every_missing_ancestor_before_creating_any(tmp_path):
     assert not parent.exists()
 
     allow(leaf, parent, middle)
-    launch(tmp_path, *args, output="True\n")
+    launch(tmp_path, *args, output="")
     assert leaf.is_dir()
 
     allow(leaf)
-    launch(tmp_path, *args, output="True\n")
+    launch(tmp_path, *args, output="")
     assert leaf.is_dir()
 
 
@@ -155,3 +158,125 @@ def test_cancellation_after_linux_name_check_stops_the_next_create(
     assert cancelled == [True]
     assert parent.is_dir()
     assert not (parent / "child").exists()
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="Node is required")
+def test_node_mkdir_checks_all_missing_names_and_is_idempotent(tmp_path):
+    (tmp_path / "reports").mkdir()
+    parent, middle, leaf = (
+        "reports/monthly",
+        "reports/monthly/spreadsheets",
+        "reports/monthly/spreadsheets/current",
+    )
+    source = write(
+        tmp_path / "create.thirsty",
+        IMPORT
+        + f'glass create(path: String) -> Bool effects [write "{MKDIR}{parent}", '
+        + f'write "{MKDIR}{middle}", write "{MKDIR}{leaf}"] {{ return fs.mkdir(path) }}\n'
+        + f'pour create("{leaf}")\n',
+    )
+    policy = tmp_path / "mkdir.tarl"
+
+    def build_and_run(*directories, code=0):
+        allowed = json.dumps([f"{MKDIR}{directory}" for directory in directories])
+        policy.write_text(
+            'when action == "import" and target == "thirst::fs" => ALLOW\n'
+            f'when action == "write" and target in {allowed} => ALLOW\n'
+            'when action == "write" and target == "stdout" => ALLOW\n'
+            "when true => DENY\n",
+            encoding="utf-8",
+        )
+        launch(tmp_path, "build", source, "--policy", policy)
+        launch(
+            tmp_path,
+            "run-js",
+            source.with_suffix(".js"),
+            "--policy",
+            policy,
+            "--authority",
+            "reports",
+            code=code,
+            output="" if code else "True\n",
+            error="Governance denied" if code == 2 else None,
+        )
+
+    build_and_run(parent, leaf, code=2)
+    assert not (tmp_path / parent).exists()
+    build_and_run(parent, middle, code=2)
+    assert not (tmp_path / parent).exists()
+    build_and_run(parent, middle, leaf)
+    assert (tmp_path / leaf).is_dir()
+    build_and_run(leaf)
+    assert (tmp_path / leaf).is_dir()
+    manifest = json.loads(source.with_suffix(".manifest.json").read_text("utf-8"))
+    assert {"action": "write", "target_prefix": "thirst::fs.mkdir:"} in manifest[
+        "build"
+    ]["supported_effects"]
+
+
+def test_node_mkdir_checks_import_and_parent_effect_bound(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    leaf = "monthly/current"
+    code, output, error = node_request(
+        "make-directory",
+        leaf,
+        'when action == "write" => ALLOW\nwhen true => DENY',
+    )
+    assert (code, output) == (2, b"")
+    assert "import thirst::fs" in error
+    assert not (tmp_path / "monthly").exists()
+
+    leaf_grant = ["write", f"thirst::fs.mkdir:{leaf}"]
+    code, output, error = node_request("make-directory", leaf, effects=[leaf_grant])
+    assert (code, output) == (2, b"")
+    assert "thirst::fs.mkdir:monthly (effect outside declared bound)" in error
+    assert not (tmp_path / "monthly").exists()
+
+    code, output, error = node_request(
+        "make-directory",
+        leaf,
+        effects=[leaf_grant, ["write", "thirst::fs.mkdir:monthly"]],
+    )
+    assert (code, output, error) == (0, b"true", "")
+    assert (tmp_path / leaf).is_dir()
+
+
+def test_node_mkdir_freezes_the_path_before_policy(tmp_path, monkeypatch):
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    monkeypatch.chdir(first)
+    require = CapabilityBroker.require
+
+    def change_directory(broker, action, target, **context):
+        result = require(broker, action, target, **context)
+        if action == "write":
+            monkeypatch.chdir(second)
+        return result
+
+    monkeypatch.setattr(CapabilityBroker, "require", change_directory)
+    code, output, error = node_request("make-directory", "monthly/current")
+    assert (code, output, error) == (0, b"true", "")
+    assert (first / "monthly/current").is_dir()
+    assert not (second / "monthly").exists()
+
+
+def test_node_mkdir_checks_expiry_before_creating_from_a_held_parent(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    now = 0
+    monkeypatch.setenv("THIRSTY_JS_DEADLINE_NS", "1")
+    monkeypatch.setattr(js_policy, "monotonic_ns", lambda: now)
+    create = js_policy.create_canonical_directories
+
+    def expire_at_creation(destination, missing, checkpoint):
+        nonlocal now
+        now = 1
+        return create(destination, missing, checkpoint)
+
+    monkeypatch.setattr(js_policy, "create_canonical_directories", expire_at_creation)
+    code, output, error = node_request("make-directory", "monthly/current")
+    assert (code, output) == (124, b"")
+    assert "Node deadline exceeded" in error
+    assert not (tmp_path / "monthly").exists()

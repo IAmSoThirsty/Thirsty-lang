@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from utf.thirsty_lang import decimal_value, text_tools, time_tools
+from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
@@ -106,10 +107,29 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     RANGE_MODULE: frozenset({"between"}),
     UNFOLD_MODULE: frozenset({"unfold"}),
     decimal_value.MODULE: frozenset(
-        {"parse", "from_int", "to_int", "divide", "quantize", "format"}
+        {
+            "parse",
+            "from_int",
+            "to_int",
+            "divide",
+            "quantize",
+            "format",
+            "sum",
+            "mean",
+            "median",
+        }
     ),
     text_tools.TEXT_MODULE: frozenset(
-        {"split", "join", "replace", "find", "starts_with", "ends_with", "trim"}
+        {
+            "split",
+            "join",
+            "replace",
+            "find",
+            "starts_with",
+            "ends_with",
+            "trim",
+            "normalize",
+        }
     ),
     time_tools.TIME_MODULE: frozenset(
         {
@@ -138,7 +158,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::reservoir": frozenset({"size", "push", "pop", "get", "flood"}),
     "thirst::fs": frozenset(),
     "thirst::path": frozenset({"join", "dirname", "basename", "ext"}),
-    "thirst::json": frozenset({"parse", "stringify", "get", "set"}),
+    "thirst::json": frozenset({"parse", "parse_checked", "stringify", "get", "set"}),
     "thirst::http": frozenset(),
     "thirst::env": frozenset(),
     "thirst::process": frozenset(),
@@ -234,6 +254,7 @@ def _make_text_module() -> dict:
         "starts_with": text_tools.starts_with,
         "ends_with": text_tools.ends_with,
         "trim": text_tools.trim,
+        "normalize": text_tools.normalize,
     }
 
 
@@ -522,6 +543,9 @@ def _make_json_module() -> dict:
             parse_constant=reject_constant,
         )
 
+    def parse_checked(s: str, schema: str) -> object:
+        return parse_checked_json(s, schema, parse)
+
     def stringify(v: object) -> str:
         def validate(value: object) -> None:
             if isinstance(value, dict):
@@ -545,6 +569,7 @@ def _make_json_module() -> dict:
 
     return {
         "parse": parse,
+        "parse_checked": parse_checked,
         "stringify": stringify,
         "get": get,
         "set": set,

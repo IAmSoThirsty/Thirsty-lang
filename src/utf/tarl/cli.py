@@ -370,9 +370,7 @@ def main():
     )
 
     # analyze
-    analyze_parser = subparsers.add_parser(
-        "analyze", help="Analyze TARL policy rules"
-    )
+    analyze_parser = subparsers.add_parser("analyze", help="Analyze TARL policy rules")
     analyze_parser.add_argument(
         "mode",
         choices=["coverage", "shadows", "conflicts", "equiv", "refines"],

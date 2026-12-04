@@ -653,6 +653,7 @@ def verify(work: Path) -> None:
         {"action": "read", "target_prefix": "thirst::fs.list_dir:"},
         {"action": "read", "target_prefix": "thirst::env.get:"},
         {"action": "write", "target_prefix": "thirst::fs.write_file_atomic:"},
+        {"action": "write", "target_prefix": "thirst::fs.mkdir:"},
         {"action": "write", "target": "stdout"},
     ]:
         raise AssertionError("Unexpected report effect manifest")

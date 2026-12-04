@@ -9,11 +9,11 @@ Robotics and swarm implementation are deferred while the language foundation
 and its verification take priority. The plan identifies implemented work,
 compatibility changes, and remaining milestones.
 
-**Version 0.9.7** requires governance by default. Pure calculations can run
+**Version 0.9.8** requires governance by default. Pure calculations can run
 immediately. Programs that print, read files, or import modules need an allowing
 TARL policy and the required host authority. The reference interpreter and the
 installed Node host also support a one-use signed stdout shield.
-[Changes in 0.9.7](CHANGELOG.md#097---2026-12-04) · [Shield example](docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
+[Changes in 0.9.8](CHANGELOG.md#098---2026-12-04) · [Shield example](docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
 
 ```text
   source  →  verdict  →  proof  →  audit  →  governed effect
@@ -78,22 +78,22 @@ At mediated execution boundaries:
 
 ## Install
 
-Install the 0.9.7 release wheel from its local directory.
+Install the 0.9.8 release wheel from its local directory.
 
 ```bash
-python -m pip install ./thirsty_lang-0.9.7-py3-none-any.whl
+python -m pip install ./thirsty_lang-0.9.8-py3-none-any.whl
 ```
 
 To inspect and install the release source from this repository:
 
 ```bash
-git switch --detach pypi-v0.9.7
+git switch --detach pypi-v0.9.8
 python -m pip install .
 ```
 
 ## Canonical Manual
 
-Read the [0.9.7 manual source](docs/THIRSTY_LANG_UTF_101.md) or open the [0.9.7 PDF](output/pdf/Thirsty-Lang-UTF-101.pdf). The wheel installs the same PDF. To print its local path from the installed environment:
+Read the [0.9.8 manual source](docs/THIRSTY_LANG_UTF_101.md) or open the [0.9.8 PDF](output/pdf/Thirsty-Lang-UTF-101.pdf). The wheel installs the same PDF. To print its local path from the installed environment:
 
 ```bash
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"

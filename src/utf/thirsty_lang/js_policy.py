@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic_ns
 from typing import BinaryIO, TextIO
 
+from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.broker import CapabilityBroker, CapabilityDenied
 from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
@@ -22,8 +25,11 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
+    MKDIR_TARGET_PREFIX,
     WRITE_MODULE,
     WRITE_TARGET_PREFIX,
+    create_canonical_directories,
+    missing_directories,
     output_parts,
     write_file_atomic,
 )
@@ -37,6 +43,15 @@ from utf.thirsty_lang.js_input import (
     read_limit,
     text_input,
 )
+from utf.thirsty_lang.js_path import (
+    PATH_LEXICAL,
+    PATH_MODULE,
+    PATH_OPERATIONS,
+    PATH_READS,
+    path_arguments,
+    path_read_target,
+    path_response,
+)
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
     JSON_WIRE_LIMIT,
@@ -45,6 +60,7 @@ from utf.thirsty_lang.js_stdlib import (
     json_response,
 )
 from utf.thirsty_lang.proof_obligations import derive_context_schema
+from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
 _FIELDS = {
@@ -65,12 +81,28 @@ _STATIC_FUNCTIONS = {
     "ENDS_WITH",
     "MATCHES",
 }
-_JSON_OPS = ("json-parse", "json-stringify")
-_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS, *CLOCK_TARGETS, "write-file")
+_DATA_IMPORTS = {
+    "json-parse": "thirst::json",
+    "json-parse-checked": "thirst::json",
+    "json-stringify": "thirst::json",
+    "normalize-text": TEXT_MODULE,
+    **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
+}
+_FILE_WRITES = {
+    "write-file": WRITE_TARGET_PREFIX,
+    "make-directory": MKDIR_TARGET_PREFIX,
+}
+_PRIVATE_OPS = (
+    *_DATA_IMPORTS,
+    *READ_TARGETS,
+    *CLOCK_TARGETS,
+    *PATH_READS,
+    *_FILE_WRITES,
+)
 
 
 class _OutputDeadline(TimeoutError):
-    """Execution expired before a staged file could be published."""
+    """Execution expired before a filesystem change could occur."""
 
 
 class _DelimitedExpression(SafeExpr):
@@ -212,10 +244,21 @@ def _serve(
                 keys.add("fallback")
             elif op == "write-file":
                 keys.add("text")
+            elif op == "normalize-text":
+                keys.add("form")
+            elif op == "json-parse-checked":
+                keys.add("schema")
         allowed = (
             _PRIVATE_OPS
             if private_json
-            else ("bind", "check-write", "write", "import", "source-import", "check-read-stdin")
+            else (
+                "bind",
+                "check-write",
+                "write",
+                "import",
+                "source-import",
+                "check-read-stdin",
+            )
         )
         if op not in allowed or set(request) != keys:
             raise ValueError("unexpected Node broker request")
@@ -254,8 +297,19 @@ def _serve(
             # This request addresses embedded, already verified bytes. Do not
             # resolve or reopen the guest file after comparing the artifact.
             action, target = "import", str(Path(root).joinpath(*parts))
-        elif op in _JSON_OPS:
-            action, target = "import", "thirst::json"
+        elif op in PATH_OPERATIONS:
+            try:
+                pathname_args = path_arguments(op, request["value"])
+            except (TypeError, ValueError):
+                print("Invalid pathname arguments", file=stderr)
+                return GUEST_OPERATION_FAILED
+            if op in PATH_READS:
+                operation_module = PATH_MODULE
+                action, target = "read", path_read_target(op, pathname_args[0])
+            else:
+                action, target = "import", PATH_MODULE
+        elif op in _DATA_IMPORTS:
+            action, target = "import", _DATA_IMPORTS[op]
         elif op in CLOCK_TARGETS:
             operation_module = TIME_MODULE
             action, target = "read", CLOCK_TARGETS[op]
@@ -275,15 +329,20 @@ def _serve(
                 parts = () if name == "." else file_parts(name)
                 metadata_path = str(Path.cwd().joinpath(*parts))
                 target = prefix + name
-        elif op == "write-file":
+        elif op in _FILE_WRITES:
             try:
-                relative = "/".join(output_parts(request["value"]))
-                file_text = text_input(request["text"])
-            except ValueError:
+                parts = output_parts(request["value"])
+                relative = "/".join(parts)
+                if op == "write-file":
+                    file_text = text_input(request["text"])
+                else:
+                    workdir = Path.cwd()
+                    destination = str(workdir.joinpath(*parts))
+            except (OSError, ValueError):
                 print("Invalid file output path or text", file=stderr)
                 return GUEST_OPERATION_FAILED
             operation_module = WRITE_MODULE
-            target = WRITE_TARGET_PREFIX + relative
+            target = _FILE_WRITES[op] + relative
         policy = parse_js_policy(request["policy"])
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
@@ -292,7 +351,7 @@ def _serve(
     if (
         bound is not None
         and op != "bind"
-        and op not in _JSON_OPS
+        and op not in _DATA_IMPORTS
         and (action, target) not in bound
     ):
         print(
@@ -301,8 +360,24 @@ def _serve(
         )
         return 2
 
-    runtime = TarlRuntime(policy)
-    try:
+    with ExitStack() as resources:
+        audit_db = os.environ.get("THIRSTY_JS_AUDIT_DB")
+        require_audit = os.environ.get("THIRSTY_JS_REQUIRE_AUDIT") == "1"
+        archive = None
+        if audit_db:
+            try:
+                archive = resources.enter_context(
+                    TarlAuditArchive(audit_db, create=False)
+                )
+            except (OSError, sqlite3.Error):
+                archive = None
+        if require_audit and archive is None:
+            print("Governance denied: Node audit archive unavailable", file=stderr)
+            return 2
+        runtime = (
+            TarlRuntime(policy).set_archive(archive).set_require_audit(require_audit)
+        )
+        resources.callback(runtime.shutdown)
         if not runtime.ensure_context_schema():
             print("Invalid governed stdout broker schema", file=stderr)
             return 1
@@ -313,6 +388,26 @@ def _serve(
             if operation_module is not None:
                 broker.require("import", operation_module)
             broker.require(action, target)
+            if op == "make-directory":
+                try:
+                    missing = missing_directories(destination)
+                    planned = tuple(path.relative_to(workdir) for path in missing)
+                    if planned and not planned[0].parts:
+                        raise ValueError("Cannot create the working directory")
+                except (OSError, ValueError):
+                    print("Governed Node directory planning failed", file=stderr)
+                    return GUEST_OPERATION_FAILED
+                for parent in planned[:-1]:
+                    parent_target = MKDIR_TARGET_PREFIX + parent.as_posix()
+                    if bound is not None and ("write", parent_target) not in bound:
+                        print(
+                            f"Governance denied: write {parent_target} (effect outside declared bound)",
+                            file=stderr,
+                        )
+                        return 2
+                    broker.require("write", parent_target)
+                    if expired():
+                        return 124
         except CapabilityDenied as denial:
             denied_action, denied_target = denial.action, denial.target
             print(
@@ -325,9 +420,22 @@ def _serve(
             return 2
         if expired():
             return 124
-        if op in _JSON_OPS:
+        if op in PATH_OPERATIONS:
             try:
-                output = json_response(op, request["value"])
+                output = path_response(op, pathname_args)
+            except (OSError, TypeError, ValueError):
+                print("Pathname operation failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == "normalize-text":
+            try:
+                normalized = normalize(request["value"], request["form"])
+                output = json.dumps(normalized, ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(f"Text normalization failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _DATA_IMPORTS:
+            try:
+                output = json_response(op, request["value"], request.get("schema"))
             except GuestOperationError as error:
                 print(f"JSON operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
@@ -356,30 +464,37 @@ def _serve(
             except (OSError, ValueError):
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        elif op == "write-file":
+        elif op in _FILE_WRITES:
 
-            def before_publish():
+            def before_mutation():
                 if expired():
                     raise _OutputDeadline
 
             try:
-                count = write_file_atomic(
-                    relative, file_text, before_publish=before_publish
-                )
+                if op == "write-file":
+                    count = write_file_atomic(
+                        relative, file_text, before_publish=before_mutation
+                    )
+                    output = str(count).encode("ascii")
+                else:
+                    created = create_canonical_directories(
+                        destination, missing, before_mutation
+                    )
+                    output = json.dumps(created).encode("ascii")
             except _OutputDeadline:
                 return 124
             except (OSError, ValueError):
-                print("Governed Node file publication failed", file=stderr)
+                verb = (
+                    "file publication" if op == "write-file" else "directory creation"
+                )
+                print(f"Governed Node {verb} failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-            output = str(count).encode("ascii")
         if op == "write" or private_json:
             if expired():
                 return 124
             stdout.write(output)
             stdout.flush()
         return 0
-    finally:
-        runtime.shutdown()
 
 
 def main() -> int:

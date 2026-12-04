@@ -335,6 +335,17 @@ def main():
         metavar="ID",
         help="Bind dispatch to the active shield generation",
     )
+    js_runner.add_argument(
+        "--audit-db",
+        type=Path,
+        metavar="FILE",
+        help="Archive ordinary Node policy decisions outside the launch directory",
+    )
+    js_runner.add_argument(
+        "--require-audit",
+        action="store_true",
+        help="Require --audit-db and deny effects when evidence cannot be persisted",
+    )
 
     js_runner.add_argument(
         "--locked",
@@ -356,6 +367,17 @@ def main():
     shield_renew.add_argument(
         "--previous", metavar="GENERATION", help="Expected active generation"
     )
+
+    shield_renew.add_argument(
+        "--audit-db",
+        metavar="FILE",
+        help="Require durable shield audit in this archive",
+    )
+
+    shield_report = subparsers.add_parser(
+        "shield-report", help="Report durable shield audit and stop status"
+    )
+    shield_report.add_argument("run_id", metavar="RUN_ID")
 
     # prove
     prove_parser = subparsers.add_parser(
@@ -429,7 +451,9 @@ def main():
     perimeter_parser = subparsers.add_parser(
         "perimeter", help="Serve a local Chimera catalog session over JSON lines"
     )
-    perimeter_parser.add_argument("--policy", type=Path, help="Host-selected TARL catalog policy")
+    perimeter_parser.add_argument(
+        "--policy", type=Path, help="Host-selected TARL catalog policy"
+    )
 
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Project health check")
@@ -469,6 +493,8 @@ def main():
             cmd_shield_stop(args)
         elif args.command == "shield-renew":
             cmd_shield_renew(args)
+        elif args.command == "shield-report":
+            cmd_shield_report(args)
         elif args.command == "prove":
             cmd_prove(args)
         elif args.command == "explain-denial":
@@ -527,7 +553,9 @@ def cmd_perimeter(args):
             try:
                 request = decode_frame(frame)
             except CatalogRequestError as exc:
-                print(json.dumps({"status": "invalid", "message": str(exc)}), flush=True)
+                print(
+                    json.dumps({"status": "invalid", "message": str(exc)}), flush=True
+                )
                 continue
             print(json.dumps(session.handle(request)), flush=True)
     finally:
@@ -908,6 +936,10 @@ result
         from utf.tarl.archive import TarlAuditArchive
 
         try:
+            if shield is not None:
+                from utf.thirsty_lang.shield import _audit_path, _state_directory
+
+                audit_path = _audit_path(audit_path, _state_directory(None))
             archive = TarlAuditArchive(audit_path)
             resources.callback(archive.close)
         except Exception as exc:
@@ -1338,6 +1370,8 @@ def cmd_run_js(args):
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
     generation = getattr(args, "shield_generation", None)
+    audit_db = getattr(args, "audit_db", None)
+    require_audit = getattr(args, "require_audit", False)
     if generation is not None and run_id is None:
         print(
             "Governance denied: --shield-generation requires --shield-run-id",
@@ -1345,6 +1379,10 @@ def cmd_run_js(args):
         )
         sys.exit(2)
     if block is not None:
+        if audit_db is not None or require_audit:
+            raise ValueError(
+                "Configure a Node shield audit with shield-renew --audit-db"
+            )
         if any(
             getattr(args, option, None) is not None
             for option in ("max_steps", "max_call_depth", "timeout_seconds")
@@ -1392,6 +1430,8 @@ def cmd_run_js(args):
             args.authority,
             limits=_execution_limits(args),
             source_root=source_root,
+            audit_db=audit_db,
+            require_audit=require_audit,
         )
     if status:
         sys.exit(status)
@@ -1411,7 +1451,19 @@ def cmd_shield_renew(args):
     from utf.thirsty_lang.shield import ShieldDenied, renew_shield_run
 
     try:
-        renew_shield_run(args.run_id, args.generation, previous=args.previous)
+        renew_shield_run(
+            args.run_id, args.generation, previous=args.previous, audit_db=args.audit_db
+        )
+    except ShieldDenied as error:
+        print(f"Governance denied: {error}", file=sys.stderr)
+        sys.exit(2)
+
+
+def cmd_shield_report(args):
+    from utf.thirsty_lang.shield import ShieldDenied, shield_audit_report
+
+    try:
+        print(json.dumps(shield_audit_report(args.run_id), sort_keys=True))
     except ShieldDenied as error:
         print(f"Governance denied: {error}", file=sys.stderr)
         sys.exit(2)
@@ -1526,6 +1578,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
+    from utf.thirsty_lang.js_path import PATH_MODULE
     from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
     from utf.thirsty_lang.js_times import times_runtime
@@ -1545,7 +1598,11 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     lines = ["// Generated by Thirsty-Lang compiler", _JS_PRIMITIVES, ""]
 
     guarded = policy is not None
-    input_modules = {TIME_MODULE, *(module for module, _ in READ_TARGETS.values())}
+    input_modules = {
+        PATH_MODULE,
+        TIME_MODULE,
+        *(module for module, _ in READ_TARGETS.values()),
+    }
     programs = (module.program for module in modules) if modules else (ast,)
     imported_paths = {
         stmt.module_path
@@ -1571,14 +1628,18 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             flags = f"{json.dumps(mode == 'pure')}, {json.dumps(mode == 'strict')}"
             lines.append(f"return __inMode({flags}, () => {{")
             runtime_features.update(
-                _emit_js_module(module.program, lines, True, modules, module.imports, index)
+                _emit_js_module(
+                    module.program, lines, True, modules, module.imports, index
+                )
             )
             _emit_js_exports(module.program, lines)
             lines.append("});")
             lines.append("}")
         lines.append("function __executeGuest() {")
     runtime_features.update(
-        _emit_js_module(ast, lines, guarded, modules, modules[0].imports if modules else {}, 0)
+        _emit_js_module(
+            ast, lines, guarded, modules, modules[0].imports if modules else {}, 0
+        )
     )
     if policy is not None:
         mode = ast.header.mode if ast.header else None
@@ -1587,7 +1648,8 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             pure=mode == "pure",
             strict=mode == "strict",
             ranges=RANGE_MODULE in imported_paths,
-            unfolds=UNFOLD_MODULE in imported_paths or GeneratorDecl in runtime_features,
+            unfolds=UNFOLD_MODULE in imported_paths
+            or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
         )
@@ -1727,7 +1789,9 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 f"Governed JS does not support import {node.module_path!r} at this location"
             )
         if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
-            raise ValueError("Governed JS requires module-scope enum and struct declarations")
+            raise ValueError(
+                "Governed JS requires module-scope enum and struct declarations"
+            )
         if isinstance(node, (FunctionDecl, LambdaExpr)) and node.defaults:
             if not guarded:
                 raise ValueError(
@@ -1828,7 +1892,8 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 ]
             lines.append(f"__step('{loc}');")
             args = ", ".join(
-                json.dumps(item) for item in (stmt.name, nominal_tags[id(stmt)], entries, loc)
+                json.dumps(item)
+                for item in (stmt.name, nominal_tags[id(stmt)], entries, loc)
             )
             lines.append(f"const {_js_name(stmt.name)} = {definition}({args});")
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
@@ -1841,7 +1906,12 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             )
         else:
             _js_stmt(
-                stmt, lines, indent=0, contracts=globals_, contract_for=contract_for, pure=pure
+                stmt,
+                lines,
+                indent=0,
+                contracts=globals_,
+                contract_for=contract_for,
+                pure=pure,
             )
             lines.append("")
     return runtime_features
@@ -2389,7 +2459,12 @@ def _js_stmt(
         )
 
     def scoped(
-        body, name=None, binding=None, *, result_slot=completion, level=indent + 1,
+        body,
+        name=None,
+        binding=None,
+        *,
+        result_slot=completion,
+        level=indent + 1,
         transfer_slot=loop_result,
         generator_body=in_generator,
     ):
@@ -2417,8 +2492,16 @@ def _js_stmt(
     if completion is not None and isinstance(
         stmt,
         (
-            VariableDecl, IfStmt, WhileStmt, CStyleForStmt, ForStmt, TimesStmt,
-            BlockStmt, PourStmt, SpillageStmt, CleanupStmt,
+            VariableDecl,
+            IfStmt,
+            WhileStmt,
+            CStyleForStmt,
+            ForStmt,
+            TimesStmt,
+            BlockStmt,
+            PourStmt,
+            SpillageStmt,
+            CleanupStmt,
         ),
     ):
         # These statements can finish without producing a value.
@@ -2544,16 +2627,24 @@ def _js_stmt(
         lines.append(f"{prefix}{{")
         _js_stmt(stmt.initializer, lines, indent + 1, **context)
         condition = _js_expression(
-            stmt.condition, loop_names, guarded=True, contracts=loop_contracts,
-            contract_for=contract_for, pure=pure,
+            stmt.condition,
+            loop_names,
+            guarded=True,
+            contracts=loop_contracts,
+            contract_for=contract_for,
+            pure=pure,
         )
         lines.append(f"{prefix}  for (; __truth({condition}); (() => {{")
         _js_stmt(stmt.update, lines, indent + 2, completion=completion, **context)
         lines.append(f"{prefix}  }})()) {{")
         lines.append(f"{prefix}    __step('{loc}');")
         _js_stmt_body(
-            stmt.body, lines, indent + 2, completion=completion,
-            loop_result=completion, **context,
+            stmt.body,
+            lines,
+            indent + 2,
+            completion=completion,
+            loop_result=completion,
+            **context,
         )
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ForStmt):
@@ -2567,7 +2658,9 @@ def _js_stmt(
     elif contracts is not None and isinstance(stmt, TimesStmt):
         remaining = f"__remaining_{stmt.span[0]}_{stmt.span[1]}"
         count = f"__timesCount({emit(stmt.count)}, '{loc}')"
-        lines.append(f"{prefix}for (let {remaining} = {count}; {remaining} > 0n; --{remaining}) {{")
+        lines.append(
+            f"{prefix}for (let {remaining} = {count}; {remaining} > 0n; --{remaining}) {{"
+        )
         lines.append(f"{prefix}  __step('{loc}');")
         scoped(stmt.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
@@ -2585,7 +2678,9 @@ def _js_stmt(
             name, handler = stmt.handlers[0]
             lines.append(f"{prefix}}} catch (__caught) {{")
             closing = " || __cursor.closing" if in_generator else ""
-            lines.append(f"{prefix}  if (__isTerminal(__caught){closing}) throw __caught;")
+            lines.append(
+                f"{prefix}  if (__isTerminal(__caught){closing}) throw __caught;"
+            )
             if completion is not None:
                 lines.append(f"{prefix}  {remember}null;")
             binding = f"__error_{stmt.span[0]}_{stmt.span[1]}"
@@ -2621,7 +2716,9 @@ def _js_stmt(
         value = bind_expression(
             f"__sip('{loc}')", contracts.get(binding_target.name), stmt.span
         )
-        lines.append(f"{prefix}{remember}{_js_expression(binding_target, names)} = {value};")
+        lines.append(
+            f"{prefix}{remember}{_js_expression(binding_target, names)} = {value};"
+        )
     elif contracts is not None and isinstance(stmt, PourStmt):
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")
@@ -3053,8 +3150,13 @@ def _emit_manifest(
     governed_stdin: bool = False,
 ):
     """Emit governance manifest."""
-    from utf.thirsty_lang.file_output import WRITE_MODULE, WRITE_TARGET_PREFIX
+    from utf.thirsty_lang.file_output import (
+        MKDIR_TARGET_PREFIX,
+        WRITE_MODULE,
+        WRITE_TARGET_PREFIX,
+    )
     from utf.thirsty_lang.js_input import READ_TARGETS
+    from utf.thirsty_lang.js_path import PATH_MODULE, PATH_READ_TARGETS
     from utf.thirsty_lang.proof_obligations import extract_proof_obligations
     from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE
 
@@ -3089,7 +3191,8 @@ def _emit_manifest(
             if source_root is None:
                 raise ValueError("Dependency manifest requires a source root")
             targets.update(
-                str(source_root.joinpath(*module.parts)) for module in dependencies.values()
+                str(source_root.joinpath(*module.parts))
+                for module in dependencies.values()
             )
             manifest["build"]["source_dependencies"] = [
                 {"path": path, "sha256": dependencies[path].digest}
@@ -3113,9 +3216,15 @@ def _emit_manifest(
                     if TIME_MODULE in modules
                 ),
                 *(
-                    [{"action": "write", "target_prefix": WRITE_TARGET_PREFIX}]
+                    {"action": "read", **target}
+                    for base in PATH_READ_TARGETS
+                    for target in ({"target": base}, {"target_prefix": base + ":"})
+                    if PATH_MODULE in modules
+                ),
+                *(
+                    {"action": "write", "target_prefix": prefix}
+                    for prefix in (WRITE_TARGET_PREFIX, MKDIR_TARGET_PREFIX)
                     if WRITE_MODULE in modules
-                    else []
                 ),
                 *([{"action": "read", "target": "stdin"}] if governed_stdin else []),
                 {"action": "write", "target": "stdout"},

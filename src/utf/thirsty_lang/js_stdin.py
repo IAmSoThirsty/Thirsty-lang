@@ -89,9 +89,7 @@ try {
 compileFunction(source, ['require'], {filename: 'verified-thirsty-program.js'})(require);
 """
 
-STDIN_RUNTIME = (
-    f"const __stdinLineLimit = {STDIN_LINE_LIMIT};\n"
-    + r"""
+STDIN_RUNTIME = f"const __stdinLineLimit = {STDIN_LINE_LIMIT};\n" + r"""
 const {readSync: __readStdinByte} = require('node:fs');
 let __stdinLineFailed = false;
 function __sip(loc) {
@@ -124,4 +122,3 @@ function __sip(loc) {
   }
 }
 """
-)

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "thirsty-lang"
-version = "0.9.7"
+version = "0.9.8"
 description = "A governance-first programming language family"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -27,8 +27,8 @@ classifiers = [
 
 [project.urls]
 "Homepage" = "https://github.com/IAmSoThirsty/Thirsty-lang"
-"Documentation" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.7/docs/THIRSTY_LANG_UTF_101.md"
-"PDF Manual" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.7/output/pdf/Thirsty-Lang-UTF-101.pdf"
+"Documentation" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.8/docs/THIRSTY_LANG_UTF_101.md"
+"PDF Manual" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.8/output/pdf/Thirsty-Lang-UTF-101.pdf"
 "Source" = "https://github.com/IAmSoThirsty/Thirsty-lang"
 "Bug Tracker" = "https://github.com/IAmSoThirsty/Thirsty-lang/issues"
 
@@ -42,10 +42,10 @@ tarl-lsp = "utf.tarl.lsp:main"
 shadow-thirst = "utf.shadow_thirst.cli:main"
 
 [project.optional-dependencies]
-test = ["pytest>=7.0", "pytest-cov>=4.0"]
+test = ["pytest>=7.0", "pytest-cov>=7.0"]
 dev = [
     "pytest>=7.0",
-    "pytest-cov>=4.0",
+    "pytest-cov>=7.0",
     "black>=23.0",
     "ruff>=0.1.0",
     "mypy>=1.0",
@@ -79,6 +79,7 @@ python_files = ["test_*.py"]
 
 [tool.coverage.run]
 source = ["utf"]
+patch = ["subprocess"]
 
 [tool.coverage.report]
 # Exclude only conventional non-executable markers — never the implemented

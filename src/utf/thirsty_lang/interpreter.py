@@ -970,7 +970,9 @@ class Interpreter:
         self.env = outer.enter_scope()
         try:
             self._execute(stmt.initializer)
-            return self._execute_conditional_loop(stmt.condition, stmt.body, stmt.update)
+            return self._execute_conditional_loop(
+                stmt.condition, stmt.body, stmt.update
+            )
         finally:
             self.env = outer
 
@@ -1369,7 +1371,12 @@ class Interpreter:
                     and target_detail != ""
                     else None
                 )
-                if __is_fs and __name in {"read_file", "exists", "list_dir", "write_file"}:
+                if __is_fs and __name in {
+                    "read_file",
+                    "exists",
+                    "list_dir",
+                    "write_file",
+                }:
                     selected = self._gate_capability(
                         __action, target, path=path, freeze_path=True
                     )
@@ -1475,10 +1482,14 @@ class Interpreter:
             for locked in self._active_import_locks():
                 lookup = getattr(locked, "source_integrity", None)
                 if not callable(lookup):
-                    raise ImportError("A guarded source lock must expose source_integrity")
+                    raise ImportError(
+                        "A guarded source lock must expose source_integrity"
+                    )
                 digest = self._invoke(lookup, source_path)
                 if type(digest) is not str or not digest:
-                    raise ImportError("A guarded source lock returned an invalid digest")
+                    raise ImportError(
+                        "A guarded source lock returned an invalid digest"
+                    )
                 if expected_digest is not None and expected_digest != digest:
                     raise ImportError("active import locks disagree about source bytes")
                 expected_digest = digest

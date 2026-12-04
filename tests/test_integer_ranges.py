@@ -19,9 +19,7 @@ ALLOW = (
 
 
 def test_lazy_range_reuses_bounds_across_iterations_and_hosts(tmp_path):
-    source = (
-        IMPORT
-        + """glass select() -> Range effects [] {
+    source = IMPORT + """glass select() -> Range effects [] {
     return ranges.between(5, -1, -2)
 }
 drink values: Range = select()
@@ -36,7 +34,6 @@ pour values == ranges.between(5, -1, -2)
 pour [n for n in ranges.between(1, 0)]
 pour [n for n in ranges.between(3, 3, -1)]
 """
-    )
     run_both(
         tmp_path,
         *compile_program(tmp_path, source, ALLOW),
@@ -46,15 +43,12 @@ pour [n for n in ranges.between(3, 3, -1)]
 
 def test_early_return_from_huge_range_does_not_materialize(tmp_path):
     start = 10**65
-    source = (
-        IMPORT
-        + f"""glass first(values: Range) -> Int effects [] {{
+    source = IMPORT + f"""glass first(values: Range) -> Int effects [] {{
     for n in values {{ return n }}
     return 0
 }}
 pour first(ranges.between({start}, {10**100}))
 """
-    )
     run_both(tmp_path, *compile_program(tmp_path, source, ALLOW), output=f"{start}\n")
 
 
@@ -67,13 +61,10 @@ pour first(ranges.between({start}, {10**100}))
     ],
 )
 def test_lazy_advances_share_execution_budget(tmp_path, body):
-    source = (
-        IMPORT
-        + f"""spillage {{ {body} }}
+    source = IMPORT + f"""spillage {{ {body} }}
 error {{ pour "caught" }}
 pour "continued"
 """
-    )
     path, artifact, policy = compile_program(tmp_path, source, ALLOW)
     for command, entry in (("run", path), ("run-js", artifact)):
         launch(
@@ -171,7 +162,6 @@ def test_governed_context_projects_bounds_without_enumeration():
             "step": 1,
         }
     }
-
 
 
 def test_initialized_range_bindings_validate_later_writes(tmp_path):

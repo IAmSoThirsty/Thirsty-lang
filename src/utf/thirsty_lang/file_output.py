@@ -15,6 +15,7 @@ from utf.thirsty_lang import js_input
 WRITE_MODULE = "thirst::fs"
 WRITE_FUNCTION = "write_file_atomic"
 WRITE_TARGET_PREFIX = f"{WRITE_MODULE}.{WRITE_FUNCTION}:"
+MKDIR_TARGET_PREFIX = f"{WRITE_MODULE}.mkdir:"
 _STAGE_PREFIX = ".thirsty-stage-"
 
 

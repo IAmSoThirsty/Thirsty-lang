@@ -66,6 +66,38 @@ In local development, the supervisor can choose a fresh ID for a run. Use 32 low
 
 Exit status 0 acknowledges a committed stop. Both hosts deny new stdout admissions on that ID, even when a policy decision is already pending or the run starts after the stop. Previously admitted writes can finish. Stopping the same ID again succeeds, other IDs keep their existing admission rules, and a stopped ID must never be reused for a new run. The ledger is part of the operator trust boundary. Restrict it to trusted control processes and use the same persistent copy for every participant. A stop that cannot be committed returns an error. Local `snapshot()` reports in-process state. Process-tree termination is a separate milestone.
 
+### Require shield audit
+
+To require a durable audit record on both hosts, set the archive when registering
+or renewing a run generation. A later renewal inherits the archive unless the
+operator assigns another one. Run this from the trusted operator environment
+using the same primary ledger as both hosts.
+
+    thirsty shield-renew RUN_ID GENERATION --audit-db /trusted/audit/shield.sqlite3
+    thirsty shield-report RUN_ID
+
+Use a trusted local SQLite archive in a directory accessible to the host
+supervisors. Keep the archive distinct from the primary shield ledger and its
+SQLite sidecar files. The archive records a redacted intent before admission,
+with the run and generation IDs, a scope digest, and a correlation ID. The
+scope digest lets a reviewer match a known scope. The archive stores no stdout
+text, signing credential, or authority token in these intent records.
+
+Both hosts deny dispatch if the archive cannot confirm the intent. A denial
+at this stage leaves the grant available and adds an audit gap to the primary
+ledger when it is available. The independent stop and audit report use the
+primary ledger directly, including when the archive is stalled or offline.
+An intent can remain in the archive if a stop or renewal wins before admission.
+
+The JSON report includes the current generation, stop state, most recent audit
+gap and its cumulative count, the last audited dispatch, and the count of
+admissions whose publication is unconfirmed. The
+primary ledger records an actual admission with outcome `unknown` and advances it
+to `published` after the adapter confirms the full write and flush. If the host
+exits or cannot record that confirmation, the report can retain `unknown` and the
+grant stays spent. Recovery requires an operator decision before repeating an
+effect with an unknown outcome.
+
 The ledger stores one SHA-256 digest per admitted grant, derived from the issuer's public key, the canonical signed claim, and the scope for the exact stdout record. Reformatting a token preserves its identity. For a new use of the same scope, issue a distinct signed claim, for example with a new validity window. Each run still has one output slot even when its credential contains several grants.
 
 Preflight checks are provisional. Only dispatch consults and debits the ledger. Policy refusals and surrender before admission leave an unused grant available. At handoff the supervisor checks the live handle and issuer again and commits the spend before calling the sink. A failed or unconfirmed commit produces no stdout. A crash after commit can therefore lose a record. Retrying on either host cannot duplicate a record after a crash or partial write. [Restart and storage tests](../tests/test_shield_replay.py)
@@ -133,6 +165,6 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 ## Delivery order
 
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
-2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation and invalidate its unspent grants. Required audit under failure and OS worker isolation are later milestones.
+2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation, invalidate its unspent grants, and require durable audit before dispatch. Operator stop remains available during an audit archive outage when the shield ledger is available. OS worker isolation is a later milestone.
 3. Add labeled inputs and recipient-specific release, then the bounded peer-report channel and one read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
 4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.

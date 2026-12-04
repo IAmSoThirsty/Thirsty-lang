@@ -18,13 +18,19 @@ from uuid import uuid4
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.authority import AuthorityIssuer, AuthorityVerifier
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.core import PolicyParser
 from utf.tarl.runtime import TarlRuntime
 from utf.thirsty_lang import cli, js_host, shield_node
 from utf.thirsty_lang.interpreter import GovernanceViolation, Interpreter
-from utf.thirsty_lang.shield import ShieldDenied, ShieldRun, stdout_grant
+from utf.thirsty_lang.shield import (
+    ShieldDenied,
+    ShieldRun,
+    shield_audit_report,
+    stdout_grant,
+)
 
 SITE = (2, 1)
 ALLOW = 'when authority_authenticated == true and action == "write" and target == "stdout" => ALLOW\nwhen true => DENY\n'
@@ -104,11 +110,11 @@ def test_cli_run_id_requires_a_shield(host, tmp_path, monkeypatch, capfd):
     monkeypatch.setattr(sys, "argv", [*argv, "--shield-run-id", uuid4().hex])
     with pytest.raises(SystemExit) as stopped:
         cli.main()
+
     assert stopped.value.code == 2
     output = capfd.readouterr()
     assert output.out == ""
     assert "--shield-run-id requires a shield module" in output.err
-
 
 
 @pytest.mark.parametrize(
@@ -147,7 +153,8 @@ def test_node_transport_failure_is_reported_without_worker_output(
         monkeypatch.setattr(
             shield_node,
             "_BOOTSTRAP",
-            bootstrap + "fs.writeSync(2, 'fixture-only worker stderr'); process.exit(17)",
+            bootstrap
+            + "fs.writeSync(2, 'fixture-only worker stderr'); process.exit(17)",
         )
     elif fault == "deadline":
 
@@ -181,12 +188,12 @@ def test_node_transport_failure_is_reported_without_worker_output(
     output = capfd.readouterr()
     assert output.out == ""
     assert output.err == f"Node shield transport error: {diagnostic}\n"
-
     authority, _ = signed()
     with ShieldRun(READY, SITE, authority, io.BytesIO()) as handle:
         assert js_host.run_shield(artifact, ALLOW, handle) == 1
         assert handle.outcome == "unused"
     assert capfd.readouterr() == ("", "")
+
 
 @pytest.fixture
 def host_program(tmp_path):
@@ -455,6 +462,47 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
             release.set()
         assert pending.result(timeout=30) == 2
         assert sink.getvalue() == b""
+
+
+def test_independent_stop_wins_while_required_audit_waits(
+    prepare, monkeypatch, tmp_path
+):
+    run_id, generation = uuid4().hex, uuid4().hex
+    run_operator(
+        "shield-renew", run_id, generation, "--audit-db", str(tmp_path / "audit.db")
+    )
+    authority, _ = signed(run_id=run_id, generation=generation)
+    execute = prepare(READY)
+    entered, release = threading.Event(), threading.Event()
+    store_intent = TarlAuditArchive.store_shield_intent
+
+    def stalled_archive(self, *args):
+        entered.set()
+        assert release.wait(timeout=45)
+        store_intent(self, *args)
+
+    monkeypatch.setattr(TarlAuditArchive, "store_shield_intent", stalled_archive)
+    sink = io.BytesIO()
+    with (
+        ShieldRun(
+            READY, SITE, authority, sink, run_id=run_id, generation=generation
+        ) as run,
+        ThreadPoolExecutor(max_workers=1) as pool,
+    ):
+        pending = pool.submit(execute, run)
+        try:
+            assert entered.wait(timeout=20), "worker never reached its required archive"
+            run_operator("shield-stop", run_id)
+            report = shield_audit_report(run_id)
+            assert report["stopped"] is True
+            assert report["last_audited_dispatch"] is None
+        finally:
+            release.set()
+        assert pending.result(timeout=30) == 2
+        assert run.outcome == "unused"
+
+    assert sink.getvalue() == b""
+    assert shield_audit_report(run_id)["last_audited_dispatch"] is None
 
 
 def change_issuer(verifier, operation):

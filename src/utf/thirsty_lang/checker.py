@@ -538,7 +538,9 @@ class Checker:
             elif not self._is_expr_assignable(stmt.value, actual, expected):
                 self.errors.append(
                     make_error(
-                        "E023", span=stmt.span, found=type_to_string(actual),
+                        "E023",
+                        span=stmt.span,
+                        found=type_to_string(actual),
                         expected=type_to_string(expected),
                     )
                 )
@@ -901,6 +903,7 @@ class Checker:
             self.current_function_return_type = old_return_type
             self._generator_item_type = old_item_type
             self.exit_scope()
+
     def _check_parameter_default(self, default: Expr, expected: Type) -> None:
         actual = self._check_expr(default)
         if not self._is_expr_assignable(default, actual, expected):
@@ -1728,9 +1731,11 @@ class Checker:
                 return IntType()
             self._unsupported(
                 expr,
-                f"Range has no writable member '{expr.member}'"
-                if assignment
-                else f"Range has no field '{expr.member}'",
+                (
+                    f"Range has no writable member '{expr.member}'"
+                    if assignment
+                    else f"Range has no field '{expr.member}'"
+                ),
             )
             return ErrorType()
         if isinstance(object_type, UnfoldType):
