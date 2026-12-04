@@ -1738,7 +1738,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
-    from utf.thirsty_lang.typesys import BytesType, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -1818,6 +1818,7 @@ def _transpile_to_js(
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
             crypto=CRYPTO_MODULE in imported_paths,
+            tuple_contracts=TupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
@@ -1881,7 +1882,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import BytesType, Type, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, TupleType, Type, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -2065,6 +2066,8 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
             elif isinstance(part, tuple):
                 if part[0] == "Unfold":
                     runtime_features.add(UnfoldType)
+                if part[0] == "Tuple":
+                    runtime_features.add(TupleType)
                 pending.extend(part[1:])
         return contract
 

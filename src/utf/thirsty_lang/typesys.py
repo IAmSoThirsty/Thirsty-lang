@@ -105,6 +105,17 @@ class ReservoirType(GenericType):
         return self.type_args[0] if self.type_args else AnyType()
 
 
+class TupleType(GenericType):
+    """An immutable, variable-length sequence with a covariant element type."""
+
+    def __init__(self, item_type: Type):
+        super().__init__(base_type="Tuple", type_args=[item_type])
+
+    @property
+    def item_type(self) -> Type:
+        return self.type_args[0]
+
+
 class TaskType(GenericType):
     def __init__(self, type_arg: Type):
         super().__init__(base_type="Task", type_args=[type_arg])
@@ -326,6 +337,7 @@ _GENERIC_ARITIES = {
     "unfold": 1,
     "quenched": 1,
     "reservoir": 1,
+    "tuple": 1,
     "task": 1,
     "dict": 2,
     "result": 2,
@@ -348,6 +360,8 @@ def _generic_type(base: str, arguments: list[Type]) -> GenericType:
         return QuenchedType(args[0])
     if base_lower == "reservoir":
         return ReservoirType(args[0])
+    if base_lower == "tuple":
+        return TupleType(args[0])
     if base_lower == "task":
         return TaskType(args[0])
     if base_lower == "dict":

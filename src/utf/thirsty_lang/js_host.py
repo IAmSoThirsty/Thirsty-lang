@@ -54,11 +54,24 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TupleType,
     Type,
     UnfoldType,
     UnknownTypeName,
     type_from_name,
 )
+
+_TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
+      const tuple = __immutableSequences.get(value);
+      if (tuple?.kind !== 'tuple') {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
+      if (expected[1] !== 'Any') {
+        for (const member of tuple.items) visit(member, expected[1], depth + 1);
+      }
+      return;
+    }
+"""
 
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
@@ -100,6 +113,8 @@ def collection_contract(
             if tag is None:
                 raise ValueError(unsupported)
             return ("Nominal", tag)
+        if isinstance(descriptor, TupleType):
+            return ("Tuple", encode(descriptor.item_type))
         if isinstance(descriptor, ReservoirType):
             return ("Reservoir", encode(descriptor.inner_type))
         if isinstance(descriptor, QuenchedType):
@@ -152,6 +167,7 @@ def host_prelude(
     csv: bool = False,
     crypto: bool = False,
     bytes_contracts: bool = False,
+    tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
@@ -258,6 +274,7 @@ def host_prelude(
             "/*__GENERATOR_ITEM_CHECK__*/",
             GENERATOR_ITEM_CHECK if typed_unfolds else "",
         )
+        .replace("/*__TUPLE_CONTRACT__*/", _TUPLE_CONTRACT if tuple_contracts else "")
         .replace("/*__UNFOLD_CONTRACT__*/", UNFOLD_CONTRACT if typed_unfolds else "")
         .replace(
             "/*__UNFOLD_ITEM_CHECK__*/", UNFOLD_ITEM_CHECK if typed_unfolds else ""
@@ -701,7 +718,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__UNFOLD_CONTRACT__*/    const list = expected[0] === 'Reservoir';
+/*__TUPLE_CONTRACT__*//*__UNFOLD_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }

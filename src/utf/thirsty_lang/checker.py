@@ -116,6 +116,7 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     TaskType,
+    TupleType,
     Type,
     UnfoldType,
     UnknownTypeName,
@@ -1295,7 +1296,7 @@ class Checker:
             element_type = iterable_type.key_type
         elif isinstance(iterable_type, (RangeType, BytesType)):
             element_type = IntType()
-        elif isinstance(iterable_type, UnfoldType):
+        elif isinstance(iterable_type, (TupleType, UnfoldType)):
             element_type = iterable_type.item_type
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
@@ -1645,7 +1646,9 @@ class Checker:
                     )
                 )
             return collection_type.value_type
-        if isinstance(collection_type, (ReservoirType, StringType, BytesType)):
+        if isinstance(
+            collection_type, (ReservoirType, StringType, BytesType, TupleType)
+        ):
             if not isinstance(index_type, (IntType, AnyType, ErrorType)):
                 self._unsupported(expr.index, "Sequence index must be an Int")
             if isinstance(collection_type, ReservoirType):
@@ -1654,6 +1657,8 @@ class Checker:
                 self._unsupported(expr, f"{collection_type} indices cannot be assigned")
             if isinstance(collection_type, BytesType):
                 return IntType()
+            if isinstance(collection_type, TupleType):
+                return collection_type.item_type
             return StringType()
         if isinstance(collection_type, (AnyType, ErrorType)):
             return collection_type
@@ -1912,7 +1917,9 @@ class Checker:
             return BoolType()
         if expr.op == TokenType.STAR:
             for sequence, count in ((left_type, right_type), (right_type, left_type)):
-                if isinstance(sequence, (StringType, ReservoirType, BytesType)):
+                if isinstance(
+                    sequence, (StringType, ReservoirType, BytesType, TupleType)
+                ):
                     if isinstance(count, (IntType, AnyType)):
                         return sequence
                     if not isinstance(count, ErrorType):
@@ -1926,6 +1933,29 @@ class Checker:
                             )
                         )
                     return ErrorType()
+        if isinstance(left_type, TupleType) or isinstance(right_type, TupleType):
+            if expr.op == TokenType.PLUS and all(
+                isinstance(operand, (TupleType, AnyType))
+                for operand in (left_type, right_type)
+            ):
+                left_item = (
+                    left_type.item_type
+                    if isinstance(left_type, TupleType)
+                    else left_type
+                )
+                right_item = (
+                    right_type.item_type
+                    if isinstance(right_type, TupleType)
+                    else right_type
+                )
+                return TupleType(unify(left_item, right_item))
+            if not isinstance(left_type, ErrorType) and not isinstance(
+                right_type, ErrorType
+            ):
+                self._unsupported(
+                    expr, "Tuple supports concatenation, repetition, and comparison"
+                )
+            return ErrorType()
         if isinstance(left_type, BytesType) or isinstance(right_type, BytesType):
             if expr.op == TokenType.PLUS and all(
                 isinstance(operand, (BytesType, AnyType))
@@ -2204,7 +2234,15 @@ class Checker:
                         self._unsupported(bound, "Slice bound must be an Int or none")
             if all(
                 isinstance(
-                    item, (ReservoirType, StringType, BytesType, AnyType, ErrorType)
+                    item,
+                    (
+                        ReservoirType,
+                        StringType,
+                        BytesType,
+                        TupleType,
+                        AnyType,
+                        ErrorType,
+                    ),
                 )
                 for item in _alternatives(collection_type)
             ):

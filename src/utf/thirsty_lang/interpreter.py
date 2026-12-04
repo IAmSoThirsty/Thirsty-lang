@@ -1785,7 +1785,14 @@ class Interpreter:
             return None
         base, opening, _ = annotation.partition("[")
         base = base.strip().lower()
-        container = base in ("reservoir", "dict", "quenched", "result", "unfold")
+        container = base in (
+            "reservoir",
+            "dict",
+            "quenched",
+            "result",
+            "tuple",
+            "unfold",
+        )
         if opening and not container:
             return None
         if not (container or base in ("bytes", "decimal", "range") or check_scalars):

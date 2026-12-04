@@ -673,6 +673,27 @@ and internal enum/struct/interface/generic forms. M3.5 adds distinct constructor
 descriptors and includes them in known callable choices without introducing
 source callable-annotation syntax.
 
+Use `Tuple[T]` for an immutable sequence whose elements all match `T`. A bare
+`Tuple` checks the sequence kind and accepts any element type. Build tuples
+with the `thirst::collections` module. The reference and governed Node hosts
+check dynamic values at typed bindings, assignments, fields and function
+boundaries.
+
+```thirsty
+import "thirst::collections" as collections
+
+glass first(values: Tuple[Int]) -> Int effects [] {
+    return values[0]
+}
+
+drink sizes: Tuple[Int] = collections.tuple([8, 13, 21])
+pour first(sizes[1:])
+```
+
+The call prints `13`. Indexing and iteration use the element type. Slices keep
+the tuple type. A tuple's slots are immutable. Mutable values stored in those
+slots keep their identity and obey any nested type constraint.
+
 Current limits retained from 0.9.0:
 
 - An unannotated function return type is `Any`.

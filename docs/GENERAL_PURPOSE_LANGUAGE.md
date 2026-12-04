@@ -190,9 +190,10 @@ invoke host `__index__` conversions. Dictionary keys can still invoke their
 Python `__hash__`/`__eq__` methods through trusted embedding; this is a separate
 boundary, not a claim that all host callbacks are blocked.
 
-The checker preserves known `Reservoir[T]` and `String` slice types and checks
-known index/bound types. Imported tuple and bytes constructors currently return
-static `Any`; their runtime checks still apply. Numeric `/`, including
+The checker preserves known `Reservoir[T]`, `Tuple[T]`, `String`, and `Bytes`
+slice types and checks known index and bound types. Imported tuple and bytes
+constructors return static `Any`. An explicit `Tuple[T]` or `Bytes` annotation
+checks the value and supplies its static type. Numeric `/`, including
 `Int / Int`, has static type `Float`. Mixed `Int`/`Float` arithmetic and
 comparison checks accept both operand orders. `and`/`or` unify the possible
 operand types instead of assuming a `Bool` result; incompatible alternatives
@@ -1784,6 +1785,13 @@ concatenation and repetition. They reject indexed assignment. Tuple members
 can still hold mutable values under their original contracts. JSON renders
 tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
 and preserves a leading byte order mark.
+
+`Tuple[T]` checks an immutable tuple and each element against `T` on the
+reference and governed Node hosts. Use `Tuple` or `Tuple[Any]` to require the
+tuple representation with unrestricted members. A declaration, parameter,
+return, or field may annotate a tuple, including inside another checked
+collection. Validation follows nested mutable values without copying them, so
+writes through aliases obey the nested contract too.
 
 `Bytes` is a type annotation on the reference and governed Node hosts.
 Use it for variables, parameters, returns, struct fields, and nested types
