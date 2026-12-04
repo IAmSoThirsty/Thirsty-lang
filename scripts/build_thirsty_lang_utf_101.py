@@ -732,6 +732,20 @@ def inline_markup(value: str, source: Path) -> str:
     value = normalize_text(value)
     escaped = html.escape(value, quote=False)
 
+    # Keep inline code opaque to the link and emphasis passes. A literal
+    # operator in one code span must not pair with one in a later span.
+    code_spans: list[str] = []
+    marker = "\x00code:"
+    while marker in escaped:
+        marker = "\x00" + marker
+
+    def preserve_code(match: re.Match[str]) -> str:
+        index = len(code_spans)
+        code_spans.append(match.group(1))
+        return f"{marker}{index}\x00"
+
+    escaped = re.sub(r"`([^`]+)`", preserve_code, escaped)
+
     def image_repl(match: re.Match[str]) -> str:
         return f"[image: {match.group(1)}]"
 
@@ -744,15 +758,17 @@ def inline_markup(value: str, source: Path) -> str:
         return f'<a href="{href}" color="#0369A1"><u>{label}</u></a>'
 
     escaped = re.sub(r"\[([^]]+)\]\(([^)]+)\)", link_repl, escaped)
-    escaped = re.sub(
-        r"`([^`]+)`",
-        r'<font name="Courier" color="#075985">\1</font>',
-        escaped,
-    )
     escaped = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", escaped)
     escaped = re.sub(r"(?<!\*)\*([^*]+)\*(?!\*)", r"<i>\1</i>", escaped)
     escaped = re.sub(r"~~(.+?)~~", r"<strike>\1</strike>", escaped)
-    return escaped
+    return re.sub(
+        re.escape(marker) + r"([0-9]+)\x00",
+        lambda match: (
+            f'<font name="Courier" color="#075985">'
+            f"{code_spans[int(match.group(1))]}</font>"
+        ),
+        escaped,
+    )
 
 
 def wrap_code(raw: str, width: int = 100) -> str:

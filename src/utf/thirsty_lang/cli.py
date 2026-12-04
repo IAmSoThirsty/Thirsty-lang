@@ -60,6 +60,7 @@ from utf.thirsty_lang.ast import (
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
+from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
 from utf.thirsty_lang.token import TokenType
 
@@ -1599,6 +1600,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
     from utf.thirsty_lang.js_times import times_runtime
+    from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
     from utf.thirsty_lang.typesys import UnfoldType
@@ -1665,6 +1667,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             pure=mode == "pure",
             strict=mode == "strict",
             ranges=RANGE_MODULE in imported_paths,
+            tscgb=TSCGB_MODULE in imported_paths,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
@@ -1954,7 +1957,10 @@ def _emit_js_exports(ast, lines):
     lines.append(f"return new Map([{entries}]);")
 
 
-_JS_PRIMITIVES = """'use strict';
+_JS_PRIMITIVES = (
+    """'use strict';
+const __repeatSequenceLimit = /*__REPEAT_SEQUENCE_LIMIT__*/;
+const __repeatIndexMax = /*__REPEAT_INDEX_MAX__*/;
 const __immutableSequences = new WeakMap();
 const __nominalValues = new WeakMap();
 const __resultValues = new WeakMap();
@@ -2072,11 +2078,16 @@ function __binary(op, a, b) {
   if (op === '+' && Array.isArray(a) && Array.isArray(b)) return a.concat(b);
   if (op === '*' && (typeof a === 'string' || Array.isArray(a))) {
     if (typeof b !== 'bigint') throw new Error('Sequence repeat count must be Int');
+    if (b < -__repeatIndexMax - 1n || b > __repeatIndexMax) {
+      throw new RangeError('Sequence repeat count exceeds the index-sized Int range');
+    }
+    if (b <= 0n || a.length === 0) return typeof a === 'string' ? '' : [];
+    if (b > BigInt(__repeatSequenceLimit) / BigInt(a.length)) {
+      throw new RangeError('Sequence repeat resource limit exceeded');
+    }
     const count = Number(b);
-    if (count <= 0) return typeof a === 'string' ? '' : [];
-    if (!Number.isSafeInteger(count) || count * a.length > 1000000) throw new Error('JS sequence resource limit exceeded');
     if (typeof a === 'string') return a.repeat(count);
-    return Array.from({length: count}, () => a).flat();
+    return Array.from({length: count * a.length}, (_, index) => a[index % a.length]);
   }
   if (op === '*' && (typeof b === 'string' || Array.isArray(b))) return __binary(op, b, a);
   if (['<','<=','>','>='].includes(op) && typeof a === 'string' && typeof b === 'string') {
@@ -2122,7 +2133,11 @@ function __binary(op, a, b) {
   }
   throw new Error('Unsupported operator');
 }
-""" + DECIMAL_RUNTIME
+""".replace("/*__REPEAT_SEQUENCE_LIMIT__*/", str(MAX_REPEATED_SEQUENCE_UNITS)).replace(
+        "/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n"
+    )
+    + DECIMAL_RUNTIME
+)
 
 
 def _shield_javascript(body: BlockStmt, policy: str) -> str:

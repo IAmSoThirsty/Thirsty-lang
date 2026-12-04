@@ -29,6 +29,7 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_RUNTIME,
     RANGE_TAG,
 )
+from utf.thirsty_lang.js_tscgb import TSCGB_RUNTIME
 from utf.thirsty_lang.js_unfold import (
     UNFOLD_CONTRACT,
     UNFOLD_DISPLAY,
@@ -144,6 +145,7 @@ def host_prelude(
     pure: bool = False,
     strict: bool = False,
     ranges: bool = False,
+    tscgb: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
@@ -186,6 +188,7 @@ def host_prelude(
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
         + (RANGE_RUNTIME if ranges else "")
+        + (TSCGB_RUNTIME if tscgb else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
     )

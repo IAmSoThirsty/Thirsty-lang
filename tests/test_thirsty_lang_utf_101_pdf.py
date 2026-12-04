@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from build_thirsty_lang_utf_101 import (  # noqa: E402
     CanonicalDocTemplate,
     MarkdownRenderer,
+    inline_markup,
     load_manifest,
     make_styles,
     register_fonts,
@@ -51,6 +52,15 @@ def _pdf_text_fragments(page):
 def _running_header(page):
     height = float(page.mediabox.height)
     return [text for text, _x, y in _pdf_text_fragments(page) if y > height - 36]
+
+
+def test_inline_code_keeps_operators_and_markdown_literals_opaque():
+    value = "Use `sequence * count` or **reverse with `count * sequence`**. `[x](/p) ~~ **`."
+    mono = '<font name="Courier" color="#075985">'
+    assert inline_markup(value, MANIFEST) == (
+        f"Use {mono}sequence * count</font> or <b>reverse with "
+        f"{mono}count * sequence</font></b>. {mono}[x](/p) ~~ **</font>."
+    )
 
 
 def test_pdf_table_parser_preserves_pipe_operators_in_code_spans():

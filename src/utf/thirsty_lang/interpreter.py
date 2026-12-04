@@ -113,7 +113,7 @@ from utf.thirsty_lang.mutable_contracts import (
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
-from utf.thirsty_lang.sequences import get_index, get_slice, set_index
+from utf.thirsty_lang.sequences import get_index, get_slice, repeat_sequence, set_index
 from utf.thirsty_lang.stdin_input import read_stdin_line
 from utf.thirsty_lang.stdout_audit import (
     PublicationDispatch,
@@ -3058,6 +3058,10 @@ class Interpreter:
         elif op == TokenType.MINUS:
             return left - right
         elif op == TokenType.STAR:
+            if type(left) in (str, list, tuple, bytes):
+                return repeat_sequence(left, right)
+            if type(right) in (str, list, tuple, bytes):
+                return repeat_sequence(right, left)
             return left * right
         elif op == TokenType.SLASH:
             return left / right

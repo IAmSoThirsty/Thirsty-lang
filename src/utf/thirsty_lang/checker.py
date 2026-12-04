@@ -1887,6 +1887,22 @@ class Checker:
                     )
                 )
             return BoolType()
+        if expr.op == TokenType.STAR:
+            for sequence, count in ((left_type, right_type), (right_type, left_type)):
+                if isinstance(sequence, (StringType, ReservoirType)):
+                    if isinstance(count, (IntType, AnyType)):
+                        return sequence
+                    if not isinstance(count, ErrorType):
+                        self.errors.append(
+                            make_error(
+                                "E022",
+                                span=expr.span,
+                                op=expr.op.name,
+                                expected="Int",
+                                found=type_to_string(count),
+                            )
+                        )
+                    return ErrorType()
         if isinstance(left_type, DecimalType) and isinstance(
             right_type, (DecimalType, AnyType)
         ):

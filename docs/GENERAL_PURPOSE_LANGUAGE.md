@@ -1136,6 +1136,34 @@ object keys, invalid Unicode scalars and non-finite numbers. Both hosts
 use the same validator under the existing `import thirst::json` permission.
 The operation can run inside `effects []`.
 
+### Portable TSCG-B text frames
+
+Both the reference interpreter and governed Node host support `thirst::tscgb`.
+Import it through the ordinary TARL import gate. After admission, `encode` and
+`decode` can run inside `effects []`. They work on in-memory values.
+
+```thirsty
+import "thirst::tscgb" as frames
+
+glass round_trip(message: String) -> String effects [] {
+    drink frame = frames.encode(message)
+    return frames.decode(frame)
+}
+
+pour round_trip("water λ")
+```
+
+With `import thirst::tscgb` and `write stdout` allowed, both hosts print
+`water λ`. `encode` produces immutable bytes for one zero-flag version 1 frame
+with up to 65,535 bytes of UTF-8 payload. `decode` accepts those bytes or a
+list of integer octets. It verifies the exact length, header, CRC32 and
+SHA-256 before returning the UTF-8 text. Leading U+FEFF, whitespace and
+other valid Unicode scalars are preserved. A truncated frame, trailing
+bytes, invalid text or integrity failure raises a data error.
+
+CRC32 and SHA-256 detect corruption. Workflows requiring authenticity
+still need a separately verified signature.
+
 ## Security posture and execution targets
 
 Pure mode blocks mediated external effects through imports, aliases, callbacks,
@@ -1332,10 +1360,18 @@ Both kinds support iteration, length, slicing, equality, ordering,
 concatenation and repetition. They reject indexed assignment. Tuple members
 can still hold mutable values under their original contracts. JSON renders
 tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
-and preserves a leading byte order mark. Node caps construction and
-repetition of tuples and bytes at 1,000,000 items. Repeat counts must fit
-the reference host's signed index range, including for empty sequences.
-Copying and codec work consume the Node execution step budget.
+and preserves a leading byte order mark.
+
+Repeat a String or Reservoir with `sequence * count` or `count * sequence`.
+The count must be an Int, and the result keeps the sequence type. Zero and
+negative counts give an empty sequence. Repeated lists allocate fresh outer
+slots that still share their original element references. Native tuples
+and bytes support the same operation.
+
+Both hosts check repeat counts against the host's signed index range and
+limit the result to 1,000,000 items or UTF-16 code units before allocation.
+Node also caps tuple and bytes construction at 1,000,000 items. Copying and
+codec work consume the Node execution step budget.
 
 Node provides `thirst::fs.read_file(path, max_bytes)` and
 `thirst::env.get(key, fallback)`. Reads require exact TARL targets such as
@@ -2115,7 +2151,7 @@ headerless/Core input; a governed declaration still requires governance and
 denies effects without policy. The manifest records the opt-out request and
 the artifact's effective governance separately. A manifest may remain after a
 later build failure; it does not certify successful artifact production.
-JS sequence repetition is capped at 1,000,000 elements or UTF-16 code units.
+Sequence repetition is capped at 1,000,000 elements or UTF-16 code units on both hosts.
 Standalone compatibility JS retains its own formatting for generated `main` output.
 Pyodide pins the package version and checks all bundled `utf` Python source
 files before importing the language. This fingerprint excludes the Python ABI,
