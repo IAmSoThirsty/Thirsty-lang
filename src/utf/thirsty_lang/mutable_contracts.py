@@ -17,6 +17,7 @@ from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
+    BytesType,
     DecimalType,
     DictType,
     EnumType,
@@ -87,6 +88,8 @@ def _matches(value: Any, expected: Type) -> bool:
         return type(value) is bool
     if isinstance(expected, StringType):
         return type(value) is str
+    if isinstance(expected, BytesType):
+        return type(value) is bytes
     if isinstance(expected, VoidType):
         return value is None
     if isinstance(expected, ErrorType):

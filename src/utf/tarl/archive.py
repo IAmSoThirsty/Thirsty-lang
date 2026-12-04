@@ -18,6 +18,7 @@ import hashlib
 import json
 import sqlite3
 import threading
+from contextlib import closing
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -192,6 +193,7 @@ class TarlAuditArchive:
         *,
         lock_timeout_seconds: float = 5.0,
         create: bool = True,
+        read_only: bool = False,
     ) -> None:
         """Initialize an archive or reopen an existing one without migrating it."""
         if type(lock_timeout_seconds) not in (int, float):
@@ -202,9 +204,12 @@ class TarlAuditArchive:
             raise ValueError(
                 "lock_timeout_seconds must be finite and between 0 and 300"
             )
+        if read_only and create:
+            raise ValueError("A read-only archive requires create=False")
         self._lock_timeout_seconds = float(lock_timeout_seconds)
         self._path = db_path
         self._create = create
+        self._read_only = read_only
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
         try:
@@ -223,7 +228,8 @@ class TarlAuditArchive:
             path = (
                 self._path
                 if self._create
-                else Path(self._path).absolute().as_uri() + "?mode=rw"
+                else Path(self._path).absolute().as_uri()
+                + ("?mode=ro" if self._read_only else "?mode=rw")
             )
             self._conn = sqlite3.connect(
                 path,
@@ -742,40 +748,130 @@ class TarlAuditArchive:
         whose head differs from the checkpoint reveals suffix rewriting or
         truncation — the case the internal walk alone cannot catch.
         """
-        with self._lock:
-            conn = self._connect()
-            rows = conn.execute(
-                "SELECT id, proof_json, prev_hash, entry_hash "
-                "FROM proofs ORDER BY id ASC"
-            ).fetchall()
+        result, _ = self._inspect_chain(expected_head)
+        return result
+
+    def verified_head(self) -> tuple[str, int]:
+        """Return the verified head and record count from one read snapshot."""
+        result, head = self._inspect_chain(None)
+        if not result.valid:
+            raise ValueError(result.reason)
+        return head, result.length
+
+    def _inspect_chain(
+        self, expected_head: str | None
+    ) -> tuple[ChainVerification, str]:
         prev = _GENESIS
-        for row_id, proof_json, prev_hash, entry_hash in rows:
-            if prev_hash != prev:
-                return ChainVerification(
-                    False,
-                    len(rows),
-                    row_id,
-                    "prev_hash does not match the preceding record "
-                    "(deletion, insertion, or reordering)",
+        count = 0
+        broken_at = None
+        reason = ""
+        with (
+            self._lock,
+            closing(
+                self._connect().execute(
+                    "SELECT id, proof_json, prev_hash, entry_hash FROM proofs ORDER BY id ASC"
                 )
-            expected = _entry_hash(prev, proof_json)
-            if entry_hash != expected:
-                return ChainVerification(
-                    False,
-                    len(rows),
-                    row_id,
-                    "record contents do not match entry_hash (tampered)",
-                )
-            prev = entry_hash
+            ) as rows,
+        ):
+            for row_id, proof_json, prev_hash, entry_hash in rows:
+                count += 1
+                if broken_at is not None:
+                    continue
+                if prev_hash != prev:
+                    broken_at = row_id
+                    reason = "prev_hash does not match the preceding record (deletion, insertion, or reordering)"
+                elif type(proof_json) is not str or entry_hash != _entry_hash(
+                    prev, proof_json
+                ):
+                    broken_at = row_id
+                    reason = "record contents do not match entry_hash (tampered)"
+                else:
+                    prev = entry_hash
+        if broken_at is not None:
+            return ChainVerification(False, count, broken_at, reason), prev
         if expected_head is not None and prev != expected_head:
-            return ChainVerification(
-                False,
-                len(rows),
-                None,
-                f"chain head {prev!r} does not match the trusted checkpoint "
-                f"{expected_head!r} (suffix rewrite or truncation)",
+            return (
+                ChainVerification(
+                    False,
+                    count,
+                    None,
+                    f"chain head {prev!r} does not match the trusted checkpoint "
+                    f"{expected_head!r} (suffix rewrite or truncation)",
+                ),
+                prev,
             )
-        return ChainVerification(True, len(rows))
+        return ChainVerification(True, count), prev
+
+    def admission_at_checkpoint(
+        self,
+        expected_head: str,
+        *,
+        run_id: str,
+        policy_hash: str,
+        original_context_hash: str,
+        expected_records: int | None = None,
+    ) -> tuple[str, TarlProof] | None:
+        """Return the first matching ALLOW in the externally anchored prefix.
+
+        One cursor provides both chain verification and proof selection from the
+        same read snapshot. Records after the checkpoint are outside the result.
+        """
+        if fullmatch(r"sha256:[0-9a-f]{64}", expected_head) is None:
+            raise ValueError("Invalid TARL checkpoint")
+        if expected_head == _GENESIS:
+            if expected_records is not None and expected_records != 0:
+                raise ValueError(
+                    "Archive record count does not match signed checkpoint"
+                )
+            return None
+        selected = None
+        previous = _GENESIS
+        with self._lock:
+            connection = self._connect()
+            limit = connection.getlimit(sqlite3.SQLITE_LIMIT_LENGTH)
+            connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, min(limit, 16 * 1024**2))
+            try:
+                with closing(
+                    connection.execute(
+                        "SELECT id, proof_json, prev_hash, entry_hash "
+                        "FROM proofs ORDER BY id ASC"
+                    )
+                ) as rows:
+                    for count, (row_id, proof_json, prev_hash, entry_hash) in enumerate(
+                        rows, 1
+                    ):
+                        if (
+                            type(proof_json) is not str
+                            or prev_hash != previous
+                            or entry_hash != _entry_hash(previous, proof_json)
+                        ):
+                            raise ValueError(
+                                f"Invalid TARL chain link at record {row_id}"
+                            )
+                        previous = entry_hash
+                        if selected is None:
+                            proof = TarlProof.from_json(proof_json)
+                            if (
+                                proof.verdict is TarlVerdict.ALLOW
+                                and proof.launch_binding is not None
+                                and proof.launch_binding.run_id == run_id
+                                and proof.policy_hash == policy_hash
+                                and proof.original_context_hash == original_context_hash
+                                and proof.source_import is None
+                            ):
+                                selected = (entry_hash, proof)
+                        if entry_hash == expected_head:
+                            if (
+                                expected_records is not None
+                                and count != expected_records
+                            ):
+                                raise ValueError(
+                                    "Archive record count does not match signed checkpoint"
+                                )
+                            return selected
+            finally:
+                connection.setlimit(sqlite3.SQLITE_LIMIT_LENGTH, limit)
+        raise ValueError("Trusted checkpoint was not reached in the archive")
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
 

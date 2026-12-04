@@ -11,6 +11,8 @@ from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
+from utf.thirsty_lang.js_csv import CSV_RUNTIME
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
     GENERATOR_ITERATION,
@@ -19,6 +21,7 @@ from utf.thirsty_lang.js_generators import (
 )
 from utf.thirsty_lang.js_input import DIRECTORY_ENTRY_LIMIT, INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
+from utf.thirsty_lang.js_sqlite_snapshot import SQLITE_SNAPSHOT_RUNTIME
 from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
@@ -57,7 +60,7 @@ from utf.thirsty_lang.typesys import (
     type_from_name,
 )
 
-_SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Void"}
+_SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
     | tuple[str, "str | _CollectionContract", "str | _CollectionContract"]
@@ -120,6 +123,7 @@ def collection_contract(
         raise ValueError(unsupported) from exc
     contract = encode(descriptor)
     if field or contract in (
+        "Bytes",
         "Decimal",
         ("Nominal", RANGE_TAG),
         ("Nominal", UNFOLD_TAG),
@@ -145,6 +149,10 @@ def host_prelude(
     *,
     pure: bool = False,
     strict: bool = False,
+    csv: bool = False,
+    crypto: bool = False,
+    bytes_contracts: bool = False,
+    sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
     unfolds: bool = False,
@@ -172,6 +180,56 @@ def host_prelude(
             (
                 "  request.context_schema = __contextSchema;\n"
                 if context_schema is not None
+                else ""
+            ),
+        )
+        .replace(
+            "/*__CSV_REPLY__*/",
+            "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
+        )
+        .replace(
+            "/*__CSV_PARSE_REPLY__*/",
+            (
+                "      if (op === 'csv-parse') return __csvRows(value, false);\n"
+                if csv
+                else ""
+            ),
+        )
+        .replace(
+            "/*__BYTES_CONTRACT__*/",
+            (
+                "    case 'Bytes': return __immutableSequences.get(value)?.kind === 'bytes';\n"
+                if bytes_contracts
+                else ""
+            ),
+        )
+        .replace(
+            "/*__CRYPTO_REPLY__*/",
+            (
+                "".join(
+                    f"op === {json.dumps(op)} || " for op in (COMPUTE, *ENTROPY_OPS)
+                )
+                if crypto
+                else ""
+            ),
+        )
+        .replace(
+            "/*__CRYPTO_COMPUTE_REPLY__*/",
+            (
+                f"      if (op === {json.dumps(COMPUTE)} && typeof value === 'boolean') return value;\n"
+                if crypto
+                else ""
+            ),
+        )
+        .replace(
+            "/*__SQLITE_REPLY__*/",
+            "op === 'sqlite-query-snapshot' || " if sqlite_snapshot else "",
+        )
+        .replace(
+            "/*__SQLITE_ROWS_REPLY__*/",
+            (
+                "      if (op === 'sqlite-query-snapshot') return __sqlDecodeRows(value);\n"
+                if sqlite_snapshot
                 else ""
             ),
         )
@@ -209,6 +267,9 @@ def host_prelude(
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
+        + (CSV_RUNTIME if csv else "")
+        + (CRYPTO_RUNTIME if crypto else "")
+        + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")
         + (TSCGB_RUNTIME if tscgb else "")
         + (UNFOLD_RUNTIME if unfolds else "")
@@ -235,7 +296,7 @@ def launch_verified(
         raise ValueError("Governance denied: a nonempty host authority is required")
     if require_audit and audit_db is None:
         raise ValueError("--require-audit requires --audit-db")
-    node, code, env = _verified_node(artifact, expected)
+    node, code, env = _verified_node(artifact, expected, previous_projection=True)
     if audit_db is not None:
         # The guest filesystem adapters can access names under the launch directory.
         path = audit_db.resolve()
@@ -268,6 +329,7 @@ def launch_verified(
         THIRSTY_JS_AUTHORITY=authority,
         THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
         THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
+        THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
@@ -280,13 +342,23 @@ def launch_verified(
     )
 
 
-def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str, str]]:
+def _verified_node(
+    artifact: Path, expected: str, *, previous_projection: bool = False
+) -> tuple[str, bytes, dict[str, str]]:
     code = expected.encode("utf-8")
     with artifact.open("rb") as stream:
-        if stream.read(len(code) + 1) != code:
+        actual = stream.read(len(code) + 1)
+    if actual != code:
+        from utf.thirsty_lang.js_governed import previous_governed_projection
+
+        previous = (
+            previous_governed_projection(expected) if previous_projection else None
+        )
+        if previous is None or actual != previous.encode("utf-8"):
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
+        code = actual
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
     node = None
@@ -306,6 +378,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
         "THIRSTY_JS_CONTEXT_SCHEMA_HASH",
         "THIRSTY_JS_AUDIT_DB",
         "THIRSTY_JS_REQUIRE_AUDIT",
+        "THIRSTY_JS_MAX_STDOUT_BYTES",
         "THIRSTY_JS_LAUNCH_BINDING",
     }
     env = {
@@ -466,13 +539,19 @@ function __broker(op, fields = {}) {
 /*__GENERATOR_REQUIRE_LIVE__*/  if (!__python || !__authority || !__authority.trim()) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
+  if (op === 'check-write' && __stdoutBytesLeft === 0n) __stop('stdout byte limit exceeded');
+  if (op === 'write') {
+    const size = BigInt(Buffer.byteLength(fields.text, 'utf8')) + 1n;
+    if (size > __stdoutBytesLeft) __stop('stdout byte limit exceeded');
+    __stdoutBytesLeft -= size;
+  }
   const request = {op, authority: __authority, policy: __policy, ...fields};
   if (typeof __callPolicyFields !== 'undefined') request.call_fields = __callPolicyFields;
 /*__CONTEXT_SCHEMA_REQUEST__*/  if (__effectBound !== null) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -515,7 +594,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
@@ -575,7 +654,7 @@ function __matches(value, type) {
     case 'Float': return typeof value === 'number' || typeof value === 'bigint';
     case 'Decimal': return __decimalValues.has(value);
     case 'String': return typeof value === 'string';
-    case 'Bool': return typeof value === 'boolean';
+/*__BYTES_CONTRACT__*/    case 'Bool': return typeof value === 'boolean';
     case 'Void': return value === null;
     default: throw new TypeError('Unknown collection contract');
   }
@@ -912,6 +991,7 @@ function __set(value, target, index, loc) {
 
 const __maxSteps = BigInt(process.env.THIRSTY_JS_MAX_STEPS ?? __defaultMaxSteps);
 const __maxCallDepth = BigInt(process.env.THIRSTY_JS_MAX_CALL_DEPTH ?? __defaultMaxCallDepth);
+let __stdoutBytesLeft = BigInt(process.env.THIRSTY_JS_MAX_STDOUT_BYTES ?? __defaultMaxStdoutBytes);
 let __steps = 0n, __callDepth = 0n;
 function __stop(reason, loc) {
   __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
@@ -941,6 +1021,7 @@ _DEFAULT_LIMITS = ExecutionLimits()
 _NODE_HOST = (
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
+    f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"
     f"const __sequenceIndexMax = {sys.maxsize}n;\n"
     f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
 )

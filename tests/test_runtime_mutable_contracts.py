@@ -2,6 +2,7 @@
 
 import pytest
 
+from utf.thirsty_lang.ast import VariableDecl
 from utf.thirsty_lang.checker import Checker
 from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.interpreter import Interpreter
@@ -194,8 +195,19 @@ def test_bounded_graph_validation_and_cycles_are_transactional(machine, monkeypa
 
 def test_deep_annotation_is_bounded(machine):
     annotation = "Reservoir[" * 65 + "Any" + "]" * 65
+    lexer = Lexer(f"drink deep: {annotation} = []")
+    parser = Parser(lexer.lex())
+    parser.parse()
+    assert not lexer.errors
+    assert any(error.code == "E902" for error in parser.errors)
+
+    # An embedding host can supply an AST directly, after source parsing.
+    tree = program("drink deep: Reservoir[Any] = []")
+    declaration = tree.stmts[0]
+    assert isinstance(declaration, VariableDecl)
+    declaration.var_type = annotation
     with pytest.raises(TypeError, match="annotation limit"):
-        run(machine, f"drink deep: {annotation} = []")
+        machine.interpret(tree, mode="core")
 
 
 def test_imported_module_retains_contract_after_call_returns(machine, tmp_path):

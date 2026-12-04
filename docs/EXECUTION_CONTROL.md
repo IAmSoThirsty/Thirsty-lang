@@ -9,8 +9,9 @@ remain development milestones. [M4.1 verification record](operations/M4_EXECUTIO
 ## Governed Node execution limits
 
 Ordinary governed artifacts launched with `thirsty run-js` have finite
-defaults of 1,000,000 steps, 64 nested calls, and 30 seconds. Set
-`--max-steps`, `--max-call-depth`, or `--timeout-seconds` on the host command
+defaults of 1,000,000 steps, 64 nested calls, 30 seconds, and 1 MiB of guest
+stdout. Set `--max-steps`, `--max-call-depth`, `--timeout-seconds`, or
+`--max-stdout-bytes` on the host command
 to override the corresponding limit. Steps count compiled statements,
 evaluated expressions, loop entries, calls, and selected collection work.
 Reference and Node counts use different execution units. Collection
@@ -25,6 +26,55 @@ leader on POSIX and closes the containing Job Object on Windows. The Node
 program receives its verified bytes only after the Job Object accepts it.
 An effect admitted before expiry may already have produced output. Shield runs use their own supervisor
 and limits. Rebuild governed artifacts with the compiler used to launch them.
+
+## Cumulative stdout budget
+
+Both hosts give ordinary runs 1,048,576 bytes of guest stdout by default.
+`thirsty run` and `thirsty run-js` accept `--max-stdout-bytes N`. Set `N` to
+zero to stop at the first guest write. The limit counts the canonical UTF-8
+bytes of each formatted record, including its final LF and embedded line
+breaks. A reference embedding sink can apply additional encoding or newline
+translation. CLI diagnostics and host result display are outside this budget.
+
+The budget is shared by the whole run, including imported calls and, on
+the reference host, reentrant calls and cascades. A reference call into
+another interpreter can tighten the limit for the remainder of the current
+run. A fresh run gets a fresh allowance. A `pour` reached with no bytes
+remaining stops before evaluating its expression.
+
+Each record must fit in the remaining budget before its stdout adapter may
+write it. Exceeding the budget stops execution with status 1, including
+through guest exception handlers. A previous publication can remain visible.
+TARL still authorizes stdout separately. Audit may retain a preflight or a
+reference publication intent for the stopped attempt. The stopped record has
+no flushed receipt. An adapter failure after admission may leave the effect
+uncertain.
+
+Save this as `stdout-budget.thirsty`.
+
+~~~thirsty
+pour "é"
+pour "💧"
+pour ""
+~~~
+
+Save this as `stdout-budget.tarl`.
+
+~~~tarl
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run stdout-budget.thirsty --policy stdout-budget.tarl --authority operator --max-stdout-bytes 8
+thirsty build stdout-budget.thirsty --policy stdout-budget.tarl
+thirsty run-js stdout-budget.js --policy stdout-budget.tarl --authority operator --max-stdout-bytes 8
+~~~
+
+The first two records consume three and five bytes. Both hosts stop at the
+third record. With a limit of nine, the empty third record also fits.
+Rebuild existing Node artifacts to adopt this runtime change. Shield runs
+continue to use their signed one-use output grants and reject this flag.
 
 ## Host API and default limits
 
@@ -47,6 +97,7 @@ Interpreter(
 | `max_steps` | `1_000_000` | Exact Python `int`, greater than zero |
 | `timeout_seconds` | `30.0` | Exact Python `int` or `float`, positive and finite, representable by the timer calculation |
 | `max_call_depth` | `64` | Exact Python `int`, greater than zero |
+| `max_stdout_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 
 `ExecutionLimits` is an immutable dataclass. Booleans, numeric subclasses,
 nonpositive values, infinite or NaN deadlines, and unrepresentable integer
@@ -290,8 +341,9 @@ separate: retaining lexical names does not remove caller restrictions.
 
 ## CLI and REPL behavior
 
-`thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`, and
-`--max-call-depth`. Omitted values use the defaults above. Invalid values fail
+`thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
+`--max-stdout-bytes`, and `--max-call-depth`. Omitted values use the defaults
+above. Invalid values fail
 before interpreter/runtime/archive acquisition. `--unsafe-core` does not disable
 these limits.
 
@@ -313,9 +365,9 @@ second module header also requires a cleared session.
 
 ## Concrete boundaries still requiring work
 
-- Lexer, parser, checker, and source-loading allocations do not share a complete
-  frontend budget. Imported parsing occurs within an elapsed logical run but is
-  not individually preemptible or charged by every parser operation.
+- Frontend and import limits bound source acquisition. A hard aggregate time or
+  memory budget for the whole process and interruption of blocking file reads
+  remain open.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.
@@ -345,6 +397,57 @@ second module header also requires a cleared session.
   active run counter. Use public entrypoints and `close()` for the documented
   contract; this implementation is not isolation from its embedding Python host.
 - Separate host runs and independent interpreter graphs have separate budgets.
+
+## Frontend source limits
+
+The frontend admits up to 1,048,576 raw UTF-8 bytes per source file before
+decoding or normalizing newlines. This covers entry files, reference source
+imports, lock source verification, formatting and proof commands. Node retains
+its 256 KiB per-dependency and locked-read ceiling. Locked imports verify the
+original bytes before normalizing newlines.
+The standalone lexer applies the same UTF-8 byte ceiling to in-memory source.
+
+The lexer allows 65,536 tokens before EOF, including statement separators.
+The parser allows 48 active nested grammar frames. Before recursive downstream
+analysis, the frontend checks a maximum of 64 structural levels and 65,536 AST
+nodes. A flat operator or member chain can exceed the tree limit even if its
+grammar depth stays low. The lexer, parser and checker each stop at the first
+attempt to report more than 64 diagnostics in that pass.
+
+Applying a frontend limit produces an E902 diagnostic during analysis and
+discards an over-limit parse. Oversized files are rejected during loading. In
+either case both hosts reject the source before executing any of its statements.
+A reference importer can retain effects that completed before the import. The
+formatter and compiler reject the input before replacing their output. The REPL also
+checks its accumulated declarations against the AST limits. Use `.clear` to
+start a fresh session when the retained declarations reach those limits.
+
+## Local source import budget
+
+The reference interpreter and Node artifact compiler each allow up to 48
+local source import attempts, 12 simultaneously nested imports, and 4 MiB
+(4,194,304 bytes) across dependencies in one run or artifact build. The entry
+module has its own per-file ceiling. Bundled standard-library imports are
+outside the local source count.
+The host's lockfile inventory verification is a separate startup step with
+per-file limits. The aggregate allowance applies to imports admitted for source
+analysis and instantiation.
+
+The remaining byte allowance limits each source read before decoding,
+integrity checking, lexing, or parsing. File reads can request one additional
+byte to distinguish an exact fit from overflow. Repeated imports consume a
+new attempt and the full source size even when Node reuses the parsed source.
+The reference interpreter counts each captured source, including additional
+reads through stacked native locks. A failed import still uses an attempt,
+and captured bytes count even when analysis fails. Trusted embedding lock
+adapters own their I/O and contribute the UTF-8 bytes they return for analysis.
+
+The reference budget is shared across child interpreters, cascades, and
+same-run reentry. Exceeding it stops the logical run before the refused
+dependency executes. The Node compiler or verifier rejects an over-limit graph
+before emitting or running an artifact. TARL still authorizes each import,
+and earlier reference effects can remain visible. A fresh run or build gets a
+fresh allowance.
   Process-wide quotas, authenticated closure/capture provenance, rollback,
   deterministic replay, and equivalent limits for every backend remain open.
 

@@ -3,19 +3,22 @@ Thirsty-Lang Module System
 Import resolution, standard-library namespaces, and global builtins.
 """
 
-import hashlib
-import hmac as standard_hmac
 import json
 import os
 import secrets
 import time
-import uuid
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from utf.thirsty_lang import decimal_value, text_tools, time_tools
+from utf.thirsty_lang import (
+    crypto_tools,
+    csv_codec,
+    decimal_value,
+    text_tools,
+    time_tools,
+)
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
@@ -23,6 +26,15 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_write,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
+from utf.thirsty_lang.source_limits import (
+    SourceImportBudget,
+    SourceImportLimitError,
+    SourceLimitError,
+    normalize_source,
+    read_source_bytes,
+    read_source_stream,
+    read_source_text,
+)
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, unfold
 
 # Module cache: store resolved modules by import path
@@ -161,6 +173,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::fs": frozenset(),
     "thirst::path": frozenset({"join", "dirname", "basename", "ext"}),
     "thirst::json": frozenset({"parse", "parse_checked", "stringify", "get", "set"}),
+    csv_codec.MODULE: frozenset({"parse", "stringify"}),
     "thirst::http": frozenset(),
     "thirst::env": frozenset(),
     "thirst::process": frozenset(),
@@ -199,7 +212,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
         }
     ),
     "thirst::net": frozenset(),
-    "thirst::sqlite": frozenset(),
+    "thirst::sqlite": frozenset({"query_snapshot"}),
     "thirst::yaml": frozenset({"parse", "dump"}),
     "thirst::tscgb": frozenset({"encode", "decode"}),
     "thirst::toml": frozenset({"parse", "dump"}),
@@ -275,77 +288,10 @@ def _make_time_module() -> dict:
 
 
 def _make_crypto_module() -> dict:
-    """SHA-256, HMAC-SHA256, Ed25519, and operating-system entropy.
-
-    Signing keys are hex-encoded 32-byte Ed25519 seeds; public keys are
-    hex-encoded 32-byte values. Signatures carry an explicit algorithm prefix.
-    The previous concatenation digests are not signatures and are not accepted.
-    """
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-        Ed25519PrivateKey,
-        Ed25519PublicKey,
-    )
-
-    def sha256(data: str) -> str:
-        return hashlib.sha256(data.encode()).hexdigest()
-
-    def sign(data: str, key: str) -> str:
-        private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
-        return "ed25519:" + private_key.sign(data.encode("utf-8")).hex()
-
-    def public_key(key: str) -> str:
-        private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
-        return (
-            private_key.public_key()
-            .public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-            .hex()
-        )
-
-    def verify(data: str, signature: str, key: str) -> bool:
-        try:
-            verifier = Ed25519PublicKey.from_public_bytes(bytes.fromhex(key))
-            if not signature.startswith("ed25519:"):
-                return False
-            verifier.verify(bytes.fromhex(signature[8:]), data.encode("utf-8"))
-            return True
-        except (ValueError, InvalidSignature):
-            return False
-
-    def hmac(key: str, data: str) -> str:
-        if not key:
-            raise ValueError("HMAC requires a nonempty key")
-        return standard_hmac.new(
-            key.encode(), data.encode(), hashlib.sha256
-        ).hexdigest()
-
-    def verify_hmac(key: str, data: str, mac: str) -> bool:
-        expected = hmac(key, data)
-        if not isinstance(mac, str) or not mac.isascii():
-            return False
-        return standard_hmac.compare_digest(expected, mac)
-
-    def random_bytes(n: int) -> str:
-        if type(n) is not int or not 0 <= n <= 1024 * 1024:
-            raise ValueError("random_bytes length must be an integer from 0 to 1048576")
-        return secrets.token_bytes(n).hex()
-
-    def uuid4() -> str:
-        return str(uuid.uuid4())
-
     return {
-        "sha256": sha256,
-        "sign": sign,
-        "ed25519_sign": sign,
-        "verify": verify,
-        "ed25519_verify": verify,
-        "public_key": public_key,
-        "hmac": hmac,
-        "hmac_sha256": hmac,
-        "verify_hmac": verify_hmac,
-        "random_bytes": random_bytes,
-        "uuid4": uuid4,
+        **crypto_tools.COMPUTATIONS,
+        "random_bytes": crypto_tools.random_bytes,
+        "uuid4": crypto_tools.uuid4,
     }
 
 
@@ -1441,41 +1387,10 @@ def _make_sqlite_module() -> dict:
     import sqlite3
     import threading
 
+    from utf.thirsty_lang.sqlite_snapshot import authorizer, query_snapshot
+
     _connections: dict[str, tuple[sqlite3.Connection, Any]] = {}
     _registry_lock = threading.RLock()
-    # Deny unknown functions as well as extension loading: a SELECT may call
-    # a function with external effects. These are SQLite's built-in readers.
-    read_functions = frozenset(
-        "abs avg char coalesce concat concat_ws count format glob group_concat "
-        "hex ifnull iif instr julianday length like likelihood likely lower "
-        "ltrim max min nullif printf quote replace round rtrim sign soundex "
-        "strftime substr substring sum time date datetime total trim typeof "
-        "unicode unixepoch unlikely upper zeroblob json json_array json_extract "
-        "json_object json_quote json_type json_valid json_array_length "
-        "json_group_array json_group_object rank dense_rank row_number lag lead "
-        "first_value last_value nth_value ntile percent_rank cume_dist".split()
-    )
-
-    def authorizer(read_only: bool):
-        def authorize(action, arg1, arg2, database, trigger):
-            if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
-                return sqlite3.SQLITE_DENY
-            if action == sqlite3.SQLITE_FUNCTION:
-                name = (arg2 or "").lower()
-                if name == "load_extension" or (
-                    read_only and name not in read_functions
-                ):
-                    return sqlite3.SQLITE_DENY
-            if not read_only or action in (
-                sqlite3.SQLITE_SELECT,
-                sqlite3.SQLITE_READ,
-                sqlite3.SQLITE_RECURSIVE,
-                sqlite3.SQLITE_FUNCTION,
-            ):
-                return sqlite3.SQLITE_OK
-            return sqlite3.SQLITE_DENY
-
-        return authorize
 
     def connection(conn_id: str):
         with _registry_lock:
@@ -1539,6 +1454,7 @@ def _make_sqlite_module() -> dict:
         "query": query,
         "execute": execute,
         "close": close,
+        "query_snapshot": query_snapshot,
     }
 
 
@@ -1718,6 +1634,10 @@ STDLIB_MODULES = {
     "thirst::fs": _make_fs_module,
     "thirst::path": _make_path_module,
     "thirst::json": _make_json_module,
+    csv_codec.MODULE: lambda: {
+        "parse": csv_codec.parse,
+        "stringify": csv_codec.stringify,
+    },
     "thirst::http": _make_http_module,
     "thirst::env": _make_env_module,
     "thirst::process": _make_process_module,
@@ -1846,18 +1766,22 @@ class LockedImports:
             raise ImportError(f"Source '{name}' is not in thirsty.lock")
         return expected
 
-    def read_source(self, path: str | Path) -> str:
+    def read_source(
+        self, path: str | Path, *, budget: SourceImportBudget | None = None
+    ) -> str:
         from utf.thirsty_lang.package_manager import content_integrity
 
         candidate = (self.root / path).resolve()
         expected = self.source_integrity(candidate)
         name = candidate.relative_to(self.root).as_posix()
         try:
-            content = candidate.read_bytes()
+            content = read_source_bytes(candidate, budget=budget)
             if content_integrity(content) != expected:
                 raise ImportError(f"Lockfile integrity check failed: '{name}' changed")
-            return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        except (OSError, UnicodeError) as exc:
+            return normalize_source(content.decode("utf-8"))
+        except SourceImportLimitError:
+            raise
+        except (OSError, UnicodeError, SourceLimitError) as exc:
             raise ImportError(f"Cannot read locked source '{name}': {exc}") from exc
 
     def verify_stdlib(self, path_str: str) -> None:
@@ -1871,16 +1795,21 @@ class LockedImports:
             )
 
 
-def read_guarded_source(path: Path, expected_digest: str | None) -> str:
+def read_guarded_source(
+    path: Path,
+    expected_digest: str | None,
+    *,
+    budget: SourceImportBudget | None = None,
+) -> str:
     """Read one authorized source and check its bytes against the lock digest."""
     from utf.thirsty_lang.js_input import open_canonical_input
     from utf.thirsty_lang.package_manager import content_integrity
 
     with open_canonical_input(str(path)) as stream:
-        content = stream.read()
+        content = read_source_stream(stream, budget=budget)
     if expected_digest is not None and content_integrity(content) != expected_digest:
         raise ImportError(f"Lockfile integrity check failed: '{path.name}' changed")
-    return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return normalize_source(content.decode("utf-8"))
 
 
 def check_lock_integrity(dep_name: str, dep_version: str, lock: dict) -> bool:
@@ -1943,8 +1872,7 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
         if lock_context:
             source = lock_context.read_source(path_str)
         else:
-            with open(path_str, encoding="utf-8") as f:
-                source = f.read()
+            source = read_source_text(path_str)
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:

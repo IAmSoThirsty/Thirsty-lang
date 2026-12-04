@@ -11,9 +11,11 @@ one-use signed stdout shields. [Development plan](DEVELOPMENT_PLAN.md) ·
 ## Execution control: M4.1
 
 Every interpreter has finite default limits: 1,000,000 execution steps, a
-30-second cooperative deadline, and 64 nested bound callable entries. Host
-`ExecutionLimits` values or CLI `--max-steps`, `--timeout-seconds`, and
-`--max-call-depth` configure positive finite limits. Source mode and
+30-second cooperative deadline, 64 nested bound callable entries, and 1 MiB
+of guest stdout. Host `ExecutionLimits` values or CLI `--max-steps`,
+`--timeout-seconds`, `--max-call-depth`, and `--max-stdout-bytes` configure
+these limits. A zero stdout allowance stops the first attempted publication.
+Source mode and
 `--unsafe-core` cannot disable them. Calls, imports, callbacks, and cascades
 share prior work and the tightest joined caller/definer limits until the outer
 run finishes. A new host submission starts a fresh run.
@@ -437,7 +439,8 @@ checks. Exit projection and contracts do not introduce a TARL exit-policy gate.
 Projection rejects cycles, forged `__thirsty_native__` key segments, invalid
 native layouts, unsupported foreign values, and exceeded limits without calling
 their conversion or traversal hooks. Limits are depth 32, 10,000 nodes,
-1,048,576 aggregate UTF-8 string/key bytes, and 4,096-bit integer magnitude.
+1,048,576 aggregate UTF-8 string/key bytes, 1,048,576 aggregate binary bytes,
+and 4,096-bit integer magnitude.
 Generated metadata and repeated alias expansions count toward the budgets;
 the byte limit is not a complete encoded-JSON or whole-runtime memory limit.
 
@@ -529,6 +532,132 @@ Int. The default build derives a schema if the host supplies neither schema
 argument. Ordinary Node uses a single static policy and a host-asserted
 subject. Registered sources and fountain method contracts require the
 reference host.
+
+### Binary data in governed calls
+
+Both hosts can inspect immutable `Bytes` at governed call boundaries. A
+binary value is projected as its exact `byte_length` and lowercase `sha256`
+digest under the reserved native kind `bytes`. TARL receives those fields
+and the native marker. The program still receives the original immutable data.
+A rule can bind admission to a digest the operator obtained through a trusted
+process. A digest can reveal equality across observations and can be checked
+against likely payloads. Treat the digest as sensitive metadata when the
+underlying data is sensitive.
+
+The 1 MiB binary budget applies separately to each snapshot. Repeated
+references count toward the limit. Exit snapshots count the arguments and
+the result together. Replacing a byte value with different same-length data
+between live checks denies the call. Rebuild an earlier Node artifact to use
+binary projection. Earlier artifacts whose bytes match the prior compiler
+output retain their original behavior.
+
+Save this program as `inspect-packet.thirsty`.
+
+~~~thirsty
+import "thirst::fs" as fs
+
+glass inspect_packet(packet: Bytes) -> Int effects []
+    requires packet[0] == 0 {
+    return packet[1]
+}
+
+pour inspect_packet(fs.read_bytes("packet.bin"))
+~~~
+
+Create the four-byte test packet in the same directory.
+
+~~~python
+from pathlib import Path
+
+Path("packet.bin").write_bytes(bytes([0, 255, 13, 10]))
+~~~
+
+Save this policy as `inspect-packet.tarl`.
+
+~~~tarl
+when action == "import" and VALUE_OR(target, "") == "thirst::fs" => ALLOW
+when action == "read" and VALUE_OR(target, "") == "thirst::fs.read_bytes:packet.bin" => ALLOW
+when action == "inspect_packet" and VALUE_OR(packet.__thirsty_native__.kind, "") == "bytes" and VALUE_OR(packet.byte_length, 0) == 4 and VALUE_OR(packet.sha256, "") == "e9489f37fb3051e9efa1dc916004d7274e7b63975e3209708947267f2393a9be" => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run inspect-packet.thirsty --policy inspect-packet.tarl --authority reviewer
+thirsty build inspect-packet.thirsty --policy inspect-packet.tarl
+thirsty run-js inspect-packet.js --policy inspect-packet.tarl --authority reviewer
+~~~
+
+Both hosts print `255`. Changing the last byte preserves the length and
+denies the call under the digest rule. Removing the file-read grant denies
+access before the call. Both denials produce an empty stdout stream.
+
+### Verify archived binary admission offline
+
+An operator can check which binary arguments a recorded TARL decision covered.
+For the packet example, capture an audit archive and retain its head in
+trusted storage before handing off the archive. Node requires the archive
+outside the guest's launch directory.
+
+~~~text
+thirsty run inspect-packet.thirsty --policy inspect-packet.tarl --authority reviewer --audit-db ../packet-audit.sqlite3 --require-audit
+tarl audit checkpoint --db ../packet-audit.sqlite3 --out ../packet-audit.head
+tarl audit query --db ../packet-audit.sqlite3 --verdict ALLOW --json
+~~~
+
+Take `RUN_ID` from `launch_binding.run_id` in the recorded decision. Save the
+expected call as `packet-call.json`. The null placeholder will be replaced
+with the file's bytes during verification.
+
+~~~json
+{
+  "action": "inspect_packet",
+  "authority": {"subject": "reviewer", "authenticated": false, "grants": []},
+  "arguments": {"packet": null}
+}
+~~~
+
+~~~text
+thirsty verify-binary-admission --audit-db ../packet-audit.sqlite3 --checkpoint ../packet-audit.head --run-id RUN_ID --policy inspect-packet.tarl --call packet-call.json --binary /packet packet.bin
+~~~
+
+Each repeatable `--binary` option selects an existing null argument slot using
+JSON Pointer. For an argument containing a list, `/batch/frames/0` identifies
+its first frame. Ordinary JSON arguments are supplied with their original
+values. The verifier reconstructs the original context from the files and
+the authority fields. It checks the exact policy and historical `ALLOW` in
+one read-only view of the archive through the trusted checkpoint. An appended
+record stays outside an earlier checkpoint. The report includes the proof's
+archive link hash, original context hash, and launch binding.
+
+An ordinary unsigned host proof relies on the trust of the independently
+retained checkpoint. For an archived Ed25519 signature, supply its public
+proof-signer file with `--ed25519-key-file`. Successful verification concerns
+admission at the archived evaluation time. File transfer and external output
+completion require their own receipts. Supplying changed bytes or a different
+call, policy, or launch returns a failure status.
+
+### Authenticate an audit checkpoint at handoff
+
+Use a dedicated `audit-checkpoint` key to sign a verified proof archive
+head. The signature covers the archive identifier, head hash, and number
+of records. Keep the private key with the archive operator. Give the verifier
+the public key and expected archive identifier through an independently
+trusted channel.
+
+~~~text
+tarl keygen audit-checkpoint --key-id packet-officer --out checkpoint.key --pub checkpoint.pub
+tarl audit checkpoint --db ../packet-audit.sqlite3 --sign-with checkpoint.key --archive-id packet-review --out ../packet-audit.json
+tarl audit verify-chain --db ../packet-audit.sqlite3 --checkpoint ../packet-audit.json --checkpoint-key checkpoint.pub --archive-id packet-review
+~~~
+
+Add `--checkpoint-key checkpoint.pub --archive-id packet-review` to
+`thirsty verify-binary-admission` and use the signed JSON for `--checkpoint`.
+The binary verifier checks the signed prefix even after later appends.
+`tarl audit verify-chain` compares the full current archive with the signed
+checkpoint. Keep a separately trusted latest checkpoint when freshness
+matters. The signer must have a valid chain and writes signed output to a
+new file when `--out` is used.
 
 ## Collection library
 
@@ -1176,17 +1305,148 @@ services were not contacted to establish these results.
   authorizer. `execute(handle, sql[, params])` is a separate write action.
   Neither permits ATTACH/DETACH or extension loading; query also denies PRAGMAs
   and unknown SQL functions. Parameter arrays/dictionaries avoid SQL assembly.
-- `crypto.hmac(key, data)` / `hmac_sha256` use HMAC-SHA256. `verify_hmac` uses
-  constant-time comparison. `sign(data, private_seed_hex)` requires an explicit
-  32-byte Ed25519 seed. `public_key(seed)` derives the public key;
-  `verify(data, signature, public_key_hex)` verifies the `ed25519:` signature.
-  Old concatenation hashes/default-key signatures are not accepted.
+- The portable crypto section below covers hashing, authentication,
+  signatures, and the read grants for OS entropy.
 - Lock v2 hashes manifest, actual local source, bundled runtime source, and
   Python version. Run `thirsty lock` explicitly after intended changes and use
   `thirsty run --locked source.thirsty`. Legacy locks fail verification. Local
   source and bundled stdlib resolve; a remote registry does not yet exist.
   A lock is integrity evidence relative to its trusted baseline, not proof that
   an attacker-controlled replacement lock or runtime should be trusted.
+
+### Portable SQLite snapshot queries
+
+Both hosts offer `thirst::sqlite.query_snapshot(image, sql[, parameters])`.
+Pass immutable bytes from a standalone SQLite database in rollback format.
+Use a closed database or a separately exported backup. A WAL-format main
+file and images with incomplete pages are rejected. The snapshot is loaded
+into a fresh in-memory connection for each query.
+
+The result is a reservoir of dictionaries keyed by result column name.
+Integers retain their full signed 64-bit value. Blobs remain immutable bytes,
+and SQL NULL becomes `none`. Use aliases for repeated column names. An empty
+query result is an empty reservoir. Bind parameters with a reservoir, a tuple,
+or a dictionary with string keys.
+
+The connection permits a single read statement. It blocks writes, attachment,
+extensions, guest PRAGMAs, clock and randomness functions, and virtual tables.
+The host bounds the database image to 1 MiB, SQL text to 16 KiB, parameter data
+to 128 KiB across at most 64 parameters, and results to 1,024 rows, 32 columns,
+and 256 KiB of counted result data. The query has a finite SQLite instruction
+budget and observes the host's execution checkpoints. A failed or over-limit
+query releases no rows. The installed Python runtime needs SQLite deserialization,
+table-list and connection controls. [Python SQLite API](https://docs.python.org/3.11/library/sqlite3.html) · [SQLite deserialization](https://www.sqlite.org/c3ref/deserialize.html)
+
+Save this as `ledger-report.thirsty`. Use a local `ledger.sqlite3` with an
+`entries(state TEXT, amount INTEGER)` table.
+
+~~~thirsty
+import "thirst::sqlite" as db
+import "thirst::fs" as fs
+
+glass total(image) effects [] {
+    drink sql = "SELECT SUM(amount) AS total FROM entries WHERE state = :state"
+    drink rows = db.query_snapshot(image, sql, {"state": "approved"})
+    return rows[0].total
+}
+
+drink image = fs.read_bytes("ledger.sqlite3", 1048576)
+pour total(image)
+~~~
+
+Save this as `ledger-report.tarl`.
+
+~~~tarl
+when action == "import" and target in ["thirst::sqlite", "thirst::fs"] => ALLOW
+when action == "read" and target == "thirst::fs.read_bytes:ledger.sqlite3" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run ledger-report.thirsty --policy ledger-report.tarl --authority reviewer
+thirsty build ledger-report.thirsty --policy ledger-report.tarl
+thirsty run-js ledger-report.js --policy ledger-report.tarl --authority reviewer
+~~~
+
+An imported snapshot function operates on the bytes it receives and can run
+inside `effects []`. Reading the database file and publishing the report each
+require their own grant. The reference host also offers the separate existing
+connection API documented above.
+
+### Portable crypto and entropy
+
+The reference and governed Node hosts expose `thirst::crypto`. The
+deterministic functions work inside `effects []` after an admitted import.
+Data and HMAC keys take immutable `Bytes` or UTF-8 `String` values of at most
+1 MiB each. Reading those bytes from a file requires a separate file grant.
+
+| Function | Result and input contract |
+|---|---|
+| `sha256(data)` | Lowercase hex SHA-256 digest. |
+| `hmac(key, data)`, `hmac_sha256(key, data)` | Lowercase hex HMAC-SHA256. The key must be nonempty. |
+| `verify_hmac(key, data, mac)` | Boolean. Compares a hexadecimal MAC with the same-length expected digest using constant-time comparison. |
+| `sign(data, seed)`, `ed25519_sign(data, seed)` | `ed25519:` followed by a lowercase hex signature. |
+| `public_key(seed)` | Lowercase hex Ed25519 public key. |
+| `verify(data, signature, public_key)`, `ed25519_verify(data, signature, public_key)` | Boolean. Requires an `ed25519:` signature and returns `false` for malformed key or signature, or a mismatch. Invalid data type or size raises a data error. |
+| `random_bytes(count)` | Lowercase hex for 0 to 1,048,576 OS random bytes. Requires `read "thirst::crypto.random_bytes:<count>"`. |
+| `uuid4()` | Canonical version 4 UUID text. Requires `read "thirst::crypto.uuid4"`. |
+
+Ed25519 seeds and public keys may be 32 raw bytes or hex text. Verify with a
+public key provisioned by the caller's trust process. SHA-256 provides a
+digest for comparison. HMAC authenticates to parties that hold the shared key.
+The hosts use Python's HMAC primitives and the installed Ed25519 library.
+[Python HMAC](https://docs.python.org/3/library/hmac.html) · [Cryptography Ed25519](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/ed25519/)
+
+Save this as `verify-report.thirsty`. The public key below is for this example.
+
+~~~thirsty
+import "thirst::crypto" as crypto
+import "thirst::fs" as fs
+
+glass verify_report(data: Bytes, signature: String) -> Bool effects [] {
+    drink key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    return crypto.ed25519_verify(data, signature, key)
+}
+
+drink data = fs.read_bytes("report.bin")
+drink signature = fs.read_file("report.sig", 512)
+pour verify_report(data, signature)
+~~~
+
+With the installed package's Python interpreter, run this fixture generator
+in the same directory. Its private seed is public test data.
+
+~~~python
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+data = b"\x00\xff\r\n"
+seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+signature = "ed25519:" + Ed25519PrivateKey.from_private_bytes(seed).sign(data).hex()
+Path("report.bin").write_bytes(data)
+Path("report.sig").write_text(signature, encoding="ascii")
+~~~
+
+Save this as `verify-report.tarl`.
+
+~~~tarl
+when action == "import" and target in ["thirst::crypto", "thirst::fs"] => ALLOW
+when action == "read" and target == "thirst::fs.read_bytes:report.bin" => ALLOW
+when action == "read" and target == "thirst::fs.read_file:report.sig" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run verify-report.thirsty --policy verify-report.tarl --authority reviewer
+thirsty build verify-report.thirsty --policy verify-report.tarl
+thirsty run-js verify-report.js --policy verify-report.tarl --authority reviewer
+~~~
+
+Both hosts print `True` for the fixture. If you modify `report.bin`, they
+print `False`. Removing either file-read rule denies the corresponding read.
 
 ### Schema-checked JSON input
 
@@ -1230,6 +1490,74 @@ limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate
 object keys, invalid Unicode scalars and non-finite numbers. Both hosts
 use the same validator under the existing `import thirst::json` permission.
 The operation can run inside `effects []`.
+
+### Portable CSV records
+
+Both hosts provide `thirst::csv` after TARL admits its import.
+`csv.parse(text)` returns a list of rows with string fields.
+`csv.stringify(rows)` returns text with CRLF record terminators and quotes
+fields as needed. Both functions can run inside `effects []` after the import.
+
+The parser accepts comma separators, LF and CRLF between records, one optional
+leading UTF-8 BOM, quoted line breaks, and doubled quotes inside quoted fields.
+It preserves field text, row width, empty fields and leading zeroes. An empty
+document returns no records. A blank line is a record with one empty field.
+Headers are ordinary rows. The program selects and validates them. Malformed
+quoting, bare CR record separators, NUL and invalid Unicode raise a recoverable
+data error. Serialization requires each row to have at least one string field.
+
+Each operation allows up to 1 MiB of CSV text, 16,384 rows, 256 fields per row
+and 65,536 fields overall. A parse failure returns no rows. Serialization checks
+the complete escaped output, including record terminators, against the byte limit.
+
+Save this program as `sales-report.thirsty`.
+
+~~~thirsty
+import "thirst::csv" as csv
+import "thirst::fs" as fs
+
+drink rows = csv.parse(fs.read_file("sales.csv", 1048576))
+drink report: Reservoir[Reservoir[String]] = [["item", "units"]]
+for row in rows[1:] {
+    thirsty (length(row) == 3 and row[2] == "approved") {
+        push(report, [row[0], row[1]])
+    }
+}
+fs.write_file_atomic("approved.csv", csv.stringify(report))
+pour length(report) - 1
+~~~
+
+Save this data as `sales.csv`.
+
+~~~csv
+item,units,state
+"soda, blue",04,approved
+water,2,held
+~~~
+
+Save this policy as `sales-report.tarl`.
+
+~~~tarl
+when action == "import" and target == "thirst::csv" => ALLOW
+when action == "import" and target == "thirst::fs" => ALLOW
+when action == "read" and target == "thirst::fs.read_file:sales.csv" => ALLOW
+when action == "write" and target == "thirst::fs.write_file_atomic:approved.csv" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+Run these commands from the directory containing the data and program.
+
+~~~text
+thirsty run sales-report.thirsty --policy sales-report.tarl --authority reviewer
+thirsty build sales-report.thirsty --policy sales-report.tarl
+thirsty run-js sales-report.js --policy sales-report.tarl --authority reviewer
+~~~
+
+Both runs print `1` and publish `approved.csv` with the header and
+`"soda, blue",04`. Removing the publication grant denies the write and
+leaves any existing report intact. The CSV functions only process in-memory
+values. The file read and atomic publication require their own exact grants.
 
 ### Portable TSCG-B text frames
 
@@ -1456,6 +1784,26 @@ concatenation and repetition. They reject indexed assignment. Tuple members
 can still hold mutable values under their original contracts. JSON renders
 tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
 and preserves a leading byte order mark.
+
+`Bytes` is a type annotation on the reference and governed Node hosts.
+Use it for variables, parameters, returns, struct fields, and nested types
+such as `Reservoir[Bytes]`. An annotation checks values supplied through
+`Any` at the binding boundary. A String, tuple, or reservoir requires an
+explicit conversion such as `collections.encode_utf8` or `collections.bytes`.
+Indexing and iteration produce `Int`. Slicing, concatenation, and repetition
+preserve `Bytes`. Assignment to an index is rejected.
+
+~~~thirsty
+import "thirst::collections" as collections
+
+glass first_two(data: Bytes) -> Bytes effects [] {
+    return data[:2]
+}
+
+drink packet: Bytes = collections.bytes([0, 255, 1])
+drink header: Bytes = first_two(packet)
+pour header[1]
+~~~
 
 Repeat a String or Reservoir with `sequence * count` or `count * sequence`.
 The count must be an Int, and the result keeps the sequence type. Zero and

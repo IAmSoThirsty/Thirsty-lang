@@ -88,9 +88,10 @@ ERROR_CODES = {
     "E501": "CRC32 checksum mismatch",
     "E502": "SHA-256 hash mismatch",
     "E503": "Invalid frame magic: got {magic}",
-    # General errors (E900-E901)
+    # General errors (E900-E902)
     "E900": "IO error: {detail}",
     "E901": "Syntax error: {detail}",
+    "E902": "Frontend limit exceeded: {detail}",
 }
 
 

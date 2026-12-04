@@ -65,6 +65,11 @@ from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
+from utf.thirsty_lang.source_limits import (
+    check_source_text,
+    normalize_source,
+    read_source_text,
+)
 from utf.thirsty_lang.token import TokenType
 
 if TYPE_CHECKING:
@@ -83,12 +88,22 @@ def _add_execution_limit_options(parser, *, node=False):
         ),
     )
     parser.add_argument("--max-call-depth", type=int, help="Maximum nested call depth")
+    parser.add_argument(
+        "--max-stdout-bytes",
+        type=int,
+        help="Maximum canonical UTF-8 bytes of guest stdout per run (default: 1048576)",
+    )
 
 
 def _execution_limits(args):
     options = {
         name: value
-        for name in ("max_steps", "timeout_seconds", "max_call_depth")
+        for name in (
+            "max_steps",
+            "timeout_seconds",
+            "max_call_depth",
+            "max_stdout_bytes",
+        )
         if (value := getattr(args, name, None)) is not None
     }
     try:
@@ -468,6 +483,47 @@ def main():
         "--policy", type=Path, help="Host-selected TARL catalog policy"
     )
 
+    binary_verify_parser = subparsers.add_parser(
+        "verify-binary-admission",
+        help="Verify historical binary call admission against a trusted TARL checkpoint",
+    )
+    binary_verify_parser.add_argument("--audit-db", required=True, type=Path)
+    binary_verify_parser.add_argument(
+        "--checkpoint",
+        required=True,
+        type=Path,
+        help="Independently retained TARL checkpoint",
+    )
+    binary_verify_parser.add_argument(
+        "--checkpoint-key", type=Path, help="Trusted audit-checkpoint public key"
+    )
+    binary_verify_parser.add_argument(
+        "--archive-id", help="Expected identifier of the signed archive"
+    )
+    binary_verify_parser.add_argument("--run-id", required=True)
+    binary_verify_parser.add_argument("--policy", required=True, type=Path)
+    binary_verify_parser.add_argument(
+        "--call",
+        required=True,
+        type=Path,
+        help="JSON with the action, authority and original arguments",
+    )
+    binary_verify_parser.add_argument(
+        "--binary",
+        required=True,
+        nargs=2,
+        action="append",
+        metavar=("POINTER", "PATH"),
+        help="Bind a null argument slot selected by JSON Pointer to a local binary file",
+    )
+    binary_verify_parser.add_argument(
+        "--ed25519-key-file",
+        action="append",
+        type=Path,
+        default=[],
+        help="Trusted TARL public key file for an archived Ed25519 signature",
+    )
+
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Project health check")
     doctor_parser.add_argument(
@@ -522,6 +578,8 @@ def main():
             cmd_lock(args)
         elif args.command == "perimeter":
             cmd_perimeter(args)
+        elif args.command == "verify-binary-admission":
+            cmd_verify_binary_admission(args)
         elif args.command == "doctor":
             cmd_doctor(args)
         elif args.command == "lsp":
@@ -533,6 +591,23 @@ def main():
         if os.environ.get("THIRSTY_DEBUG"):
             traceback.print_exc()
         sys.exit(1)
+
+
+def cmd_verify_binary_admission(args):
+    from utf.thirsty_lang.binary_verification import verify_binary_admission
+
+    result = verify_binary_admission(
+        audit_db=args.audit_db,
+        checkpoint=args.checkpoint,
+        run_id=args.run_id,
+        policy=args.policy,
+        call=args.call,
+        files=[(pointer, Path(path)) for pointer, path in args.binary],
+        ed25519_key_files=tuple(args.ed25519_key_file),
+        checkpoint_key=args.checkpoint_key,
+        archive_id=args.archive_id,
+    )
+    print(json.dumps(result, indent=2))
 
 
 def cmd_perimeter(args):
@@ -580,8 +655,9 @@ def _lex_parse_check(
 ):
     """Lex, parse and check a source file."""
 
-    with open(file_path, encoding="utf-8") as f:
-        return _check_source(f.read(), mode=mode, effect_warnings=effect_warnings)
+    return _check_source(
+        read_source_text(file_path), mode=mode, effect_warnings=effect_warnings
+    )
 
 
 def _check_source(source, *, mode=None, effect_warnings=False):
@@ -590,7 +666,8 @@ def _check_source(source, *, mode=None, effect_warnings=False):
     from utf.thirsty_lang.lexer import Lexer
     from utf.thirsty_lang.parser import Parser
 
-    source = source.replace("\r\n", "\n").replace("\r", "\n")
+    check_source_text(source)
+    source = normalize_source(source)
     lexer = Lexer(source)
     tokens = lexer.lex()
 
@@ -750,6 +827,7 @@ result
                 "max_steps",
                 "timeout_seconds",
                 "max_call_depth",
+                "max_stdout_bytes",
                 "policy",
                 "context_schema",
                 "authority",
@@ -790,8 +868,7 @@ result
             if locked_imports is not None:
                 source = locked_imports.read_source(file_path)
             else:
-                with open(file_path, encoding="utf-8") as f:
-                    source = f.read()
+                source = read_source_text(file_path)
         except (OSError, UnicodeError, ValueError, ImportError) as exc:
             print(f"Error: cannot load source: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -814,6 +891,8 @@ result
         sys.exit(1)
 
     shield = module_shield(ast)
+    if shield is not None and getattr(args, "max_stdout_bytes", None) is not None:
+        raise ValueError("--max-stdout-bytes requires a non-shield module")
     if run_id is not None and shield is None:
         print(
             "Governance denied: --shield-run-id requires a shield module",
@@ -1196,8 +1275,7 @@ def cmd_fmt(args):
             print(f"Error: File not found: {file_path}", file=sys.stderr)
             continue
 
-        with open(file_path, encoding="utf-8") as f:
-            source = f.read()
+        source = read_source_text(file_path)
 
         lexer = Lexer(source)
         tokens = lexer.lex()
@@ -1415,7 +1493,12 @@ def cmd_run_js(args):
             )
         if any(
             getattr(args, option, None) is not None
-            for option in ("max_steps", "max_call_depth", "timeout_seconds")
+            for option in (
+                "max_steps",
+                "max_call_depth",
+                "timeout_seconds",
+                "max_stdout_bytes",
+            )
         ):
             raise ValueError(
                 "run-js execution limit options require a non-shield module"
@@ -1643,6 +1726,8 @@ def _transpile_to_js(
     context_schema: ContextSchema | None = None,
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
+    from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
+    from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.js_path import PATH_MODULE
@@ -1651,8 +1736,9 @@ def _transpile_to_js(
     from utf.thirsty_lang.js_times import times_runtime
     from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
     from utf.thirsty_lang.range_value import RANGE_MODULE
+    from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
-    from utf.thirsty_lang.typesys import UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, UnfoldType
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -1730,6 +1816,10 @@ def _transpile_to_js(
             policy,
             pure=mode == "pure",
             strict=mode == "strict",
+            csv=CSV_MODULE in imported_paths,
+            crypto=CRYPTO_MODULE in imported_paths,
+            bytes_contracts=BytesType in runtime_features,
+            sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
             unfolds=UNFOLD_MODULE in imported_paths
@@ -1791,7 +1881,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import Type, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, Type, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -1968,13 +2058,14 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
             field=field,
         )
         pending = [contract]
-        while pending and UnfoldType not in runtime_features:
+        while pending:
             part = pending.pop()
-            if isinstance(part, tuple):
+            if part == "Bytes":
+                runtime_features.add(BytesType)
+            elif isinstance(part, tuple):
                 if part[0] == "Unfold":
                     runtime_features.add(UnfoldType)
-                else:
-                    pending.extend(part[1:])
+                pending.extend(part[1:])
         return contract
 
     def bindings(statements):
@@ -3342,6 +3433,8 @@ def _emit_manifest(
     governed_stdin: bool = False,
 ):
     """Emit governance manifest."""
+    from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
+    from utf.thirsty_lang.crypto_tools import RANDOM_TARGET_PREFIX, UUID_TARGET
     from utf.thirsty_lang.file_output import (
         MKDIR_TARGET_PREFIX,
         REMOVE_TARGET_PREFIX,
@@ -3418,6 +3511,14 @@ def _emit_manifest(
                     if TIME_MODULE in modules
                 ),
                 *(
+                    [
+                        {"action": "read", "target_prefix": RANDOM_TARGET_PREFIX},
+                        {"action": "read", "target": UUID_TARGET},
+                    ]
+                    if CRYPTO_MODULE in modules
+                    else []
+                ),
+                *(
                     {"action": "read", **target}
                     for base in PATH_READ_TARGETS
                     for target in ({"target": base}, {"target_prefix": base + ":"})
@@ -3491,8 +3592,7 @@ def _proof_report(args, require_policy: bool) -> tuple[dict, list]:
         print("Error: --policy is required", file=sys.stderr)
         sys.exit(1)
     policy_text = _read_optional_policy(policy_path)
-    with open(args.file, encoding="utf-8") as f:
-        source = f.read()
+    source = read_source_text(args.file)
     lexer = Lexer(source)
     parser = Parser(lexer.lex())
     ast = parser.parse()
@@ -3832,7 +3932,7 @@ main</code></pre>
     <p>Shadow Thirst: mutation, validated_canonical, shadow, invariant, canonical, promote, reject</p>
 
     <h2>Types</h2>
-     <p>Int, Float, Bool, String, Void, Any, Error, Quenched, Reservoir, Task, Result, Governed</p>
+     <p>Int, Float, Bool, String, Bytes, Void, Any, Error, Quenched, Reservoir, Task, Result, Governed</p>
 
     <h2>CLI</h2>
     <p><code>thirsty run file.thirsty</code> — Execute a program</p>

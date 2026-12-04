@@ -6,7 +6,9 @@ import argparse
 import dataclasses
 import datetime
 import json
+import sqlite3
 import sys
+from pathlib import Path
 
 from utf.tarl.context import ContextResolutionError, load_context_json
 from utf.tarl.core import PolicyParser, evaluate_policy
@@ -14,6 +16,7 @@ from utf.tarl.core import PolicyParser, evaluate_policy
 
 def main():
     from utf.console import enable_utf8
+    from utf.tarl.keystore import ROLES
 
     enable_utf8()
     parser = argparse.ArgumentParser(
@@ -209,6 +212,12 @@ def main():
         'suffix rewrite/truncation); see "audit checkpoint"',
     )
     audit_chain.add_argument("--json", "-j", action="store_true", help="Output as JSON")
+    audit_chain.add_argument(
+        "--checkpoint-key", type=Path, help="Trusted audit-checkpoint public key"
+    )
+    audit_chain.add_argument(
+        "--archive-id", help="Expected identifier of the signed archive"
+    )
     audit_checkpoint = audit_sub.add_parser(
         "checkpoint", help="Write the current audit chain head to a file"
     )
@@ -224,6 +233,10 @@ def main():
         metavar="FILE",
         help="File to write the head hash to (default: stdout)",
     )
+    audit_checkpoint.add_argument(
+        "--sign-with", type=Path, help="Private audit-checkpoint key"
+    )
+    audit_checkpoint.add_argument("--archive-id", help="Archive identifier to sign")
     audit_stdout = audit_sub.add_parser(
         "stdout", help="Verify and inspect ordinary stdout receipts"
     )
@@ -290,7 +303,7 @@ def main():
     )
     keygen_parser.add_argument(
         "role",
-        choices=["authority-issuer", "proof-signer", "time-authority"],
+        choices=ROLES,
         help="Which trust root the key is for",
     )
     keygen_parser.add_argument(
@@ -721,11 +734,27 @@ def _cmd_audit(args):
 
     if args.audit_command in ("verify-chain", "stdout", "file-publications"):
         expected_head = None
+        expected_records = None
+        signed = args.audit_command == "verify-chain" and (
+            args.checkpoint_key is not None or args.archive_id is not None
+        )
+        if signed and args.checkpoint is None:
+            print("Error: Signed verification requires --checkpoint", file=sys.stderr)
+            sys.exit(1)
         if getattr(args, "checkpoint", None):
             try:
-                with open(args.checkpoint) as f:
-                    expected_head = f.read().strip()
-            except OSError as e:
+                if args.audit_command == "verify-chain":
+                    from utf.tarl.checkpoint import read_audit_checkpoint
+
+                    expected_head, expected_records = read_audit_checkpoint(
+                        Path(args.checkpoint),
+                        public_key=args.checkpoint_key,
+                        archive_id=args.archive_id,
+                    )
+                else:
+                    with open(args.checkpoint) as f:
+                        expected_head = f.read().strip()
+            except (OSError, ValueError) as e:
                 print(f"Error reading checkpoint: {e}", file=sys.stderr)
                 sys.exit(1)
         if args.audit_command != "verify-chain":
@@ -752,8 +781,18 @@ def _cmd_audit(args):
             sys.exit(0 if report.valid else 1)
 
         try:
-            with TarlAuditArchive(args.db) as arc:
+            with TarlAuditArchive(args.db, create=not signed, read_only=signed) as arc:
                 result = arc.verify_chain(expected_head=expected_head)
+                if (
+                    result.valid
+                    and expected_records is not None
+                    and result.length != expected_records
+                ):
+                    result = dataclasses.replace(
+                        result,
+                        valid=False,
+                        reason="Archive record count does not match signed checkpoint",
+                    )
         except Exception as e:
             print(f"Error reading archive: {e}", file=sys.stderr)
             sys.exit(1)
@@ -774,6 +813,29 @@ def _cmd_audit(args):
         sys.exit(0 if result.valid else 1)
 
     if args.audit_command == "checkpoint":
+        if args.sign_with is not None or args.archive_id is not None:
+            from utf.tarl.checkpoint import sign_archive_checkpoint
+
+            if args.sign_with is None or args.archive_id is None:
+                print(
+                    "Error: Signing requires --sign-with and --archive-id",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
+            try:
+                document = sign_archive_checkpoint(
+                    Path(args.db), args.archive_id, args.sign_with
+                )
+                if args.out:
+                    with Path(args.out).open("x", encoding="utf-8") as stream:
+                        stream.write(json.dumps(document, indent=2) + "\n")
+                    print(f"Wrote signed checkpoint to {args.out}")
+                else:
+                    print(json.dumps(document, indent=2))
+            except (OSError, ValueError, sqlite3.Error) as error:
+                print(f"Error signing checkpoint: {error}", file=sys.stderr)
+                sys.exit(1)
+            sys.exit(0)
         try:
             with TarlAuditArchive(args.db) as arc:
                 head = arc.head_hash()

@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.10] - 2026-12-04
+
+Development commits 81–90 after 0.9.1, ending at `d8bcf2a06cac4a80fdc57538eb8dc291b9e728ce`. Local release tag `pypi-v0.9.10`.
+
+- Add bounded portable CSV records (`b22198424133`)
+- Bound cumulative guest stdout across both hosts (`d944268dbf54`)
+- Bound source admission and frontend analysis (`12ec012273cd`)
+- Bound aggregate local source imports (`e9ab22de2f1b`)
+- Add portable bounded SQLite snapshot queries (`507c6b1ee05c`)
+- Add portable bounded crypto primitives (`891f81918529`)
+- Enforce first-class Bytes type contracts (`8ea551ac134c`)
+- Bind governed binary values to TARL call proofs (`85d5ef493ecd`)
+- Verify archived binary TARL admission offline (`9a6366aef625`)
+- Authenticate TARL audit checkpoints with Ed25519 (`d8bcf2a06cac`)
+
 ## [0.9.9] - 2026-12-04
 
 Development commits 71–80 after 0.9.1, ending at `b9e95b49605eb5caec70f7e288aee4264d147ddb`. Local release tag `pypi-v0.9.9`.

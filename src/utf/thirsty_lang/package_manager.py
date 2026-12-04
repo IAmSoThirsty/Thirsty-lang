@@ -13,6 +13,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from utf.thirsty_lang.source_limits import read_source_bytes
+
 LOCKFILE_VERSION = 2
 
 
@@ -66,7 +68,7 @@ def project_sources(root: Path) -> dict[str, str]:
             if not resolved.is_relative_to(root):
                 raise ValueError(f"Source escapes project root: {path}")
             sources[path.relative_to(root).as_posix()] = content_integrity(
-                path.read_bytes()
+                read_source_bytes(path)
             )
     return sources
 
@@ -156,7 +158,7 @@ class PackageManager:
         return {
             "version": str(spec.get("version", "*")) if isinstance(spec, dict) else "*",
             "resolved": path.relative_to(root).as_posix(),
-            "integrity": content_integrity(path.read_bytes()),
+            "integrity": content_integrity(read_source_bytes(path)),
         }
 
     def generate_lock(self, dependencies: dict | None = None) -> dict:
@@ -243,7 +245,7 @@ class PackageManager:
             if not path.is_relative_to(root) or not path.is_file():
                 mismatch(name, expected, None)
             else:
-                mismatch(name, expected, content_integrity(path.read_bytes()))
+                mismatch(name, expected, content_integrity(read_source_bytes(path)))
         for name, entry in deps.items():
             if not isinstance(entry, dict) or not isinstance(
                 entry.get("resolved"), str
@@ -264,7 +266,7 @@ class PackageManager:
             else:
                 path = (root / target).resolve()
                 computed = (
-                    content_integrity(path.read_bytes())
+                    content_integrity(read_source_bytes(path))
                     if path.is_relative_to(root) and path.is_file()
                     else None
                 )

@@ -7,11 +7,16 @@ it is not a portable code signature or an operating-system security boundary.
 import math
 import weakref
 from dataclasses import dataclass
+from hashlib import sha256
 from threading import RLock
 from typing import Any, cast
 from uuid import uuid4
 
-from utf.tarl.context import compose_context_layers
+from utf.tarl.context import (
+    ContextResolutionError,
+    compose_context_layers,
+    prepare_context,
+)
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 
@@ -20,11 +25,29 @@ NATIVE_PROFILE = "thirsty.native-value.v1"
 MAX_DEPTH = 32
 MAX_NODES = 10_000
 MAX_UTF8_BYTES = 1_048_576
+MAX_BINARY_BYTES = 1_048_576
 MAX_INTEGER_BITS = 4096
+BINARY_FIELDS = frozenset({"byte_length", "sha256"})
 
 
 class GovernedValueError(ValueError):
     """A value cannot be represented by the governed native-value profile."""
+
+
+def validate_normalized_binary_values(context: dict[str, Any]) -> None:
+    """Reject extra fields merged into native Bytes by dotted-path expansion."""
+    pending: list[Any] = [context]
+    while pending:
+        item = pending.pop()
+        if type(item) is dict:
+            marker = item.get(NATIVE_MARKER)
+            if type(marker) is dict and marker.get("kind") == "bytes":
+                if item.keys() != BINARY_FIELDS | {NATIVE_MARKER}:
+                    raise GovernedValueError("unexpected field in governed Bytes")
+            else:
+                pending.extend(item.values())
+        elif type(item) is list:
+            pending.extend(item)
 
 
 def governed_call_context(
@@ -110,6 +133,9 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
         raise GovernedValueError("governed context must be an exact dict")
     nodes = 0
     utf8_bytes = 0
+    binary_bytes_left = MAX_BINARY_BYTES
+    has_binary = False
+    has_dotted_key = False
     active: set[int] = set()
 
     def node() -> None:
@@ -132,15 +158,18 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
         return value
 
     def object_key(value: Any, *, generated: bool = False) -> str:
+        nonlocal has_dotted_key
         node()
         if type(value) is not str:
             raise GovernedValueError("governed object keys must be exact strings")
         string(value)
         if not generated and NATIVE_MARKER in value.split("."):
             raise GovernedValueError("reserved native metadata key in governed value")
+        has_dotted_key |= "." in value
         return value
 
     def walk(value: Any, depth: int) -> Any:
+        nonlocal binary_bytes_left, has_binary
         if depth > MAX_DEPTH:
             raise GovernedValueError("governed value exceeds depth budget")
         node()
@@ -157,6 +186,20 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
             return value
         if value_type is str:
             return string(value)
+        if value_type is bytes:
+            has_binary = True
+            size = len(value)
+            if size > binary_bytes_left:
+                raise GovernedValueError("governed binary byte budget exceeded")
+            binary_bytes_left -= size
+            return {
+                object_key(NATIVE_MARKER, generated=True): walk(
+                    {"profile": NATIVE_PROFILE, "kind": "bytes", "name": "Bytes"},
+                    depth + 1,
+                ),
+                object_key("byte_length"): walk(size, depth + 1),
+                object_key("sha256"): walk(sha256(value).hexdigest(), depth + 1),
+            }
         address = id(value)
         if address in active:
             raise GovernedValueError("cyclic governed value")
@@ -251,4 +294,11 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
         finally:
             active.remove(address)
 
-    return cast(dict[str, Any], walk(context, 0))
+    projected = cast(dict[str, Any], walk(context, 0))
+    if has_binary and has_dotted_key:
+        try:
+            canonical = prepare_context(projected).canonical
+        except ContextResolutionError as exc:
+            raise GovernedValueError(str(exc)) from exc
+        validate_normalized_binary_values(canonical)
+    return projected

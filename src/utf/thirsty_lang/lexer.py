@@ -5,7 +5,13 @@ Character-by-character tokenizer with source span tracking and error handling.
 
 from typing import TypeGuard
 
-from utf.thirsty_lang.diagnostics import Diagnostic
+from utf.thirsty_lang.diagnostics import Diagnostic, make_error
+from utf.thirsty_lang.source_limits import (
+    MAX_SOURCE_TOKENS,
+    BoundedDiagnostics,
+    SourceLimitError,
+    check_source_text,
+)
 from utf.thirsty_lang.token import KEYWORDS, Token, TokenType
 
 
@@ -33,7 +39,7 @@ class Lexer:
     def __init__(self, source: str):
         self.source = source
         self.tokens: list[Token] = []
-        self.errors: list[Diagnostic] = []
+        self.errors: list[Diagnostic] = BoundedDiagnostics()
         self.start = 0  # start of current lexeme
         self.current = 0  # current position
         self.line = 1
@@ -42,9 +48,20 @@ class Lexer:
 
     def lex(self) -> list[Token]:
         """Tokenize the entire source and return tokens."""
-        while not self._is_at_end():
-            self.start = self.current
-            self._scan_token()
+        try:
+            check_source_text(self.source)
+            while not self._is_at_end():
+                self.start = self.current
+                self._scan_token()
+        except SourceLimitError as error:
+            self.tokens.clear()
+            span = (self.line, self.col, self.line, self.col)
+            self.errors = [make_error("E902", span=span, detail=str(error))]
+        except UnicodeEncodeError:
+            self.tokens.clear()
+            self.errors = [
+                Diagnostic("E001", "Source must be valid UTF-8 text", (1, 1, 1, 1))
+            ]
         self.tokens.append(
             Token(
                 TokenType.EOF,
@@ -83,6 +100,8 @@ class Lexer:
         return True
 
     def _add_token(self, token_type: TokenType, lexeme: str | None = None):
+        if len(self.tokens) == MAX_SOURCE_TOKENS:
+            raise SourceLimitError(f"source exceeds {MAX_SOURCE_TOKENS} tokens")
         text = lexeme if lexeme is not None else self.source[self.start : self.current]
         self.tokens.append(
             Token(token_type, text, self.line, self.start - self.line_start + 1)

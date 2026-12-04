@@ -675,10 +675,26 @@ OS worker isolation remains open.
    break the intended boundary and is not an acceptable shortcut to Python's
    library ecosystem.
 
+The [portable CSV library](GENERAL_PURPOSE_LANGUAGE.md#portable-csv-records)
+adds bounded tabular text input and deterministic output on the reference and
+Node hosts. Both use the same codec and require an admitted library import.
+The installed report exercises distinct grants for input, atomic output and
+stdout, including denied publication. Headers and any domain types stay under
+the caller's control.
+
 ## Remaining issues and repair paths
 
 | Issue | Classification | Next concrete work |
 |---|---|---|
+| Authorized guest stdout could accumulate across a run without an output cap | Fixed in local development | Both ordinary hosts have a host-selected canonical UTF-8 stdout budget. Oversize records stop execution before publication. Reference calls and cascades share the budget. See `test_stdout_budget.py`. |
+| Oversized source and deeply nested syntax could reach decoding or recursive analysis without a common limit | Fixed in local development | Source reads, tokens, grammar nesting, AST size and pass diagnostics are bounded before either host runs code. See [frontend source limits](EXECUTION_CONTROL.md#frontend-source-limits) and `test_frontend_limits.py`. |
+| Reference imports lacked shared source limits and Node checked total dependency bytes after initial analysis | Fixed in local development | Both import paths cap attempts, nesting, and total source bytes, including repeated cached expansion. See [local source import budget](EXECUTION_CONTROL.md#local-source-import-budget) and `test_source_import_budget.py`. |
+| Database reporting depended on reference-only connection handles | Fixed for detached SQLite snapshots in local development | Both hosts query immutable database bytes with bounded read-only SQL, exact portable values, and separate file-read authorization. See [portable SQLite snapshot queries](GENERAL_PURPOSE_LANGUAGE.md#portable-sqlite-snapshot-queries) and `test_portable_sqlite_snapshot.py`. |
+| Hashing and signatures accepted only text on the reference host | Fixed in local development | Both hosts hash, authenticate, sign, and verify bounded raw bytes or UTF-8 text. OS entropy requires dedicated per-operation TARL reads. See [portable crypto and entropy](GENERAL_PURPOSE_LANGUAGE.md#portable-crypto-and-entropy) and `test_portable_crypto.py`. |
+| Immutable byte values could not be declared in function and data contracts | Fixed in local development | `Bytes` supports typed bindings, parameters, returns, struct fields, and nested collection contracts on both hosts. Indexing and iteration infer `Int`. Tests exercise runtime rejection of wrong values flowing through `Any`. |
+| Governed call snapshots denied immutable binary values | Fixed in local development | Both hosts project the exact byte length and SHA-256 under the reserved native marker. TARL admission and archived decision proofs bind that projection. Bound binary work, deny forged shape and added dotted fields, and detect equal-length substitutions at live checks. |
+| Operators could not verify original binary arguments directly against a retained call proof | Fixed for binary and JSON call contexts in local development | Reconstruct file-backed Bytes arguments, select the governed ALLOW under the expected run, and verify the exact context and policy against an independent archive checkpoint. |
+| A checkpoint shared during handoff required separate authentication | Fixed in local development | Sign the checked proof archive head, record count, and archive identifier with a dedicated Ed25519 key and verify against an independently trusted public key. |
 | Guarded reference reads opened a separate path after policy authorization | Fixed in local development | `thirsty run --path-guard-root DIR` and embedded guards bind `thirst::fs.read_file` to one canonical name across governing frames. Linux and Windows open the regular file through held handles. See `test_confined_file_read.py`. |
 | Guarded reference atomic writes could authorize a different path than they published | Fixed in local development | Both authority checks use the absolute path selected before staging. `test_file_output.py` covers an intervening working-directory change and terminal denial after staging. |
 | Guarded reference source imports could reopen a resolved name after policy approval | Fixed in local development | The importer uses a held regular-file open and checks one captured byte sequence against every active lock. See `test_guarded_source_import.py` for transitive imports, exact-path policy, and changed or conflicting source digests. |
