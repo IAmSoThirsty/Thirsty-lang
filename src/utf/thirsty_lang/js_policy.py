@@ -27,6 +27,12 @@ from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
 from utf.thirsty_lang import csv_codec
+from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
+from utf.thirsty_lang.crypto_tools import (
+    RANDOM_TARGET_PREFIX,
+    UUID_TARGET,
+    checked_random_size,
+)
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
@@ -42,6 +48,8 @@ from utf.thirsty_lang.file_output import (
     write_file_atomic,
 )
 from utf.thirsty_lang.governed_values import governed_call_context
+from utf.thirsty_lang.js_crypto import COMPUTE as CRYPTO_COMPUTE
+from utf.thirsty_lang.js_crypto import ENTROPY_OPS, RANDOM_BYTES, UUID4, crypto_response
 from utf.thirsty_lang.js_governed import MAX_CALL_FIELDS, decode_governed_snapshot
 from utf.thirsty_lang.js_input import (
     READ_TARGETS,
@@ -106,6 +114,7 @@ _STATIC_FUNCTIONS = {
 }
 _CSV_OPERATIONS = {"csv-parse": csv_codec.parse, "csv-stringify": csv_codec.stringify}
 _DATA_IMPORTS = {
+    CRYPTO_COMPUTE: CRYPTO_MODULE,
     "json-parse": "thirst::json",
     "json-parse-checked": "thirst::json",
     "json-stringify": "thirst::json",
@@ -122,6 +131,7 @@ _FILE_WRITES = {
 }
 _PRIVATE_OPS = (
     *_DATA_IMPORTS,
+    *ENTROPY_OPS,
     *READ_TARGETS,
     *CLOCK_TARGETS,
     *PATH_READS,
@@ -321,7 +331,7 @@ def _serve(
             keys.add("module")
             if op == "source-import" and "source_integrity" in request:
                 keys.add("source_integrity")
-        elif private_json and op not in CLOCK_TARGETS:
+        elif private_json and op not in CLOCK_TARGETS and op != UUID4:
             keys.add("value")
             if op in {"read-file", "read-bytes"}:
                 keys.add("limit")
@@ -431,6 +441,18 @@ def _serve(
         elif op in CLOCK_TARGETS:
             operation_module = TIME_MODULE
             action, target = "read", CLOCK_TARGETS[op]
+        elif op in ENTROPY_OPS:
+            operation_module = CRYPTO_MODULE
+            action = "read"
+            if op == RANDOM_BYTES:
+                try:
+                    count = checked_random_size(request["value"])
+                except ValueError:
+                    print("Invalid crypto random byte count", file=stderr)
+                    return GUEST_OPERATION_FAILED
+                target = f"{RANDOM_TARGET_PREFIX}{count}"
+            else:
+                target = UUID_TARGET
         elif op in READ_TARGETS:
             operation_module, prefix = READ_TARGETS[op]
             action = "read"
@@ -639,6 +661,12 @@ def _serve(
                 return 124
             except (TypeError, ValueError) as error:
                 print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == CRYPTO_COMPUTE or op in ENTROPY_OPS:
+            try:
+                output = crypto_response(op, request.get("value"))
+            except (OSError, TypeError, ValueError):
+                print("Crypto operation failed", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _DATA_IMPORTS:
             try:

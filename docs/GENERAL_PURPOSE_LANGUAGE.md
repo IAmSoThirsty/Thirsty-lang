@@ -1178,11 +1178,8 @@ services were not contacted to establish these results.
   authorizer. `execute(handle, sql[, params])` is a separate write action.
   Neither permits ATTACH/DETACH or extension loading; query also denies PRAGMAs
   and unknown SQL functions. Parameter arrays/dictionaries avoid SQL assembly.
-- `crypto.hmac(key, data)` / `hmac_sha256` use HMAC-SHA256. `verify_hmac` uses
-  constant-time comparison. `sign(data, private_seed_hex)` requires an explicit
-  32-byte Ed25519 seed. `public_key(seed)` derives the public key;
-  `verify(data, signature, public_key_hex)` verifies the `ed25519:` signature.
-  Old concatenation hashes/default-key signatures are not accepted.
+- The portable crypto section below covers hashing, authentication,
+  signatures, and the read grants for OS entropy.
 - Lock v2 hashes manifest, actual local source, bundled runtime source, and
   Python version. Run `thirsty lock` explicitly after intended changes and use
   `thirsty run --locked source.thirsty`. Legacy locks fail verification. Local
@@ -1249,6 +1246,80 @@ An imported snapshot function operates on the bytes it receives and can run
 inside `effects []`. Reading the database file and publishing the report each
 require their own grant. The reference host also offers the separate existing
 connection API documented above.
+
+### Portable crypto and entropy
+
+The reference and governed Node hosts expose `thirst::crypto`. The
+deterministic functions work inside `effects []` after an admitted import.
+Data and HMAC keys take immutable `Bytes` or UTF-8 `String` values of at most
+1 MiB each. Reading those bytes from a file requires a separate file grant.
+
+| Function | Result and input contract |
+|---|---|
+| `sha256(data)` | Lowercase hex SHA-256 digest. |
+| `hmac(key, data)`, `hmac_sha256(key, data)` | Lowercase hex HMAC-SHA256. The key must be nonempty. |
+| `verify_hmac(key, data, mac)` | Boolean. Compares a hexadecimal MAC with the same-length expected digest using constant-time comparison. |
+| `sign(data, seed)`, `ed25519_sign(data, seed)` | `ed25519:` followed by a lowercase hex signature. |
+| `public_key(seed)` | Lowercase hex Ed25519 public key. |
+| `verify(data, signature, public_key)`, `ed25519_verify(data, signature, public_key)` | Boolean. Requires an `ed25519:` signature and returns `false` for malformed key or signature, or a mismatch. Invalid data type or size raises a data error. |
+| `random_bytes(count)` | Lowercase hex for 0 to 1,048,576 OS random bytes. Requires `read "thirst::crypto.random_bytes:<count>"`. |
+| `uuid4()` | Canonical version 4 UUID text. Requires `read "thirst::crypto.uuid4"`. |
+
+Ed25519 seeds and public keys may be 32 raw bytes or hex text. Verify with a
+public key provisioned by the caller's trust process. SHA-256 provides a
+digest for comparison. HMAC authenticates to parties that hold the shared key.
+The hosts use Python's HMAC primitives and the installed Ed25519 library.
+[Python HMAC](https://docs.python.org/3/library/hmac.html) · [Cryptography Ed25519](https://cryptography.io/en/latest/hazmat/primitives/asymmetric/ed25519/)
+
+Save this as `verify-report.thirsty`. The public key below is for this example.
+
+~~~thirsty
+import "thirst::crypto" as crypto
+import "thirst::fs" as fs
+
+glass verify_report(data, signature: String) -> Bool effects [] {
+    drink key = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+    return crypto.ed25519_verify(data, signature, key)
+}
+
+drink data = fs.read_bytes("report.bin")
+drink signature = fs.read_file("report.sig", 512)
+pour verify_report(data, signature)
+~~~
+
+With the installed package's Python interpreter, run this fixture generator
+in the same directory. Its private seed is public test data.
+
+~~~python
+from pathlib import Path
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+data = b"\x00\xff\r\n"
+seed = bytes.fromhex("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60")
+signature = "ed25519:" + Ed25519PrivateKey.from_private_bytes(seed).sign(data).hex()
+Path("report.bin").write_bytes(data)
+Path("report.sig").write_text(signature, encoding="ascii")
+~~~
+
+Save this as `verify-report.tarl`.
+
+~~~tarl
+when action == "import" and target in ["thirst::crypto", "thirst::fs"] => ALLOW
+when action == "read" and target == "thirst::fs.read_bytes:report.bin" => ALLOW
+when action == "read" and target == "thirst::fs.read_file:report.sig" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run verify-report.thirsty --policy verify-report.tarl --authority reviewer
+thirsty build verify-report.thirsty --policy verify-report.tarl
+thirsty run-js verify-report.js --policy verify-report.tarl --authority reviewer
+~~~
+
+Both hosts print `True` for the fixture. If you modify `report.bin`, they
+print `False`. Removing either file-read rule denies the corresponding read.
 
 ### Schema-checked JSON input
 

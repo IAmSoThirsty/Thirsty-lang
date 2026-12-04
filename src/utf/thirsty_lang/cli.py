@@ -1666,6 +1666,7 @@ def _transpile_to_js(
     context_schema: ContextSchema | None = None,
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
+    from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
     from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
@@ -1756,6 +1757,7 @@ def _transpile_to_js(
             pure=mode == "pure",
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
+            crypto=CRYPTO_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
@@ -3369,6 +3371,8 @@ def _emit_manifest(
     governed_stdin: bool = False,
 ):
     """Emit governance manifest."""
+    from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
+    from utf.thirsty_lang.crypto_tools import RANDOM_TARGET_PREFIX, UUID_TARGET
     from utf.thirsty_lang.file_output import (
         MKDIR_TARGET_PREFIX,
         REMOVE_TARGET_PREFIX,
@@ -3443,6 +3447,14 @@ def _emit_manifest(
                     {"action": "read", "target": target}
                     for target in CLOCK_TARGETS.values()
                     if TIME_MODULE in modules
+                ),
+                *(
+                    [
+                        {"action": "read", "target_prefix": RANDOM_TARGET_PREFIX},
+                        {"action": "read", "target": UUID_TARGET},
+                    ]
+                    if CRYPTO_MODULE in modules
+                    else []
                 ),
                 *(
                     {"action": "read", **target}

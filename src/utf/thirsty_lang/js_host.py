@@ -11,6 +11,7 @@ from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
 from utf.thirsty_lang.js_csv import CSV_RUNTIME
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
@@ -148,6 +149,7 @@ def host_prelude(
     pure: bool = False,
     strict: bool = False,
     csv: bool = False,
+    crypto: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
@@ -188,6 +190,24 @@ def host_prelude(
             (
                 "      if (op === 'csv-parse') return __csvRows(value, false);\n"
                 if csv
+                else ""
+            ),
+        )
+        .replace(
+            "/*__CRYPTO_REPLY__*/",
+            (
+                "".join(
+                    f"op === {json.dumps(op)} || " for op in (COMPUTE, *ENTROPY_OPS)
+                )
+                if crypto
+                else ""
+            ),
+        )
+        .replace(
+            "/*__CRYPTO_COMPUTE_REPLY__*/",
+            (
+                f"      if (op === {json.dumps(COMPUTE)} && typeof value === 'boolean') return value;\n"
+                if crypto
                 else ""
             ),
         )
@@ -238,6 +258,7 @@ def host_prelude(
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
         + (CSV_RUNTIME if csv else "")
+        + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")
         + (TSCGB_RUNTIME if tscgb else "")
@@ -510,7 +531,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__SQLITE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -553,7 +574,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__SQLITE_ROWS_REPLY__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;

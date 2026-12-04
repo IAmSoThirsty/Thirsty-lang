@@ -3,19 +3,22 @@ Thirsty-Lang Module System
 Import resolution, standard-library namespaces, and global builtins.
 """
 
-import hashlib
-import hmac as standard_hmac
 import json
 import os
 import secrets
 import time
-import uuid
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from utf.thirsty_lang import csv_codec, decimal_value, text_tools, time_tools
+from utf.thirsty_lang import (
+    crypto_tools,
+    csv_codec,
+    decimal_value,
+    text_tools,
+    time_tools,
+)
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
@@ -285,77 +288,10 @@ def _make_time_module() -> dict:
 
 
 def _make_crypto_module() -> dict:
-    """SHA-256, HMAC-SHA256, Ed25519, and operating-system entropy.
-
-    Signing keys are hex-encoded 32-byte Ed25519 seeds; public keys are
-    hex-encoded 32-byte values. Signatures carry an explicit algorithm prefix.
-    The previous concatenation digests are not signatures and are not accepted.
-    """
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives import serialization
-    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
-        Ed25519PrivateKey,
-        Ed25519PublicKey,
-    )
-
-    def sha256(data: str) -> str:
-        return hashlib.sha256(data.encode()).hexdigest()
-
-    def sign(data: str, key: str) -> str:
-        private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
-        return "ed25519:" + private_key.sign(data.encode("utf-8")).hex()
-
-    def public_key(key: str) -> str:
-        private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(key))
-        return (
-            private_key.public_key()
-            .public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
-            .hex()
-        )
-
-    def verify(data: str, signature: str, key: str) -> bool:
-        try:
-            verifier = Ed25519PublicKey.from_public_bytes(bytes.fromhex(key))
-            if not signature.startswith("ed25519:"):
-                return False
-            verifier.verify(bytes.fromhex(signature[8:]), data.encode("utf-8"))
-            return True
-        except (ValueError, InvalidSignature):
-            return False
-
-    def hmac(key: str, data: str) -> str:
-        if not key:
-            raise ValueError("HMAC requires a nonempty key")
-        return standard_hmac.new(
-            key.encode(), data.encode(), hashlib.sha256
-        ).hexdigest()
-
-    def verify_hmac(key: str, data: str, mac: str) -> bool:
-        expected = hmac(key, data)
-        if not isinstance(mac, str) or not mac.isascii():
-            return False
-        return standard_hmac.compare_digest(expected, mac)
-
-    def random_bytes(n: int) -> str:
-        if type(n) is not int or not 0 <= n <= 1024 * 1024:
-            raise ValueError("random_bytes length must be an integer from 0 to 1048576")
-        return secrets.token_bytes(n).hex()
-
-    def uuid4() -> str:
-        return str(uuid.uuid4())
-
     return {
-        "sha256": sha256,
-        "sign": sign,
-        "ed25519_sign": sign,
-        "verify": verify,
-        "ed25519_verify": verify,
-        "public_key": public_key,
-        "hmac": hmac,
-        "hmac_sha256": hmac,
-        "verify_hmac": verify_hmac,
-        "random_bytes": random_bytes,
-        "uuid4": uuid4,
+        **crypto_tools.COMPUTATIONS,
+        "random_bytes": crypto_tools.random_bytes,
+        "uuid4": crypto_tools.uuid4,
     }
 
 

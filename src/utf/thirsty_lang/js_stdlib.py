@@ -4,6 +4,7 @@ import json
 import math
 import re
 
+from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
@@ -33,6 +34,7 @@ NODE_MODULES = (
     "thirst::collections",
     "thirst::json",
     CSV_MODULE,
+    CRYPTO_MODULE,
     SQLITE_MODULE,
     TSCGB_MODULE,
     *dict.fromkeys(module for module, _ in READ_TARGETS.values()),
