@@ -1133,6 +1133,23 @@ to attach/open/write the required archive denies execution. Audits record
 authorization decisions, not external-world completion. Retain a trusted
 external chain checkpoint to detect historical truncation/rewrite.
 
+Ordinary Node runs accept the same audit options. Select an operator-controlled
+SQLite file outside the launch directory. The host initializes it at launch,
+and each broker opens the existing file without recreating it. With
+`--require-audit`, an unavailable archive or failed append denies the effect.
+Without that flag, archive initialization is still checked and subsequent
+decision recording is best effort. The reference and Node hosts can append
+to the same chain.
+
+```text
+thirsty run-js report.js --policy report.tarl --authority reviewer --audit-db ../operator/audit.sqlite3 --require-audit
+```
+
+Node's archive records TARL decisions reached by the broker, including stdout
+preflight and publication admission. It omits effect payloads and uses the
+ordinary Node host's asserted subject. Shield runs select their archive
+through [shield-renew](DEFENSIVE_COMPARTMENTS.md#require-shield-audit).
+
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
 until their actual semantics exist. Their names do not provide protection.

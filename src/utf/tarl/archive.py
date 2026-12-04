@@ -18,6 +18,7 @@ import hashlib
 import sqlite3
 import threading
 from dataclasses import dataclass
+from pathlib import Path
 
 from utf.tarl.spec import TarlProof
 
@@ -69,8 +70,13 @@ class TarlAuditArchive:
     """
 
     def __init__(
-        self, db_path: str = "tarl_audit.db", *, lock_timeout_seconds: float = 5.0
+        self,
+        db_path: str = "tarl_audit.db",
+        *,
+        lock_timeout_seconds: float = 5.0,
+        create: bool = True,
     ) -> None:
+        """Initialize an archive or reopen an existing one without migrating it."""
         if type(lock_timeout_seconds) not in (int, float):
             raise TypeError("lock_timeout_seconds must be a built-in int or float")
         # Check the range before converting to float so huge integers are rejected
@@ -81,10 +87,14 @@ class TarlAuditArchive:
             )
         self._lock_timeout_seconds = float(lock_timeout_seconds)
         self._path = db_path
+        self._create = create
         self._conn: sqlite3.Connection | None = None
         self._lock = threading.Lock()
         try:
-            self._ensure_schema()
+            if create:
+                self._ensure_schema()
+            else:
+                self._connect()
         except (OSError, sqlite3.Error):
             self.close()
             raise
@@ -93,10 +103,16 @@ class TarlAuditArchive:
 
     def _connect(self) -> sqlite3.Connection:
         if self._conn is None:
+            path = (
+                self._path
+                if self._create
+                else Path(self._path).absolute().as_uri() + "?mode=rw"
+            )
             self._conn = sqlite3.connect(
-                self._path,
+                path,
                 timeout=self._lock_timeout_seconds,
                 check_same_thread=False,
+                uri=not self._create,
             )
         return self._conn
 

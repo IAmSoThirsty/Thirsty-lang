@@ -10,11 +10,14 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import sys
+from contextlib import ExitStack
 from pathlib import Path
 from time import monotonic_ns
 from typing import BinaryIO, TextIO
 
+from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.broker import CapabilityBroker, CapabilityDenied
 from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
@@ -357,8 +360,24 @@ def _serve(
         )
         return 2
 
-    runtime = TarlRuntime(policy)
-    try:
+    with ExitStack() as resources:
+        audit_db = os.environ.get("THIRSTY_JS_AUDIT_DB")
+        require_audit = os.environ.get("THIRSTY_JS_REQUIRE_AUDIT") == "1"
+        archive = None
+        if audit_db:
+            try:
+                archive = resources.enter_context(
+                    TarlAuditArchive(audit_db, create=False)
+                )
+            except (OSError, sqlite3.Error):
+                archive = None
+        if require_audit and archive is None:
+            print("Governance denied: Node audit archive unavailable", file=stderr)
+            return 2
+        runtime = (
+            TarlRuntime(policy).set_archive(archive).set_require_audit(require_audit)
+        )
+        resources.callback(runtime.shutdown)
         if not runtime.ensure_context_schema():
             print("Invalid governed stdout broker schema", file=stderr)
             return 1
@@ -476,8 +495,6 @@ def _serve(
             stdout.write(output)
             stdout.flush()
         return 0
-    finally:
-        runtime.shutdown()
 
 
 def main() -> int:

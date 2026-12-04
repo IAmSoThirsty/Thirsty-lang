@@ -627,6 +627,8 @@ OS worker isolation remains open.
    identities and adapter inputs/results, with redacted commitments for secrets.
    Define trusted input boundaries; signatures do not prove truthful sensors or
    external service responses.
+  Ordinary governed Node runs can now use the same TARL decision archive as
+  the reference host and require persistence before broker dispatch.
 4. **Resource effects and bounded evaluation.** Shadow sampling now has real AST
    budgets. Extend CPU/memory/output/network/time budgets to the runtime, ensure
    cancellation reaches blocking adapters, and use OS isolation for hostile code.

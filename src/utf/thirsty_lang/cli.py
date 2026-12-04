@@ -335,6 +335,17 @@ def main():
         metavar="ID",
         help="Bind dispatch to the active shield generation",
     )
+    js_runner.add_argument(
+        "--audit-db",
+        type=Path,
+        metavar="FILE",
+        help="Archive ordinary Node policy decisions outside the launch directory",
+    )
+    js_runner.add_argument(
+        "--require-audit",
+        action="store_true",
+        help="Require --audit-db and deny effects when evidence cannot be persisted",
+    )
 
     js_runner.add_argument(
         "--locked",
@@ -1359,6 +1370,8 @@ def cmd_run_js(args):
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
     generation = getattr(args, "shield_generation", None)
+    audit_db = getattr(args, "audit_db", None)
+    require_audit = getattr(args, "require_audit", False)
     if generation is not None and run_id is None:
         print(
             "Governance denied: --shield-generation requires --shield-run-id",
@@ -1366,6 +1379,10 @@ def cmd_run_js(args):
         )
         sys.exit(2)
     if block is not None:
+        if audit_db is not None or require_audit:
+            raise ValueError(
+                "Configure a Node shield audit with shield-renew --audit-db"
+            )
         if any(
             getattr(args, option, None) is not None
             for option in ("max_steps", "max_call_depth", "timeout_seconds")
@@ -1413,6 +1430,8 @@ def cmd_run_js(args):
             args.authority,
             limits=_execution_limits(args),
             source_root=source_root,
+            audit_db=audit_db,
+            require_audit=require_audit,
         )
     if status:
         sys.exit(status)

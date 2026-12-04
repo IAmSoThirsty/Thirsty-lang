@@ -3,9 +3,11 @@
 import json
 import os
 import shutil
+import sqlite3
 import sys
 from pathlib import Path
 
+from utf.tarl.archive import TarlAuditArchive
 from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
@@ -189,11 +191,29 @@ def launch_verified(
     *,
     limits: ExecutionLimits | None = None,
     source_root: Path | None = None,
+    audit_db: Path | None = None,
+    require_audit: bool = False,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
         raise ValueError("Governance denied: a nonempty host authority is required")
+    if require_audit and audit_db is None:
+        raise ValueError("--require-audit requires --audit-db")
     node, code, env = _verified_node(artifact, expected)
+    if audit_db is not None:
+        # The guest filesystem adapters can access names under the launch directory.
+        path = audit_db.resolve()
+        if path.is_relative_to(Path.cwd().resolve()):
+            raise ValueError(
+                "The Node audit archive must be outside the launch directory"
+            )
+        try:
+            TarlAuditArchive(str(path)).close()
+        except (OSError, sqlite3.Error) as exc:
+            raise ValueError("Node audit archive unavailable") from exc
+        env["THIRSTY_JS_AUDIT_DB"] = str(path)
+        if require_audit:
+            env["THIRSTY_JS_REQUIRE_AUDIT"] = "1"
     limits = limits if limits is not None else ExecutionLimits()
     env.update(
         THIRSTY_JS_PYTHON=sys.executable,
@@ -229,10 +249,16 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
                 break
     if node is None:
         raise ValueError("Node.js is required to execute a governed JavaScript build")
-    env = dict(os.environ)
     # A project-local JS preload must not run ahead of the verified program.
-    env.pop("NODE_OPTIONS", None)
-    env.pop("THIRSTY_JS_SOURCE_ROOT", None)
+    selected = {
+        "NODE_OPTIONS",
+        "THIRSTY_JS_SOURCE_ROOT",
+        "THIRSTY_JS_AUDIT_DB",
+        "THIRSTY_JS_REQUIRE_AUDIT",
+    }
+    env = {
+        key: value for key, value in os.environ.items() if key.upper() not in selected
+    }
     return node, code, env
 
 
