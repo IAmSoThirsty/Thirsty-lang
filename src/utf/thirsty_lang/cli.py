@@ -8,6 +8,7 @@ import os
 import sys
 import traceback
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -87,6 +88,26 @@ from utf.thirsty_lang.token import TokenType
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.proof_obligations import DerivedContextSchema
+    from utf.thirsty_lang.release_channel import ReleaseChannel
+
+
+def _add_node_release_options(parser, *, required=False):
+    trust = parser.add_mutually_exclusive_group(required=required)
+    trust.add_argument(
+        "--artifact-key-file",
+        type=Path,
+        metavar="FILE",
+        help="Trusted artifact-signer public key",
+    )
+    trust.add_argument(
+        "--release-store",
+        type=Path,
+        metavar="FILE",
+        help="Operator-held store binding the active signed Node release",
+    )
+    parser.add_argument(
+        "--release-channel", metavar="NAME", help="Expected channel name"
+    )
 
 
 def _add_execution_limit_options(parser, *, node=False):
@@ -363,13 +384,29 @@ def main():
         "verify-js", help="Authenticate a signed Node artifact without executing it"
     )
     js_verify.add_argument("file", type=Path, help="Compiled .js artifact")
-    js_verify.add_argument(
-        "--artifact-key-file",
-        type=Path,
-        required=True,
-        metavar="FILE",
-        help="Independently trusted artifact-signer public key",
+    _add_node_release_options(js_verify, required=True)
+
+    node_release = subparsers.add_parser(
+        "node-release", help="Manage the operator's active signed Node release"
     )
+    release_actions = node_release.add_subparsers(dest="release_action", required=True)
+    initialize = release_actions.add_parser("init", help="Create a release channel")
+    inspect_release = release_actions.add_parser(
+        "status", help="Inspect active approval"
+    )
+    approve = release_actions.add_parser(
+        "approve", help="Activate a signed Node release"
+    )
+    for action in (initialize, inspect_release, approve):
+        action.add_argument("store", type=Path, metavar="FILE")
+        action.add_argument("--channel", required=True, metavar="NAME")
+    initialize.add_argument(
+        "--artifact-key-file", required=True, type=Path, metavar="FILE"
+    )
+    approve.add_argument("artifact", type=Path)
+    approve.add_argument("--previous", required=True, type=int, metavar="GENERATION")
+    approve.add_argument("--sha256", required=True, metavar="DIGEST")
+    approve.add_argument("--restore", type=int, metavar="GENERATION")
 
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
     js_runner.add_argument(
@@ -421,12 +458,7 @@ def main():
         action="store_true",
         help="Require the build's verified project lock",
     )
-    js_runner.add_argument(
-        "--artifact-key-file",
-        type=Path,
-        metavar="FILE",
-        help="Require a valid artifact signature from this trusted release key",
-    )
+    _add_node_release_options(js_runner)
     _add_execution_limit_options(js_runner, node=True)
     for launcher in (run_parser, js_runner):
         launcher.add_argument(
@@ -626,6 +658,8 @@ def main():
             cmd_run_js(args)
         elif args.command == "verify-js":
             cmd_verify_js(args)
+        elif args.command == "node-release":
+            cmd_node_release(args)
         elif args.command == "shield-stop":
             cmd_shield_stop(args)
         elif args.command == "shield-renew":
@@ -1584,15 +1618,53 @@ def cmd_build(args):
         print(f"Built: {output_path}")
 
 
+def _selected_release(args) -> "ReleaseChannel | None":
+    from utf.thirsty_lang.release_channel import ReleaseChannel
+
+    store = getattr(args, "release_store", None)
+    channel = getattr(args, "release_channel", None)
+    if (store is None) != (channel is None):
+        raise ValueError("--release-store and --release-channel must be used together")
+    if store is not None and channel is not None:
+        return ReleaseChannel(store, channel)
+    return None
+
+
+def cmd_node_release(args):
+    from utf.thirsty_lang.release_channel import ReleaseChannel
+
+    if args.release_action == "init":
+        store = ReleaseChannel.initialize(
+            args.store, args.channel, args.artifact_key_file
+        )
+        state = store.status()
+    else:
+        store = ReleaseChannel(args.store, args.channel)
+        if args.release_action == "approve":
+            state = store.approve(
+                args.artifact,
+                previous=args.previous,
+                sha256=args.sha256,
+                restore=args.restore,
+            )
+        else:
+            state = store.status()
+    print(json.dumps(asdict(state), sort_keys=True))
+
+
 def cmd_verify_js(args):
     """Authenticate a delivered artifact without rebuilding or starting Node."""
     from utf.thirsty_lang.artifact_signature import verify_signature
 
     if args.file.suffix != ".js":
         raise ValueError("verify-js requires a compiled .js artifact")
-    print(
-        json.dumps(verify_signature(args.file, args.artifact_key_file), sort_keys=True)
+    release = _selected_release(args)
+    result = (
+        asdict(release.verify(args.file))
+        if release is not None
+        else verify_signature(args.file, args.artifact_key_file)
     )
+    print(json.dumps(result, sort_keys=True))
 
 
 def cmd_run_js(args):
@@ -1621,6 +1693,7 @@ def cmd_run_js(args):
     )
     block = module_shield(ast)
     artifact_key_file = getattr(args, "artifact_key_file", None)
+    release = _selected_release(args)
     run_id = getattr(args, "shield_run_id", None)
     generation = getattr(args, "shield_generation", None)
     audit_db = getattr(args, "audit_db", None)
@@ -1670,6 +1743,7 @@ def cmd_run_js(args):
                     run,
                     context_schema=context_schema,
                     artifact_key_file=artifact_key_file,
+                    release=release,
                 )
         except ShieldDenied as error:
             print(f"Governance denied: {error}", file=sys.stderr)
@@ -1703,6 +1777,7 @@ def cmd_run_js(args):
             context_schema=context_schema,
             require_audit=require_audit,
             artifact_key_file=artifact_key_file,
+            release=release,
         )
     if status:
         sys.exit(status)

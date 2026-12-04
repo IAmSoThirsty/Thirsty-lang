@@ -547,7 +547,11 @@ execution, while each effect still requires TARL authorization.
 [Signed governed Node artifacts](GENERAL_PURPOSE_LANGUAGE.md#signed-governed-node-artifacts)
 add detached Ed25519 authentication using a release key chosen outside the
 artifact. The launch checks the signature over the bytes it passes to Node.
-Remote resolution, rollback policy, and a pinned Node toolchain remain open.
+An [operator-approved release channel](GENERAL_PURPOSE_LANGUAGE.md#operator-approved-node-release-channels)
+now records the active signed digest, rejects superseded artifacts on
+new launches, and records explicit restoration as a new generation.
+Remote resolution, release-store key rotation, protected backup recovery,
+and a pinned Node toolchain remain open.
 
 The reference and Node hosts publish bounded UTF-8 output through
 `thirst::fs.write_file_atomic`. Policy authorizes the exact output target.

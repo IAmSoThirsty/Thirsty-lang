@@ -81,6 +81,11 @@ def _artifact_key(path: Path, *, private: bool) -> KeyFile:
     )
 
 
+def load_artifact_verifier(path: Path) -> KeyFile:
+    """Read a pinned public artifact-verification key."""
+    return _artifact_key(path, private=False)
+
+
 def _digest(code: bytes) -> str:
     if not 1 <= len(code) <= MAX_SIGNED_ARTIFACT_BYTES:
         raise ValueError("Signed artifact must be nonempty and at most 64 MiB")
@@ -114,7 +119,17 @@ def verify_signature(
     artifact: Path, trusted_key: Path, *, captured_code: bytes | None = None
 ) -> dict[str, str]:
     """Verify exact bytes with a public key selected independently of the sidecar."""
-    key = _artifact_key(trusted_key, private=False)
+    return verify_signature_with_key(
+        artifact, load_artifact_verifier(trusted_key), captured_code=captured_code
+    )
+
+
+def verify_signature_with_key(
+    artifact: Path, key: KeyFile, *, captured_code: bytes | None = None
+) -> dict[str, str]:
+    """Verify using public key material already selected by a trusted host."""
+    if key.has_private or key.role != ROLE_ARTIFACT_SIGNER:
+        raise ValueError("Expected a public Ed25519 artifact-signer key")
     raw = _read_regular(signature_path(artifact), _METADATA_LIMIT)
     document = load_context_json(raw.decode("utf-8"))
     if (

@@ -1517,6 +1517,12 @@ a delivery, or to `run-js` to require the signature before launching Node.
 The launch still checks the source and policy and enforces TARL authority.
 See [signed governed Node artifacts](GENERAL_PURPOSE_LANGUAGE.md#signed-governed-node-artifacts).
 
+A deployment operator can also require an exact release approval with
+the Node release channel. Activate a reviewed signed build with its digest
+and expected previous generation. The channel refuses other builds, and
+restoring an earlier approval creates a new recorded generation. See
+[operator-approved Node release channels](GENERAL_PURPOSE_LANGUAGE.md#operator-approved-node-release-channels).
+
 Additional target limits:
 
 - `llvm-ir` emits a constant entrypoint for the `closed-scalar-i32/v1` profile.

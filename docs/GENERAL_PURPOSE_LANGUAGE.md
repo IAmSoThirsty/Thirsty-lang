@@ -2961,6 +2961,43 @@ Signed artifact inputs have a 64 MiB limit. Selecting a release key accepts
 any matching signed build under that key, including earlier builds. Select
 a trusted public key for each release when earlier signatures must be retired.
 
+### Operator-approved Node release channels
+
+The deployment operator can pin a signer and approve the exact build for a
+named release channel. Keep its SQLite store and companion files in an
+operator-controlled directory outside the guest launch directory. The store
+contains a public key and approval history. Protect its write access
+independently from the compiler and artifact signer.
+
+~~~text
+thirsty node-release init ../operator/releases.sqlite3 --channel stable --artifact-key-file release.pub.json
+thirsty verify-js app.js --artifact-key-file release.pub.json
+thirsty node-release approve ../operator/releases.sqlite3 app.js --channel stable --previous 0 --sha256 REVIEWED_DIGEST
+thirsty run-js app.js --policy policy.tarl --authority reader --release-store ../operator/releases.sqlite3 --release-channel stable
+~~~
+
+Substitute the SHA-256 of the verified, reviewed build for REVIEWED_DIGEST.
+Use node-release status with the same store and channel to read the active
+generation and digest. Include the active generation as --previous in the
+next approval. If a second operator advances it first, the stale approval
+fails. A valid signature alone leaves the release channel unchanged.
+
+Advance by signing and approving a new build. An older signed build remains
+ineligible while the newer approval is active. To restore earlier bytes,
+use approve with --restore and that build's recorded generation and
+reviewed digest. Restoration creates a new generation with a reference to
+the original approval. Use verify-js with --release-store and
+--release-channel to authenticate a delivery against the current approval
+without launching Node.
+
+A launch checks the protected approval after authenticating the captured
+artifact and before starting Node. Launches that already passed that check
+retain their admission. Use the separate shield stop control to stop
+shield effects. The launcher still verifies source and policy, and the
+shield requires its own authority claim. This local profile trusts the
+operator's database and directory. Replacing that store with an older
+backup replaces its approval history.
+
 ### Locked builds and launches
 
 From the project directory containing `thirsty.lock`, use `thirsty lock` to

@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
@@ -60,6 +61,9 @@ from utf.thirsty_lang.typesys import (
     UnknownTypeName,
     type_from_name,
 )
+
+if TYPE_CHECKING:
+    from utf.thirsty_lang.release_channel import ReleaseChannel
 
 _TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
       const tuple = __immutableSequences.get(value);
@@ -383,6 +387,7 @@ def launch_verified(
     lock_integrity: str | None = None,
     context_schema: ContextSchema | None = None,
     artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
@@ -394,6 +399,7 @@ def launch_verified(
         expected,
         previous_projection=True,
         artifact_key_file=artifact_key_file,
+        release=release,
     )
     if audit_db is not None:
         # The guest filesystem adapters can access names under the launch directory.
@@ -446,9 +452,17 @@ def _verified_node(
     *,
     previous_projection: bool = False,
     artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> tuple[str, bytes, dict[str, str]]:
+    if release is not None:
+        if artifact_key_file is not None:
+            raise ValueError("Select the release channel or a standalone artifact key")
+        if release.path.resolve().is_relative_to(Path.cwd().resolve()):
+            raise ValueError(
+                "The Node release store must be outside the launch directory"
+            )
     code = expected.encode("utf-8")
-    if artifact_key_file is None:
+    if artifact_key_file is None and release is None:
         with artifact.open("rb") as stream:
             actual = stream.read(len(code) + 1)
     else:
@@ -465,7 +479,9 @@ def _verified_node(
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
-    if artifact_key_file is not None:
+    if release is not None:
+        release.verify(artifact, captured_code=actual)
+    elif artifact_key_file is not None:
         from utf.thirsty_lang.artifact_signature import verify_signature
 
         verify_signature(artifact, artifact_key_file, captured_code=actual)
@@ -505,6 +521,7 @@ def run_shield(
     locked: bool = False,
     context_schema: ContextSchema | None = None,
     artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> int:
     """Verify an installed Node artifact and use the embedding host's live grant."""
     from utf.thirsty_lang.cli import (
@@ -548,6 +565,7 @@ def run_shield(
             run,
             context_schema=context_schema,
             artifact_key_file=artifact_key_file,
+            release=release,
         )
     except ShieldTransportError:
         return 1
@@ -563,6 +581,7 @@ def _launch_shield(
     *,
     context_schema: ContextSchema | None = None,
     artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> int:
     from utf.tarl.broker import CapabilityBroker, CapabilityDenied
     from utf.tarl.runtime import TarlRuntime
@@ -573,7 +592,7 @@ def _launch_shield(
     if not run.matches(source, site):
         raise ShieldDenied("shield source or site does not match the run")
     node, code, env = _verified_node(
-        artifact, expected, artifact_key_file=artifact_key_file
+        artifact, expected, artifact_key_file=artifact_key_file, release=release
     )
     runtime = TarlRuntime(parse_js_policy(policy, context_schema=context_schema))
     try:
