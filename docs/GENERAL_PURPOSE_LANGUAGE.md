@@ -321,10 +321,46 @@ replaces those constructor and awaited-result limitations with explicit types.
 
 The descriptor API also compares `TypeVariable` names consistently: equal
 names match, different names do not assign and join to `Any`. This is descriptor
-consistency, not quantified generic functions. No callable annotation syntax,
-lambda signature inference, or whole-program type-soundness guarantee is added.
+consistency, with no quantified generic functions or whole-program type-soundness
+guarantee. Source callable annotations are described below.
 Mixed callable/noncallable heterogeneous joins and unknown values still become
 `Any`; container mutation through aliases can still escape annotation checks.
+
+### Source callable annotations
+
+`Callable[Int, String, Bool]` accepts two positional arguments, `Int` and
+`String`, and returns `Bool`. The final type argument always describes the result.
+`Callable[Bool]` accepts zero arguments. Calls through a `Callable` annotation use
+the stated positional arity even when the bound function declares defaults.
+
+```thirsty
+glass apply(operation: Callable[Int, Int], value: Int) -> Int {
+    return operation(value)
+}
+glass double(value: Int) -> Int { return value * 2 }
+drink operations: Reservoir[Callable[Int, Int]] = [double]
+pour apply(operations[0], 21)
+```
+
+The reference and governed Node hosts verify the declaration when binding a
+callable, including through `Any`, and when writing to an annotated collection.
+The function must accept all the argument types promised by the annotation and
+declare a compatible result. An omitted result declaration counts as `Any` at
+runtime. Use an explicit result declaration when the caller requires a concrete
+type, including on lambdas. Untyped inputs accept any value. An annotation may
+contain other callable annotations, typed containers, or nominal types.
+
+On the reference host, a bound fountain method's signature starts with the first
+explicit argument after the receiver. A fountain constructor with at most one
+initializer has result type `Any` in a callable annotation.
+
+The binding preserves the original function and its defining scope. Policy,
+authority, and effect bounds still apply on invocation. `Callable` describes
+types and arity. Intrinsics and host-injected callables without guest signature
+metadata require a typed Thirsty-Lang adapter. Proof context remains subject to
+the TARL value model.
+
+### Runtime arity
 
 Runtime positional arity is exact for ordinary functions, lambdas, morphs,
 governed functions, bound fountain methods, and fountain constructors. Missing

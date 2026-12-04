@@ -133,11 +133,14 @@ from utf.thirsty_lang.stdout_audit import (
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
+    AnyType,
     BytesType,
     DecimalType,
     EnumType,
+    FunctionType,
     GenericType,
     RangeType,
+    StringType,
     StructType,
     Type,
     UnknownTypeName,
@@ -486,6 +489,7 @@ class Interpreter:
         effects: EffectBound | None = None,
         parameters: tuple[str, ...] | None = None,
         required: int | None = None,
+        signature: Callable[[], FunctionType] | None = None,
     ):
         """Retain defining restrictions while adding those of every caller."""
         captured = _merge_execution_frames(
@@ -510,6 +514,8 @@ class Interpreter:
                 parameters,
                 len(parameters) if required is None else required,
             )
+        if signature is not None:
+            bound.__dict__["_thirsty_callable_signature"] = signature
         return bound
 
     def _active_import_locks(self):
@@ -761,8 +767,7 @@ class Interpreter:
                     {
                         "kind": "fail-closed",
                         "action": "execute",
-                        "reason": "governed module had parse errors; "
-                        "execution refused",
+                        "reason": "governed module had parse errors; execution refused",
                     }
                 ],
             )
@@ -911,8 +916,12 @@ class Interpreter:
             if len(stmt.variants) != len(set(stmt.variants)):
                 raise TypeError(f"duplicate variant in enum '{stmt.name}'")
             enum_type = Enum(stmt.name, {variant: variant for variant in stmt.variants})  # type: ignore[misc]
-            enum_type._thirsty_native_identity = self._restrictions.native_values.register(  # type: ignore[attr-defined]
+            native_identity = self._restrictions.native_values.register(
                 enum_type, "enum", stmt.name
+            )
+            enum_type._thirsty_native_identity = native_identity  # type: ignore[attr-defined]
+            enum_type._thirsty_callable_signature = lambda: FunctionType(  # type: ignore[attr-defined]
+                [StringType()], EnumType(stmt.name, declaration_id=enum_type)
             )
             self.env.define(stmt.name, enum_type)
             self.env.pending_nominals.discard(stmt.name)
@@ -1828,6 +1837,7 @@ class Interpreter:
             "result",
             "tuple",
             "unfold",
+            "callable",
         )
         if opening and not container:
             return None
@@ -1852,9 +1862,24 @@ class Interpreter:
             raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
         if isinstance(descriptor, GenericType):
             return descriptor if container else None
-        if check_scalars or isinstance(descriptor, (BytesType, DecimalType, RangeType)):
+        if check_scalars or isinstance(
+            descriptor, (BytesType, DecimalType, RangeType, FunctionType)
+        ):
             return descriptor
         return None
+
+    def _callable_signature(self, params, return_type, environment, required):
+        def describe(annotation):
+            return (
+                self._container_type(annotation, environment, check_scalars=True)
+                or AnyType()
+            )
+
+        return FunctionType(
+            [describe(annotation) for _, annotation in params],
+            return_type if isinstance(return_type, Type) else describe(return_type),
+            required=required,
+        )
 
     def _accept_container(self, value, annotation, environment, *, check_scalars=False):
         expected = self._container_type(
@@ -1989,6 +2014,13 @@ class Interpreter:
             effects=checked_effects(effects),
             parameters=tuple(name for name, _ in params),
             required=len(params) - len(defaults),
+            signature=partial(
+                self._callable_signature,
+                params,
+                return_type,
+                def_env,
+                len(params) - len(defaults),
+            ),
         )
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
@@ -2068,14 +2100,19 @@ class Interpreter:
 
         parameters = None
         required = None
+        signature = None
         if len(initializers) <= 1:
             params = initializers[0].params if initializers else []
             parameters = self._receiver_parameters(params)
             required = len(parameters) - (
                 len(initializers[0].defaults) if initializers else 0
             )
+            explicit = params[len(params) - len(parameters) :]
+            signature = partial(
+                self._callable_signature, explicit, None, declaration_env, required
+            )
         bound = self._bind_callable(
-            constructor, parameters=parameters, required=required
+            constructor, parameters=parameters, required=required, signature=signature
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
@@ -2103,7 +2140,17 @@ class Interpreter:
             return instance
 
         constructor._thirsty_struct_declaration = stmt  # type: ignore[attr-defined]
-        bound = self._bind_callable(constructor, parameters=tuple(names))
+        bound = self._bind_callable(
+            constructor,
+            parameters=tuple(names),
+            signature=partial(
+                self._callable_signature,
+                stmt.fields,
+                StructType(stmt.name, declaration_id=stmt),
+                declaration_env,
+                len(names),
+            ),
+        )
         self.env.define(stmt.name, bound, is_mut=False)
         self.env.pending_nominals.discard(stmt.name)
         return bound
@@ -2303,6 +2350,13 @@ class Interpreter:
             transform,
             parameters=tuple(name for name, _ in stmt.params),
             required=len(stmt.params) - len(stmt.defaults),
+            signature=partial(
+                self._callable_signature,
+                stmt.params,
+                None,
+                declaration_env,
+                len(stmt.params) - len(stmt.defaults),
+            ),
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
@@ -2490,6 +2544,13 @@ class Interpreter:
             effects=checked_effects(stmt.effects),
             parameters=tuple(name for name, _ in stmt.params),
             required=len(stmt.params) - len(stmt.defaults),
+            signature=partial(
+                self._callable_signature,
+                stmt.params,
+                stmt.return_type,
+                declaration_env,
+                len(stmt.params) - len(stmt.defaults),
+            ),
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
@@ -3359,11 +3420,20 @@ class Interpreter:
                 # arguments map to the method's declared params.
                 owner = obj.interpreter or self
                 parameters = owner._receiver_parameters(method.params)
+                params = method.params[len(method.params) - len(parameters) :]
+                required = len(parameters) - len(method.defaults)
                 return owner._bind_callable(
                     lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
                     frames=obj.execution_frames or (owner._execution_frame(),),
                     parameters=parameters,
-                    required=len(parameters) - len(method.defaults),
+                    required=required,
+                    signature=partial(
+                        owner._callable_signature,
+                        params,
+                        method.return_type,
+                        obj.declaration_env,
+                        required,
+                    ),
                 )
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
         if isinstance(obj, _SourceNamespace):

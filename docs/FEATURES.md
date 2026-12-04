@@ -89,6 +89,10 @@ checker, a type system, and a formatter.
   and [separate verification record](operations/M3_CALLABLE_ITERATION_VERIFICATION.md).
   M3.4's constructor-alias and cascade-result limitations are addressed by
   the M3.5 implementation below; its historical evidence remains unchanged.
+- **Typed callbacks:** `Callable[Arg, Result]` checks producer signatures and
+  positional calls. On the reference and governed Node hosts, annotations also
+  validate dynamic bindings, arguments, returns, and nested collection writes.
+  See [source callable annotations](GENERAL_PURPOSE_LANGUAGE.md#source-callable-annotations).
 - **M3.5 implementation:** distinct `ConstructorType` values preserve
   struct/enum constructor identity through aliases, collections, and callable
   alternatives. Ordinary calls, `new`, and known pipes check every retained

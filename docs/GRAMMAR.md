@@ -123,6 +123,9 @@ and may occur wherever the parser accepts a statement.
 Type annotations accept an identifier with nested bracketed type arguments,
 such as `Dict[String, Reservoir[Int]]`. The checker recognizes builtin and
 declared nominal types and recursively checks collection literal elements.
+In `Callable[Int, String, Bool]` the final type is the result and the preceding
+types are the positional parameters. `Callable[Bool]` declares a zero-argument
+callback. See [source callable annotations](GENERAL_PURPOSE_LANGUAGE.md#source-callable-annotations).
 This does not implement general polymorphic functions or whole-program type
 soundness; dynamic `Any` and foreign values still require boundary validation.
 

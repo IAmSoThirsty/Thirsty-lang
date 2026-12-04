@@ -432,6 +432,14 @@ def type_from_name(
         if not base or "]" in base or "," in base:
             raise ValueError("invalid generic type constructor")
         arguments = _type_arguments(name, opening)
+        if base.casefold() == "callable":
+            if not arguments:
+                raise ValueError("Callable requires a result type")
+            *parameters, result = [
+                type_from_name(argument, resolver, require_known=require_known)
+                for argument in arguments
+            ]
+            return FunctionType(parameters, result)
         if require_known and base.lower() not in _GENERIC_ARITIES:
             raise UnknownTypeName(base, generic=True)
         return _generic_type(
@@ -581,21 +589,25 @@ def unify(t1: Type, t2: Type) -> Type:
     return ValueChoiceType((t1, t2))
 
 
-def is_assignable(source: Type, target: Type) -> bool:
-    """Check if a value of source type can be assigned to a target type variable."""
+def is_assignable(source: Type, target: Type, *, gradual: bool = True) -> bool:
+    """Check assignment compatibility, optionally requiring evidence from Any."""
     if isinstance(target, AnyType):
         return True
     if isinstance(source, AnyType):
-        return True
+        return gradual
     if isinstance(source, (FunctionUnionType, ValueChoiceType)):
-        return all(is_assignable(item, target) for item in source.alternatives)
+        return all(
+            is_assignable(item, target, gradual=gradual) for item in source.alternatives
+        )
     if isinstance(target, (FunctionUnionType, ValueChoiceType)):
-        return any(is_assignable(source, item) for item in target.alternatives)
+        return any(
+            is_assignable(source, item, gradual=gradual) for item in target.alternatives
+        )
     if isinstance(source, ConstructorType):
         if isinstance(target, ConstructorType):
             return _same_type(source.instance_type, target.instance_type)
         if isinstance(target, FunctionType):
-            return is_assignable(source.signature, target)
+            return is_assignable(source.signature, target, gradual=gradual)
         return False
     if isinstance(target, ConstructorType):
         # A function may match a constructor's call signature without exposing
@@ -615,15 +627,24 @@ def is_assignable(source: Type, target: Type) -> bool:
         ):
             return _same_nominal_declaration(source, target)
         if isinstance(source, GenericType) and isinstance(target, GenericType):
+            if _same_type(source, target):
+                return True
+            if not gradual and source.base_type in (
+                "Reservoir",
+                "Dict",
+                "Quenched",
+                "Unfold",
+            ):
+                return False
             return (
                 source.base_type == target.base_type
                 and len(source.type_args) == len(target.type_args)
                 and all(
-                    is_assignable(left, right)
+                    is_assignable(left, right, gradual=gradual)
                     and (
                         source.base_type
                         not in ("Reservoir", "Dict", "Quenched", "Unfold")
-                        or is_assignable(right, left)
+                        or is_assignable(right, left, gradual=gradual)
                     )
                     for left, right in zip(
                         source.type_args, target.type_args, strict=True
@@ -645,9 +666,11 @@ def is_assignable(source: Type, target: Type) -> bool:
             if len(source.param_types) != len(target.param_types):
                 return False
             for sp, tp in zip(source.param_types, target.param_types, strict=True):
-                if not is_assignable(tp, sp):
+                if not is_assignable(tp, sp, gradual=gradual):
                     return False
-            return is_assignable(source.return_type, target.return_type)
+            return is_assignable(
+                source.return_type, target.return_type, gradual=gradual
+            )
         if isinstance(source, TypeVariable) and isinstance(target, TypeVariable):
             return source.name == target.name
         return True  # same type

@@ -5,6 +5,7 @@ Thirsty-Lang CLI — Command-line interface with all subcommands.
 import argparse
 import json
 import os
+import re
 import sys
 import traceback
 from contextlib import ExitStack
@@ -1226,7 +1227,7 @@ result
         print(f"governance denied: {e.name}: {e.reason}", file=sys.stderr)
         if e.proof is not None:
             print(
-                f"  proof: verdict={e.proof.verdict} " f"policy={e.proof.policy_hash}",
+                f"  proof: verdict={e.proof.verdict} policy={e.proof.policy_hash}",
                 file=sys.stderr,
             )
         sys.exit(2)
@@ -2006,6 +2007,43 @@ def _validate_build_mode(ast) -> None:
             pending.extend(node)
 
 
+def _uses_callable_annotations(program) -> bool:
+    """Keep code generation stable for programs without callable annotations."""
+    from dataclasses import fields, is_dataclass
+
+    pending = [program]
+    visited = 0
+    while pending:
+        node = pending.pop()
+        visited += 1
+        if visited > 100_000:
+            raise ValueError("JS AST analysis budget exceeded")
+        annotations: tuple[str | None, ...]
+        if isinstance(node, VariableDecl):
+            annotations = (node.var_type,)
+        elif isinstance(node, StructDecl):
+            annotations = tuple(annotation for _, annotation in node.fields)
+        elif isinstance(
+            node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr, MorphDef)
+        ):
+            annotations = (
+                getattr(node, "return_type", None),
+                *(annotation for _, annotation in node.params),
+            )
+        else:
+            annotations = ()
+        if any(
+            annotation and re.search(r"\bCallable\s*\[", annotation, re.IGNORECASE)
+            for annotation in annotations
+        ):
+            return True
+        if is_dataclass(node):
+            pending.extend(getattr(node, field.name) for field in fields(node))
+        elif isinstance(node, (list, tuple)):
+            pending.extend(node)
+    return False
+
+
 def _transpile_to_js(
     ast,
     *,
@@ -2048,7 +2086,10 @@ def _transpile_to_js(
         TIME_MODULE,
         *(module for module, _ in READ_TARGETS.values()),
     }
-    programs = (module.program for module in modules) if modules else (ast,)
+    programs = tuple(module.program for module in modules) if modules else (ast,)
+    callables = any(_uses_callable_annotations(program) for program in programs)
+    if callables and not guarded:
+        raise ValueError("Callable annotations require a policy-bound JavaScript host")
     imported_paths = {
         stmt.module_path
         for program in programs
@@ -2087,6 +2128,7 @@ def _transpile_to_js(
                     index,
                     call_fields,
                     closure_tags,
+                    callables=callables,
                 )
             )
             _emit_js_exports(module.program, lines)
@@ -2103,6 +2145,7 @@ def _transpile_to_js(
             0,
             call_fields,
             closure_tags,
+            callables=callables,
         )
     )
     if policy is not None:
@@ -2113,6 +2156,7 @@ def _transpile_to_js(
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
             graphemes=GRAPHEME_MODULE in imported_paths,
+            callables=callables,
             crypto=CRYPTO_MODULE in imported_paths,
             tuple_contracts=TupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
@@ -2175,7 +2219,16 @@ def _js_nominal_tags(ast, index: int) -> dict[int, str]:
 
 
 def _emit_js_module(
-    ast, lines, guarded, modules, local_imports, index, call_fields, closure_tags
+    ast,
+    lines,
+    guarded,
+    modules,
+    local_imports,
+    index,
+    call_fields,
+    closure_tags,
+    *,
+    callables=False,
 ):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
@@ -2365,7 +2418,9 @@ def _emit_js_module(
         if Checker(annotation_leaves=resolved).check_all(ast):
             raise ValueError("Governed JS nominal declarations must pass type checking")
 
-    def contract_for(stmt, annotation, *, field=False):
+    def contract_for(stmt, annotation, *, field=False, use_callable_metadata=False):
+        if use_callable_metadata:
+            return callables
         contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
@@ -2917,6 +2972,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     param_bindings = [_js_name(name) for name in parameter_names]
     params = ", ".join(param_bindings)
     required = len(param_bindings) - len(stmt.defaults)
+    record_signature = guarded and contract_for(stmt, None, use_callable_metadata=True)
     if len(parameter_names) != len(set(parameter_names)):
         raise ValueError("JS target rejects duplicate parameter names")
 
@@ -2951,6 +3007,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     local = None
     body_names = None
     result_contract = None
+    param_contracts = []
     if guarded:
         local = dict(contracts)
         body_names = {
@@ -2963,6 +3020,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
                 contract_for(stmt, annotation, field=True) if annotation else None
             )
             local[name] = contract
+            param_contracts.append(contract or "Any")
             if contract is not None:
                 arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
         if arguments:
@@ -3076,6 +3134,11 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         lines.append(
             f"{prefix}__callParameters.set({binding}, [{parameters}, {required}]);"
         )
+        if record_signature:
+            signature = ("Callable", result_contract or "Any", *param_contracts)
+            lines.append(
+                f"{prefix}__callableSignatures.set({binding}, {json.dumps(signature)});"
+            )
 
 
 def _js_stmt(
