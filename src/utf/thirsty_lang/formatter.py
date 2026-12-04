@@ -16,7 +16,9 @@ from utf.thirsty_lang.ast import (
     CleanupStmt,
     CombineExpr,
     CondenseExpr,
+    CStyleForStmt,
     DefendStrat,
+    DictComprehension,
     DictLiteral,
     DripExpr,
     EnumDecl,
@@ -36,6 +38,7 @@ from utf.thirsty_lang.ast import (
     InterfaceDecl,
     IntLiteral,
     LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     ModuleHeader,
     MorphDef,
@@ -46,6 +49,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
@@ -178,6 +182,16 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         )
         return f"{prefix}refill ({cond}) {{\n{body}\n{prefix}}}"
 
+    elif isinstance(node, CStyleForStmt):
+        init = format_stmt(node.initializer)
+        condition = format_expr(node.condition)
+        update = format_stmt(node.update)
+        body = format_block(node.body, indent + 1)
+        return f"{prefix}refill ({init}; {condition}; {update}) {{\n{body}\n{prefix}}}"
+
+    elif isinstance(node, LoopControlStmt):
+        return f"{prefix}{node.operation};"
+
     elif isinstance(node, ForStmt):
         var = (
             node.variable.name
@@ -214,7 +228,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}sip{target}"
 
     elif isinstance(node, AssignStmt):
-        target = format_expr(node.target, 0)
+        target = _format_expression_at_statement_start(node.target)
         value = format_expr(node.value, 0)
         return f"{prefix}{target} = {value}"
 
@@ -223,10 +237,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}import '{node.module_path}'{alias}"
 
     elif isinstance(node, ExprStmt):
-        expression = format_expr(node.expr, 0)
-        if isinstance(node.expr, DictLiteral):
-            expression = f"({expression})"
-        return f"{prefix}{expression}"
+        return f"{prefix}{_format_expression_at_statement_start(node.expr)}"
 
     elif isinstance(node, SecurityBlock):
         body = (
@@ -271,7 +282,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}throw {val}"
 
     elif isinstance(node, CascadeCall):
-        return f"{prefix}cascade {format_expr(node.expr, 0)}"
+        return f"{prefix}{format_expr(node, 0)}"
 
     elif isinstance(node, GovernedFunctionDecl):
         params = _format_parameters(node.params, node.defaults)
@@ -400,6 +411,18 @@ def _format_arguments(args: list[Expr], names: tuple[str, ...]) -> str:
     return ", ".join(rendered)
 
 
+def _format_expression_at_statement_start(node: Expr) -> str:
+    expression = format_expr(node)
+    # A leading brace starts a block in statement position.
+    if (
+        expression.startswith("{")
+        or isinstance(node, CascadeCall)
+        or (isinstance(node, Identifier) and node.name in ("break", "continue"))
+    ):
+        return f"({expression})"
+    return expression
+
+
 def format_expr(node: Expr, precedence: int = 0) -> str:
     """Format an expression node with optional parenthesization."""
     if isinstance(node, LambdaExpr):
@@ -504,6 +527,11 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
             result = f"({result})"
         return result
 
+    elif isinstance(node, CascadeCall):
+        result = f"cascade {format_expr(node.expr, 0)}"
+        # A cascade consumes a full expression. Keep outer operators outside it.
+        return f"({result})" if precedence > 0 else result
+
     elif isinstance(node, CallExpr):
         callee = format_expr(node.callee, 9)
         return f"{callee}({_format_arguments(node.args, node.arg_names)})"
@@ -524,6 +552,16 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, ArrayLiteral):
         return "[" + ", ".join(format_expr(e, 0) for e in node.elements) + "]"
+
+    elif isinstance(node, (ReservoirComprehension, DictComprehension)):
+        iterable = format_expr(node.iterable, 0)
+        condition = (
+            f" thirsty {format_expr(node.condition, 0)}" if node.condition else ""
+        )
+        clauses = f"for {node.variable} in {iterable}{condition}"
+        if isinstance(node, ReservoirComprehension):
+            return f"[{format_expr(node.projection, 0)} {clauses}]"
+        return f"{{{format_expr(node.key, 0)}: {format_expr(node.value, 0)} {clauses}}}"
 
     elif isinstance(node, DictLiteral):
         return (

@@ -176,7 +176,7 @@ thirsty (x > 0) {
 - `Float` — Floating-point values
 - `String` — String values
 - `Bool` — Boolean values
-- `NoneType` — Null type
+- `Void` — The type of `none`
 
 ### Writable collections and value choices
 
@@ -253,9 +253,15 @@ including forward function signatures and recursive struct fields. A same-named
 declaration in another scope is a different type. Known dictionary index types
 must match their key annotation for reads and writes, with existing Int-to-Float
 widening. Dynamic `Any` retains runtime/native-key behavior. An annotation is
-retained for later assignment checks even without an initializer; core-mode
-initialization still produces `none`, with no definite-assignment guarantee.
-Unknown annotation names remain a gradual limitation.
+retained for later assignment checks even without an initializer. A delayed
+typed binding begins as `none` in the Core runtime. The checker requires a
+definite assignment before a typed read.
+The local development checker reports `E026` for unresolved annotation names
+and unrecognized generic constructors in checked source. Bare built-in
+wrappers use `Any` for omitted arguments, such as `Reservoir[Any]` for
+`Reservoir`. An explicit `Any`
+represents a dynamic type. Known forward nominal names resolve statically;
+reference runtime checks require the nominal declaration to be initialized.
 
 ### Execution ownership and limits (M4.1)
 
@@ -470,6 +476,12 @@ from `thirsty run` is refused when options cannot be preserved; convert to
 Tier 1 source and supply the required host configuration. Direct JavaScript
 transpilation requires the same explicit loss consent and mandatory disclosure
 as `thirsty build`.
+
+To convert a Thirst of Gods program for the reference host, run
+`thirst-of-gods transpile program.thirstofgods --target thirsty`. Run the
+generated `program.thirsty` with `thirsty run` and the policy that authorizes
+its effects. Conversion preserves `cascade` in initializers and expressions,
+including grouping around an outer operation such as indexing.
 
 ### Keywords
 

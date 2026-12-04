@@ -240,18 +240,19 @@ checks.
 All existing generic descriptors check their constructor, argument count, and
 each argument during assignability and unification. This includes `Task`,
 `Result`, `Governed`, and custom generic descriptors. Malformed annotations and
-excess arguments report errors instead of discarding information. Unknown leaf
-names retain static `Any` fallback; omitted arguments retain compatibility
+excess arguments report errors instead of discarding information. At M3.2,
+unknown leaf names retained static `Any` fallback. The current checker reports
+unresolved annotation names. Omitted arguments retain compatibility
 defaults, such as `Result[Int]` resolving to `Result[Int, Any]`. This does not
 add runtime implementations for previously unsupported generic forms.
 
 Known dictionary index types are checked against the declared key type on both
 reads and writes. `Any` remains dynamic. An annotation is also retained
-statically when its declaration has no initializer; Core execution still binds
-`none` in that case. No definite-assignment guarantee or general runtime
-enforcement of variable/function annotations is implied. Struct construction
-and field writes keep their existing runtime checks; shared nested aliases can
-still escape later validation.
+statically when its declaration has no initializer. At M3.2, this retained
+type supplied no definite-assignment guarantee or general runtime enforcement
+of variable and function annotations. The current checker requires definite
+assignment for delayed typed bindings. Structure field checks and shared
+collection contracts are described in later sections.
 
 Malformed struct/interface members now produce a progressing parser diagnostic
 instead of repeating on the same token. Standalone cascade statements check
@@ -262,8 +263,7 @@ to `0.4.0`, with `alpha-renamed-ast-equivalence/v4` and
 explicit historical integrity verification; current assurance requires
 reanalysis.
 
-Unknown annotation diagnostics and mutation through annotated aliases remain
-separate follow-ups in the development plan. The next increment below addresses
+The development plan tracks follow-ups for mutation through annotated aliases. The next increment below addresses
 known callable signatures and loop element inference. Broader M3 tooling and
 robotics remain open and deferred respectively.
 
@@ -476,8 +476,128 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
 Collections are not globally resource-bounded. Slicing was added in the M3.1
-increment above. Iterators/generators, comprehensions, named/default
-parameters, and complete static container typing remain language milestones.
+increment above. Iterator and generator syntax and complete static collection
+typing remain language milestones. Local development supports reservoir
+comprehensions, including filters and nested construction.
+
+## Reservoir comprehensions
+
+On the reference and governed Node hosts, a comprehension builds a fresh
+reservoir from an iterable. The optional `thirsty` clause filters entries.
+
+```thirsty
+drink values = [1, 4, 6]
+drink selected: Reservoir[Int] = [value * 3 for value in values thirsty value > 2]
+pour selected
+```
+
+The example prints `[12, 18]`. The source expression runs once in the
+enclosing scope. Each iteration creates a fresh, immutable binding, evaluates
+the filter, and evaluates the projection only for a selected entry. A closure
+created in an iteration retains that iteration's binding. A comprehension
+can contain another comprehension, and its output shares any objects
+returned by the projection.
+
+Iteration follows `for` semantics. Lists yield their elements, strings yield
+Unicode code points, and dictionaries yield keys in insertion order.
+`E025` identifies a known noniterable. A filter follows the usual condition
+rules, including `E024` for a known non-Boolean value and truthiness for
+`Any`. A Boolean guard can narrow the projection's type, for example when
+selecting the successful members of a reservoir of `Result` values.
+
+A comprehension uses the current policy, callable effect bounds, and the
+host's execution budget, including iterations that produce no output entry.
+An error leaves its partial reservoir unavailable to the caller. Effects the
+host already admitted retain their own outcomes. Standalone JavaScript
+compilation and Shadow equivalence reject the new syntax until those
+targets model its iteration and result.
+
+## Dictionary comprehensions
+
+A dictionary comprehension uses `key: value` to build ordered entries.
+
+```thirsty
+drink prices = {"apple": 2, "pear": 4, "plum": 6}
+drink selected = {name: prices[name] * 2 for name in prices thirsty prices[name] > 2}
+pour selected["pear"]
+```
+
+This prints `8`. Each selected iteration evaluates its key first. An invalid
+or duplicate key raises an error before that entry's value runs.
+The completed dictionary preserves insertion order. It becomes available
+to the caller when construction succeeds.
+
+Both hosts use their existing dictionary key rules. Governed Node requires
+string keys. The reference host uses its native hashable keys and equality
+rules, including the collision between `1` and `true`. Filters, binding
+scope, effect admission and execution budgets work as in reservoir
+comprehensions.
+
+## Lazy integer ranges
+
+Import `thirst::range` and call `between(start, stop, step)`. The
+default step is 1. The range includes its start and excludes its stop. A
+negative step counts down. Matching endpoints or a step that points away
+from the stop produce an empty range. The bounds and step must be exact
+`Int` values of at most 4096 bits, and the step must be nonzero.
+
+```thirsty
+import "thirst::range" as ranges
+drink labels = ["one", "two", "three"]
+drink indexes: Range = ranges.between(0, 3)
+drink squares = {labels[i]: (i + 1) * (i + 1) for i in indexes}
+pour squares["three"]
+```
+
+This prints `9` on both hosts. A `Range` stores its three bounds and
+can be iterated again from the start. `start`, `stop`, and `step`
+are read-only fields. Ranges compare by their stored bounds. Use them in
+`for` loops and either comprehension form. Each iteration consumes the
+host's step budget, including iterations that a comprehension filters out.
+The range itself uses constant space in the number of elements. A
+comprehension still allocates its result. Range indexing and slicing are
+outside the current interface.
+
+TARL approves the import on target `thirst::range`. Range construction,
+field reads, and traversal are ordinary computation and can run inside an
+empty function effect bound. Effects inside a loop or comprehension still
+require their own authority. Where the reference host projects a range into
+a policy context, it projects the bounds without enumerating the values.
+
+
+## Leaving or skipping a loop
+
+Use `break` to leave the innermost loop, or `continue` to advance to
+its next iteration. Both work in `for`, iterator-style `refill`, and
+condition-style `refill` on the reference and governed Node hosts.
+The reference host also supports them in `times`.
+
+```thirsty
+import "thirst::range" as ranges
+for n in ranges.between(1, 1000000000) {
+    thirsty (n == 2) { continue }
+    thirsty (n == 4) { break }
+    pour n
+}
+```
+
+This prints `1` and `3`. The loop advances through the range as needed.
+
+In `refill (initializer; condition; update)`, the initializer,
+condition, and update share a scope outside the body. A `continue`
+runs the update before rechecking the condition, and a `break` skips it.
+A `cleanup` finalizer runs before either transfer. If the finalizer or
+body is stopped by governance or execution limits, the loop does not
+advance. An ordinary `spillage` handler receives no error for either
+transfer. Loop control belongs to the current function, so a function
+declared in a loop may only target loops within its own body.
+
+An interrupted iteration has no implicit result. In a three-clause loop,
+a completed update supplies the iteration's implicit result.
+The words are contextual. For example, `pour break` still reads a
+binding named `break`, and a standalone reference can use `(break)`.
+A semicolon after a transfer keeps it separate from a following expression.
+
 
 ## A complete report application
 
@@ -627,7 +747,7 @@ Ordinary host exceptions remain opaque error values with host-specific text.
 The handler runs under the same authority as the body. A `cleanup` block
 runs its `finally` body after normal completion, a return, or an ordinary
 fault. The finalizer's expression value leaves the body's implicit result
-intact. Collection return contracts are checked after finalizers, so a
+intact. Declared return contracts are checked after finalizers, so a
 return contract failure is visible to the caller's handler. Policy denials
 and execution stops bypass handlers and guest
 finalizers. Node broker setup and protocol failures also terminate the run.
@@ -711,9 +831,9 @@ runs. Misspelled, duplicate, and missing bindings fail before entry. Known
 callable types carry their parameter names through aliases and callable
 alternatives. A call through `Any` checks the actual signature at runtime.
 
-Named arguments work on functions and struct constructors, including aliases
-and imports on both hosts. The reference host also supports named arguments
-for anonymous functions, morph functions, bound fountain methods, and
+Named arguments work on named and anonymous functions and struct
+constructors, including aliases and imports on both hosts. The reference
+host also supports named arguments for morph functions, bound fountain methods, and
 fountains with a single initializer. A bound receiver is supplied by the
 host. It takes no argument name. Reference `cascade` calls apply the same
 binding rules before submitting the call.
@@ -750,14 +870,76 @@ omission. References to existing values retain their identities.
 Defaults are data expressions such as literals, reads, arithmetic, and
 collection construction. Calls and assignments are rejected inside a default.
 The host checks the assembled arguments before entering the body or contract
-predicates. On the reference host, anonymous functions, morph functions,
-and fountain methods also support defaults. Constructor parameter defaults
+predicates. Named and anonymous functions support defaults on both hosts.
+The reference host also supports defaults in morph functions and fountain
+methods. Constructor parameter defaults
 are resolved before the receiver and field initializers are available.
 
 Reference and governed Node support these rules. Standalone JavaScript and
 LLVM reject parameter defaults during build validation. Governed build
 manifests list parameters that have defaults.
 
+
+### Nested named functions
+
+The reference and governed Node hosts support ordinary `glass` declarations
+inside functions, branches, loops, and recovery blocks. A nested function
+retains access to its defining bindings after the enclosing call or block
+ends. It sees subsequent writes to a captured mutable binding. Each call to
+the enclosing function and each iteration creates its own set of bindings.
+
+```thirsty
+glass counter(start: Int) {
+    drink mut count = start
+    glass advance(step: Int = 1) -> Int {
+        count = count + step
+        return count
+    }
+    return advance
+}
+drink next = counter(5)
+pour next()
+pour next(step: 2)
+```
+
+This prints `6` and `8`. A nested function can call itself, accept named and
+defaulted arguments, and carry its declared collection contracts. If a later
+declaration could change which binding a captured name denotes, the checker
+reports `E013`. The function can retain an explicitly passed value instead.
+Build proof manifests include the source span and any declared effect bound
+for each nested named function. Standalone JavaScript supports module-scope
+named functions.
+
+### Anonymous functions
+
+A `glass(parameters) { ... }` expression produces a callable value on the
+reference and governed Node hosts. You can pass it directly as a callback,
+store it in a collection, or return it from another function.
+
+```thirsty
+import "thirst::collections" as col
+drink adjustment = 3
+drink totals = col.map(
+    glass(amount: Int) -> Int { return amount + adjustment },
+    [2, 4]
+)
+pour totals
+```
+
+The example prints `[5, 7]` when policy permits the collections import
+and stdout. The checker uses the declared parameter and return types.
+The hosts check the assembled typed arguments before entering the lambda
+body and check its typed result after the body and finalizers run.
+An omitted annotation leaves that boundary gradual. A lambda retains its
+defining bindings, strict mode, and the active effect limits. Primitive annotations accept spellings such
+as `Int` and `int`. A visible nominal type in the defining scope takes
+priority when it has the same name.
+
+A lambda assigned directly to a variable can recurse through that binding.
+In a compound initializer, a closure that reads the binding being installed
+receives `E013` because it could run on either side of initialization.
+Proof manifests identify anonymous functions by the name `<lambda>`
+and their source span.
 
 ### Optional values
 
@@ -900,8 +1082,106 @@ for bare names.
 
 The reference and governed Node hosts share these checker rules. Runtime
 evaluation order, short-circuit behavior, and effect authorization follow
-their existing rules. Definite assignment remains separate work.
+their existing rules.
 
+### Definite assignment
+
+In Core and ordinary governed execution, a `drink` declaration without an
+initializer starts at `none`. A mutable typed binding has an optional read
+type until every path reaching that read has successfully assigned it.
+An immutable declaration without an initializer reads as `none`.
+The annotation remains the type required for writes.
+
+```thirsty
+glass delivery_days(express: Bool) -> Int {
+    drink mut days: Int
+    thirsty (express) { days = 1 } hydrated { days = 3 }
+    return days
+}
+
+pour delivery_days(true)
+pour delivery_days(false)
+```
+
+Branches ending in a return or uncaught throw leave the join. A recovered
+throw can continue through its handler. The checker starts a handler or
+finalizer with the facts known before entering the protected body, since
+execution can fail before a write. A write in the finalizer counts on normal
+continuation. The checker assumes loops can be skipped. A nested function's
+body establishes assignments for its own reads. The enclosing code can
+establish its own assignment or check an immutable snapshot for `none`.
+
+The reference and governed Node hosts enforce supported scalar, nominal,
+and collection contracts on writes to typed bindings declared without
+initializers. This covers writes through captured mutable bindings and
+dynamic values. In strict mode, each
+declaration requires an initializer. On the reference host, a successful
+`sip` into a mutable String binding establishes its assignment after the
+host admits the stdin read.
+
+### Resolving type annotations
+
+In local development, explicit annotations must name a built-in type, a
+declared enum or struct, or an immutable alias with a known constructor.
+This applies to nested types such as `Reservoir[Row]`. An unknown name or
+unrecognized generic constructor produces diagnostic `E026` on the
+declaration. Use explicit `Any` for a value whose type is determined at runtime.
+A built-in wrapper with omitted arguments uses its existing `Any` defaults.
+For example, bare `Reservoir` means `Reservoir[Any]`.
+
+```thirsty
+glass first(rows: Reservoir[Row]) -> Row {
+    return rows[0]
+}
+
+struct Row { value: Int }
+pour first([Row(42)]).value
+```
+
+A function signature can refer to a top-level nominal declaration that comes
+later. Initialize that declaration before any reference-host call that needs
+its runtime identity. The reference host reports a type error if a pending
+declaration shadows a built-in name and a contract checks it too early.
+
+The reference loader checks each local source import after policy and lock
+checks and before evaluating the imported body. Governed Node checks local
+dependencies when constructing or validating the artifact. Both loaders
+report the dependency and unresolved name.
+
+### Function type contracts
+
+The reference interpreter and governed Node check declared parameter and
+return types on named and anonymous functions, including calls through
+`Any`. Supported annotations include scalar types, resolved struct and enum
+types, and the hosts' supported collection types. Omitted annotations keep
+their gradual behavior.
+
+```thirsty
+glass add(value: Int, step: Int = 1) -> Int {
+    return value + step
+}
+
+drink calculate: Any = add
+pour calculate(value: 2, step: 3)
+spillage {
+    calculate(value: "two")
+} error {
+    pour "invalid value"
+}
+```
+
+Named and default arguments are assembled before entry checks. If a type
+check fails, the body is skipped and no collection contracts from that
+argument batch take effect. Explicit and implicit results are checked after
+finalizers. A `Void` return type requires `none`; a bare `return` supplies it.
+An ordinary type error can be caught with `spillage`.
+
+The reference interpreter also checks typed morph arguments, fountain method
+and initializer arguments, and fountain method returns. Constructor arguments
+are checked as a batch before any field initializers run. Governed functions
+on the reference host check arguments before entry predicates and results
+before exit predicates. Rebuild existing governed JavaScript artifacts with
+the current compiler when using these checks.
 
 ### Function effect bounds
 
@@ -930,9 +1210,10 @@ of its own.
 
 A call applies the intersection of the active caller bounds and the
 callable's bound. Aliases, recursion, module exports, and callbacks keep
-the restriction. The reference host also retains it on nested closures
-and applies it to contract predicates. Governed Node enforces the clause
-on functions in its supported compiler subset.
+the restriction. Both hosts retain the active restrictions when they create
+a nested named function. Calling it later, including from another source
+module, intersects those restrictions with the active caller's restrictions.
+The reference host applies the same effect boundary to contract predicates.
 Imports inside functions are available on the reference host. An effect
 bound for a bundled import uses its exact namespace. For local source
 imports the reference host uses the resolved absolute file path as the

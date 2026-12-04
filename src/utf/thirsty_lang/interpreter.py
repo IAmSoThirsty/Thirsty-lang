@@ -4,6 +4,7 @@ Evaluates Thirsty-Lang AST programs with full environment scoping,
 governance enforcement, tail-call optimization, and async support.
 """
 
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -27,7 +28,9 @@ from utf.thirsty_lang.ast import (
     CleanupStmt,
     CombineExpr,
     CondenseExpr,
+    CStyleForStmt,
     DefendStrat,
+    DictComprehension,
     DictLiteral,
     DripExpr,
     EnumDecl,
@@ -47,6 +50,7 @@ from utf.thirsty_lang.ast import (
     InterfaceDecl,
     IntLiteral,
     LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -56,6 +60,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
@@ -100,10 +105,21 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
 )
+from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.token import TokenType
-from utf.thirsty_lang.typesys import EnumType, StructType, Type, type_from_name
+from utf.thirsty_lang.typesys import (
+    TYPE_NAME_MAP,
+    DecimalType,
+    EnumType,
+    GenericType,
+    RangeType,
+    StructType,
+    Type,
+    UnknownTypeName,
+    type_from_name,
+)
 
 _OMITTED_ARGUMENT = object()
 
@@ -185,6 +201,12 @@ class StructInstance:
     native_identity: Any = field(default=None, repr=False, compare=False)
 
 
+class _LoopTransfer(Exception):
+    def __init__(self, operation: str) -> None:
+        super().__init__(operation)
+        self.operation = operation
+
+
 class ReturnException(Exception):
     """Used for control flow to unwind non-tail-called returns."""
 
@@ -223,6 +245,7 @@ class Environment:
         self.vars: dict[str, object] = {}
         self.mutable: dict[str, bool] = {}
         self.contracts: dict[str, tuple[MutableContracts, Type]] = {}
+        self.pending_nominals: set[str] = set()
 
     def define(self, name: str, value: object, is_mut: bool = False):
         self.contracts.pop(name, None)
@@ -252,6 +275,13 @@ class Environment:
 
     def has(self, name: str) -> bool:
         return name in self.vars or bool(self.parent and self.parent.has(name))
+
+    def annotation_binding(self, name: str) -> object:
+        if name in self.pending_nominals:
+            raise TypeError(f"Nominal type '{name}' has not been initialized")
+        if name in self.vars:
+            return self.vars[name]
+        return self.parent.annotation_binding(name) if self.parent else None
 
     def enter_scope(self) -> "Environment":
         return Environment(self)
@@ -697,6 +727,13 @@ class Interpreter:
                 if block is not None:
                     self._execute_stdout_shield(block, run)
                     return None
+                # The checker resolves these names before values exist. Block
+                # annotation fallback until each declaration has run.
+                self.env.pending_nominals.update(
+                    stmt.name
+                    for stmt in ast.stmts
+                    if isinstance(stmt, (EnumDecl, StructDecl))
+                )
                 for stmt in ast.stmts:
                     result = self._execute(stmt)
                     if isinstance(result, (ReturnException, SpillageException)):
@@ -774,7 +811,11 @@ class Interpreter:
         elif isinstance(stmt, IfStmt):
             return self._execute_if(stmt)
         elif isinstance(stmt, WhileStmt):
-            return self._execute_while(stmt)
+            return self._execute_conditional_loop(stmt.condition, stmt.body)
+        elif isinstance(stmt, CStyleForStmt):
+            return self._execute_cstyle_for(stmt)
+        elif isinstance(stmt, LoopControlStmt):
+            raise _LoopTransfer(stmt.operation)
         elif isinstance(stmt, ForStmt):
             return self._execute_for(stmt)
         elif isinstance(stmt, TimesStmt):
@@ -815,6 +856,7 @@ class Interpreter:
                 enum_type, "enum", stmt.name
             )
             self.env.define(stmt.name, enum_type)
+            self.env.pending_nominals.discard(stmt.name)
             return enum_type
         elif isinstance(stmt, StructDecl):
             return self._execute_struct_decl(stmt)
@@ -850,7 +892,9 @@ class Interpreter:
         value = None
         if stmt.init_expr:
             value = self._evaluate(stmt.init_expr)
-        expected = self._container_type(stmt.var_type, self.env)
+        expected = self._container_type(
+            stmt.var_type, self.env, check_scalars=stmt.init_expr is None
+        )
         if expected is not None and stmt.init_expr is not None:
             self._restrictions.mutable_contracts.bind(((value, expected),))
         self.env.define(stmt.name, value, is_mut=stmt.is_mut)
@@ -902,13 +946,29 @@ class Interpreter:
             return self._execute(stmt.else_block)
         return None
 
-    def _execute_while(self, stmt: WhileStmt) -> object:
+    def _execute_conditional_loop(
+        self, condition: Expr, body: Stmt, update: Stmt | None = None
+    ) -> object:
         result = None
-        while self._evaluate(stmt.condition):
-            result = self._execute(stmt.body)
-            if isinstance(result, (ReturnException, SpillageException)):
-                return result
+        while self._evaluate(condition):
+            try:
+                result = self._execute(body)
+            except _LoopTransfer as transfer:
+                result = None
+                if transfer.operation == "break":
+                    break
+            if update is not None:
+                result = self._execute(update)
         return result
+
+    def _execute_cstyle_for(self, stmt: CStyleForStmt) -> object:
+        outer = self.env
+        self.env = outer.enter_scope()
+        try:
+            self._execute(stmt.initializer)
+            return self._execute_conditional_loop(stmt.condition, stmt.body, stmt.update)
+        finally:
+            self.env = outer
 
     def _execute_for(self, stmt: ForStmt) -> object:
         iterable = self._evaluate(stmt.iterable)
@@ -919,19 +979,49 @@ class Interpreter:
             self.env.define(stmt.variable.name, item, is_mut=False)
             try:
                 result = self._execute(stmt.body)
-                if isinstance(result, (ReturnException, SpillageException)):
-                    return result
+            except _LoopTransfer as transfer:
+                result = None
+                if transfer.operation == "break":
+                    break
             finally:
                 self.env = old_env
         return result
+
+    def _evaluate_comprehension(
+        self,
+        expr: ReservoirComprehension | DictComprehension,
+        collect: Callable[[], None],
+    ) -> None:
+        iterable = self._evaluate(expr.iterable)
+        for item in iterable:
+            self._execution_domain.checkpoint(step=True)
+            outer = self.env
+            self.env = outer.enter_scope()
+            self.env.define(expr.variable, item, is_mut=False)
+            try:
+                if expr.condition is None or self._evaluate(expr.condition):
+                    collect()
+            finally:
+                self.env = outer
+
+    def _add_dictionary_entry(
+        self, result: dict, key_expr: Expr, value_expr: Expr
+    ) -> None:
+        key = self._evaluate(key_expr)
+        if key in result:
+            raise ValueError(f"duplicate dictionary key: {key!r}")
+        result[key] = self._evaluate(value_expr)
 
     def _execute_times(self, stmt: TimesStmt) -> object:
         count = self._evaluate(stmt.count)
         result = None
         for _ in range(int(count)):
-            result = self._execute(stmt.body)
-            if isinstance(result, (ReturnException, SpillageException)):
-                return result
+            try:
+                result = self._execute(stmt.body)
+            except _LoopTransfer as transfer:
+                result = None
+                if transfer.operation == "break":
+                    break
         return result
 
     def _execute_return(self, stmt: ReturnStmt) -> object:
@@ -1250,6 +1340,7 @@ class Interpreter:
         shape stdlib modules use). File execution deliberately bypasses the
         global ``ModuleCache`` to avoid reusing closures under another binding.
         """
+        from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
 
@@ -1280,6 +1371,9 @@ class Interpreter:
         ast = parser.parse()
         if parser.errors:
             raise ImportError(f"Failed to import '{path}': {parser.errors[0]}")
+        diagnostics = check_ast(ast, mode=self.mode)
+        if diagnostics:
+            raise ImportError(diagnostics[0].format())
 
         child = Interpreter(
             self.opt_level, self.debug_mode, allow_ungoverned=self._allow_ungoverned
@@ -1344,50 +1438,57 @@ class Interpreter:
 
     @staticmethod
     def _container_type(
-        annotation: str | None, environment: Environment
+        annotation: str | None, environment: Environment, *, check_scalars=False
     ) -> Type | None:
         if not annotation:
             return None
-        decimal = annotation.strip().lower() == "decimal"
-        if not decimal and "[" not in annotation:
+        base, opening, _ = annotation.partition("[")
+        base = base.strip().lower()
+        container = base in ("reservoir", "dict", "quenched", "result")
+        if opening and not container:
             return None
-        if not decimal and annotation.partition("[")[0].strip().lower() not in (
-            "reservoir",
-            "dict",
-            "quenched",
-            "result",
-        ):
+        if not (container or base in ("decimal", "range") or check_scalars):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
 
         def resolve(name: str) -> Type | None:
-            binding = environment.get(name) if environment.has(name) else None
+            binding = environment.annotation_binding(name)
             declaration = getattr(binding, "_thirsty_struct_declaration", None)
             if isinstance(declaration, StructDecl):
                 return StructType(declaration.name, declaration_id=declaration)
             if isinstance(binding, type) and issubclass(binding, Enum):
                 return EnumType(binding.__name__, declaration_id=binding)
-            return type_from_name(name.capitalize())
+            builtin = TYPE_NAME_MAP.get(name.capitalize())
+            return builtin() if builtin else None
 
-        descriptor = type_from_name(annotation, resolve)
-        if decimal:
-            from utf.thirsty_lang.typesys import DecimalType
+        try:
+            descriptor = type_from_name(annotation, resolve, require_known=True)
+        except UnknownTypeName as exc:
+            raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
+        if isinstance(descriptor, GenericType):
+            return descriptor if container else None
+        if check_scalars or isinstance(descriptor, (DecimalType, RangeType)):
+            return descriptor
+        return None
 
-            return descriptor if isinstance(descriptor, DecimalType) else None
-        return descriptor
-
-    def _accept_container(self, value, annotation, environment):
-        expected = self._container_type(annotation, environment)
+    def _accept_container(self, value, annotation, environment, *, check_scalars=False):
+        expected = self._container_type(
+            annotation, environment, check_scalars=check_scalars
+        )
         if expected is not None:
             self._restrictions.mutable_contracts.bind(((value, expected),))
         return value
 
-    def _accept_arguments(self, params, args, environment, *, record_fields=False):
+    def _accept_arguments(
+        self, params, args, environment, *, record_fields=False, check_scalars=False
+    ):
         bindings = []
         labels = []
         for (name, annotation), value in zip(params, args, strict=True):
-            expected = self._container_type(annotation, environment)
+            expected = self._container_type(
+                annotation, environment, check_scalars=check_scalars
+            )
             if expected is not None:
                 bindings.append((value, expected))
                 labels.append(name)
@@ -1467,7 +1568,7 @@ class Interpreter:
         def fn(*args):
             self._require_parameter_bindings(name, params)
             args = self._complete_arguments(name, params, defaults, args, def_env)
-            self._accept_arguments(params, args, def_env)
+            self._accept_arguments(params, args, def_env, check_scalars=True)
             old_env = self.env
             self.env = def_env.enter_scope()
             for (pname, _), val in zip(params, args, strict=True):
@@ -1479,7 +1580,9 @@ class Interpreter:
                 result = e.value
             finally:
                 self.env = old_env
-            return self._accept_container(result, return_type, def_env)
+            return self._accept_container(
+                result, return_type, def_env, check_scalars=True
+            )
 
         return self._bind_callable(
             fn,
@@ -1520,16 +1623,22 @@ class Interpreter:
                 if params and params[0][0] in ("self", "this"):
                     unavailable += (params[0][0],)
                     params = params[1:]
-                completed.append(
-                    self._complete_arguments(
-                        stmt.name,
-                        params,
-                        method.defaults,
-                        args,
-                        declaration_env,
-                        unavailable=unavailable,
-                    )
+                actual = self._complete_arguments(
+                    stmt.name,
+                    params,
+                    method.defaults,
+                    args,
+                    declaration_env,
+                    unavailable=unavailable,
                 )
+                completed.append((method, params, actual))
+            # Validate the whole constructor call before field initializers run.
+            self._accept_arguments(
+                (param for _, params, _ in completed for param in params),
+                (value for _, _, actual in completed for value in actual),
+                declaration_env,
+                check_scalars=True,
+            )
             instance = FountainInstance(stmt, declaration_env)
             instance.native_identity = native_identity
             instance.execution_frames = _merge_execution_frames(
@@ -1545,7 +1654,7 @@ class Interpreter:
                     default_expr = field_spec[2] if len(field_spec) > 2 else None
                     if default_expr is not None:
                         instance.set_field(field_spec[0], self._evaluate(default_expr))
-                for method, actual in zip(initializers, completed, strict=True):
+                for method, _, actual in completed:
                     self._call_user_fn(method, list(actual), this_obj=instance)
             finally:
                 self.env = old_env
@@ -1590,6 +1699,7 @@ class Interpreter:
         constructor._thirsty_struct_declaration = stmt  # type: ignore[attr-defined]
         bound = self._bind_callable(constructor, parameters=tuple(names))
         self.env.define(stmt.name, bound, is_mut=False)
+        self.env.pending_nominals.discard(stmt.name)
         return bound
 
     def _set_struct_field(self, instance: StructInstance, name: str, value: Any):
@@ -1610,7 +1720,7 @@ class Interpreter:
         """Validate scalar record fields in their declaration environment."""
         # Resolve nominal declarations in the same lexical order as the
         # checker, including an explicitly shadowed primitive type name.
-        binding = environment.get(annotation) if environment.has(annotation) else None
+        binding = environment.annotation_binding(annotation)
         declaration = getattr(binding, "_thirsty_struct_declaration", None)
         if isinstance(declaration, StructDecl):
             return (
@@ -1634,7 +1744,7 @@ class Interpreter:
     def _execute_spillage(self, stmt: SpillageStmt) -> object:
         try:
             return self._execute(stmt.body)
-        except (ReturnException, GovernanceViolation, ExecutionError):
+        except (ReturnException, _LoopTransfer, GovernanceViolation, ExecutionError):
             # Control flow (return) and governance denials are not errors —
             # they must propagate, never be caught by spillage handlers.
             raise
@@ -1735,7 +1845,9 @@ class Interpreter:
             args = self._complete_arguments(
                 stmt.name, stmt.params, stmt.defaults, args, declaration_env
             )
-            self._accept_arguments(stmt.params, args, declaration_env)
+            self._accept_arguments(
+                stmt.params, args, declaration_env, check_scalars=True
+            )
             old_env = self.env
             self.env = declaration_env.enter_scope()
             for (pname, _), val in zip(stmt.params, args, strict=True):
@@ -1921,7 +2033,9 @@ class Interpreter:
             args = self._complete_arguments(
                 stmt.name, stmt.params, stmt.defaults, args, declaration_env
             )
-            self._accept_arguments(stmt.params, args, declaration_env)
+            self._accept_arguments(
+                stmt.params, args, declaration_env, check_scalars=True
+            )
             old_env = self.env
             self.env = declaration_env.enter_scope()
             context = {}
@@ -1966,7 +2080,9 @@ class Interpreter:
             result = e.value
 
         # Validate the return before exit predicates can observe and mutate it.
-        self._accept_container(result, decl.return_type, self.env.parent or self.env)
+        self._accept_container(
+            result, decl.return_type, self.env.parent or self.env, check_scalars=True
+        )
         # Exit contracts: bind `result` so ensures/invariant can reference it.
         self.env.define("result", result, is_mut=False)
         exit_ctx = dict(context)
@@ -2464,7 +2580,7 @@ class Interpreter:
             declaration_env,
             (receiver_name, this_obj) if this_obj is not None else None,
         )
-        self._accept_arguments(params, args, declaration_env)
+        self._accept_arguments(params, args, declaration_env, check_scalars=True)
         self.env = declaration_env.enter_scope()
         # Bind the receiver for fountain methods. Two conventions are supported:
         #   * the `this` keyword (no receiver parameter declared), and
@@ -2494,7 +2610,7 @@ class Interpreter:
                 except ReturnException as e:
                     result = e.value
                 return self._accept_container(
-                    result, func_decl.return_type, declaration_env
+                    result, func_decl.return_type, declaration_env, check_scalars=True
                 )
         finally:
             self.env = old_env
@@ -2568,15 +2684,27 @@ class Interpreter:
             return self._evaluate_evaporate(expr)
         elif isinstance(expr, CondenseExpr):
             return self._evaluate_condense(expr)
+        elif isinstance(expr, ReservoirComprehension):
+            reservoir_result: list[Any] = []
+            self._evaluate_comprehension(
+                expr, lambda: reservoir_result.append(self._evaluate(expr.projection))
+            )
+            return reservoir_result
+        elif isinstance(expr, DictComprehension):
+            dictionary_result: dict[Any, Any] = {}
+            self._evaluate_comprehension(
+                expr,
+                lambda: self._add_dictionary_entry(
+                    dictionary_result, expr.key, expr.value
+                ),
+            )
+            return dictionary_result
         elif isinstance(expr, ArrayLiteral):
             return [self._evaluate_impl(e) for e in expr.elements]
         elif isinstance(expr, DictLiteral):
-            result = {}
+            result: dict[Any, Any] = {}
             for key_expr, value_expr in expr.items:
-                key = self._evaluate(key_expr)
-                if key in result:
-                    raise ValueError(f"duplicate dictionary key: {key!r}")
-                result[key] = self._evaluate(value_expr)
+                self._add_dictionary_entry(result, key_expr, value_expr)
             return result
         elif isinstance(expr, MemberAccess):
             return self._evaluate_member(expr)
@@ -2742,6 +2870,10 @@ class Interpreter:
         """obj.member — read a fountain field, bind a method, or index a map."""
         obj = self._evaluate_impl(expr.obj)
         name = expr.member
+        if type(obj) is RangeValue:
+            if name in ("start", "stop", "step"):
+                return getattr(obj, name)
+            raise NameError(f"Range has no field '{name}'")
         if type(obj) is ResultValue:
             if name == "is_ok":
                 return obj.is_ok

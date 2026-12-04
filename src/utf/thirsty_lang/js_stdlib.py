@@ -7,6 +7,7 @@ import re
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
 from utf.thirsty_lang.js_time import TIME_RUNTIME
+from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
 from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
     MAX_TEXT_BYTES,
@@ -19,6 +20,7 @@ NODE_MODULES = (
     DECIMAL_MODULE,
     TIME_MODULE,
     TEXT_MODULE,
+    RANGE_MODULE,
     "thirst::collections",
     "thirst::json",
     *(module for module, _ in READ_TARGETS.values()),
@@ -598,4 +600,42 @@ function __importStdlib(module) {
   return __stdlib.get(module)();
 }
 """
+)
+
+
+# Range registration is emitted only for programs with a range import.
+RANGE_TAG = "Range@stdlib"
+RANGE_ITERATION = """  const bounds = __nominalValues.get(value);
+  if (bounds?.tag === __rangeTag) {
+    const {start, stop, step} = __rangeBounds(bounds.record);
+    for (let next = start; step > 0n ? next < stop : next > stop; next += step) {
+      yield next;
+    }
+    return;
+  }
+"""
+RANGE_RUNTIME = (
+    f"\nconst __rangeTag = {json.dumps(RANGE_TAG)};\n"
+    f"const __rangeLimit = 1n << {RANGE_INTEGER_BITS}n;\n"
+    r"""
+function __rangeBounds(record) {
+  return {start: record.get('start'), stop: record.get('stop'), step: record.get('step')};
+}
+function __makeRange(start, stop, step = 1n) {
+  const values = [start, stop, step];
+  if (values.some(value => typeof value !== 'bigint')) {
+    throw new TypeError('Range requires Int bounds and step');
+  }
+  if (values.some(value => value <= -__rangeLimit || value >= __rangeLimit)) {
+    throw new RangeError('Range integer exceeds the 4096-bit limit');
+  }
+  if (step === 0n) throw new RangeError('Range step cannot be zero');
+  const value = Object.freeze(Object.create(null));
+  const record = new Map([['start', start], ['stop', stop], ['step', step]]);
+  __nominalValues.set(value, {name: 'Range', tag: __rangeTag, schema: new Map(), record});
+  return value;
+}
+"""
+    + f"__stdlib.set({json.dumps(RANGE_MODULE)}, "
+    + "() => new Map([['between', __stdlibFunction(__makeRange, 2, 3)]]));\n"
 )

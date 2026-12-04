@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.5] - 2026-12-04
+
+Development commits 31–40 after 0.9.1, ending at `29847b2aca1804fd169e641ddddc11ea01eeff0f`. Local release tag `pypi-v0.9.5`.
+
+- Support named closures on governed Node (`8b66d6bf3502`)
+- Support typed anonymous functions on governed Node (`7a5f260473b6`)
+- Track definite assignment for delayed typed bindings (`a58fd64502ef`)
+- Enforce declared types at named function boundaries (`ae2e5394c489`)
+- Reject unresolved type annotations in checked source (`ff259e5c1a70`)
+- Preserve cascade expressions in Thirst of Gods conversion (`6ff961d1bc79`)
+- Add governed reservoir comprehensions (`9710b858c143`)
+- Add governed dictionary comprehensions (`76a04245889a`)
+- Add portable governed integer ranges (`ae8f7173812b`)
+- Add structured loop control (`29847b2aca18`)
+
 ## [0.9.4] - 2026-12-04
 
 Development commits 21–30 after 0.9.1, ending at `9dee0f7b2721aaf6515adf7db2faed964ae3b22d`. Local release tag `pypi-v0.9.4`.

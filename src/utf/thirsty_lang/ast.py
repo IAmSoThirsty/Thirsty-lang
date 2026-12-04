@@ -5,7 +5,7 @@ Every node carries a span tuple (line_start, col_start, line_end, col_end).
 """
 
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from utf.thirsty_lang.effect_bounds import Effect
 from utf.thirsty_lang.token import TokenType
@@ -145,6 +145,17 @@ class DictLiteral(Expr):
 
 
 @dataclass
+class DictComprehension(Expr):
+    """Build an ordered dictionary from a scoped iteration."""
+
+    key: Expr
+    value: Expr
+    variable: str
+    iterable: Expr
+    condition: Expr | None = None
+
+
+@dataclass
 class NewExpr(Expr):
     class_name: str
     args: list
@@ -194,6 +205,16 @@ class ArrayLiteral(Expr):
     """[e1, e2, ...] reservoir/array literal — evaluates to a list."""
 
     elements: list[Expr]
+
+
+@dataclass
+class ReservoirComprehension(Expr):
+    """A fresh reservoir built by one scoped iteration with an optional filter."""
+
+    projection: Expr
+    variable: str
+    iterable: Expr
+    condition: Expr | None = None
 
 
 @dataclass
@@ -295,6 +316,19 @@ class ForStmt(Stmt):
     variable: Identifier
     iterable: Expr
     body: Stmt
+
+
+@dataclass
+class CStyleForStmt(Stmt):
+    initializer: Stmt
+    condition: Expr
+    update: Stmt
+    body: BlockStmt
+
+
+@dataclass
+class LoopControlStmt(Stmt):
+    operation: Literal["break", "continue"]
 
 
 @dataclass

@@ -7,6 +7,8 @@ import pytest
 from utf.shadow_thirst import cli as shadow_cli
 from utf.thirst_of_gods import cli as gods_cli
 
+from .test_js_source_modules import launch, write
+
 MUTATION = """
 mutation m {
     validated_canonical {
@@ -112,11 +114,43 @@ def test_gods_check_pass(monkeypatch, capsys):
 
 def test_gods_transpile_thirsty(monkeypatch, tmp_path, capsys):
     src = tmp_path / "g.thirstofgods"
-    src.write_text(open(GODS_EXAMPLE).read())
+    with open(GODS_EXAMPLE, encoding="utf-8") as original:
+        write(src, original.read())
     _argv(monkeypatch, "thirst-of-gods", "transpile", str(src))
     gods_cli.main()
-    assert (tmp_path / "g.thirsty").exists()
     assert "Thirsty-Lang" in capsys.readouterr().out
+
+    converted = tmp_path / "g.thirsty"
+    policy = write(
+        tmp_path / "stdout.tarl",
+        'when action == "write" and target == "stdout" => ALLOW\nwhen true => DENY\n',
+    )
+    launch(tmp_path, "run", converted, "--policy", policy, output="ok: test\n")
+
+    exercise = write(
+        tmp_path / "exercise.thirsty",
+        converted.read_text(encoding="utf-8") + '\npour async_process(["row"])\n',
+    )
+    launch(
+        tmp_path,
+        "run",
+        exercise,
+        "--policy",
+        policy,
+        output="ok: test\n['processed: row']\n",
+    )
+
+    deny = write(tmp_path / "deny.tarl", "when true => DENY\n")
+    launch(
+        tmp_path,
+        "run",
+        converted,
+        "--policy",
+        deny,
+        code=2,
+        output="",
+        error="governance denied",
+    )
 
 
 def test_gods_transpile_js(monkeypatch, tmp_path, capsys):

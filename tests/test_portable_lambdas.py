@@ -1,0 +1,278 @@
+"""Anonymous callables use the same lexical, argument, and effect boundaries."""
+
+import json
+
+import pytest
+
+from .test_branch_narrowing import check
+from .test_function_effect_bounds import compile_program, run_both
+from .test_js_source_modules import launch, policy_file, write
+
+
+def test_inline_and_aliased_lambdas_preserve_their_call_shape(tmp_path):
+    program = """glass apply(operation, first: Int, second: Int) {
+    return operation(right: second, left: first)
+}
+drink subtract = glass(left: Int, right: Int = 1) -> Int { return left - right }
+pour apply(subtract, 8, 3)
+pour subtract(left: 9)
+pour (glass(value: Int) -> Int { return value + 2 })(4)
+"""
+    source, artifact, policy = compile_program(tmp_path, program)
+    run_both(tmp_path, source, artifact, policy, output="5\n8\n6\n")
+    manifest = json.loads(
+        source.with_suffix(".manifest.json").read_text(encoding="utf-8")
+    )
+    entries = [entry for entry in manifest["functions"] if entry["name"] == "<lambda>"]
+    assert [entry["span"][0] for entry in entries] == [4, 7]
+    assert entries[0]["defaulted_parameters"] == ["right"]
+
+
+def test_lambdas_keep_independent_live_captures_and_earlier_defaults(tmp_path):
+    program = """glass counter(seed: Int) {
+    drink mut value = seed
+    drink step = 5
+    return glass(start: Int = step, count: Int = start) -> Int {
+        value = value + start + count
+        return value
+    }
+}
+drink one = counter(2)
+drink two = counter(20)
+pour one()
+pour two(start: 2)
+pour one(count: 3)
+"""
+    run_both(tmp_path, *compile_program(tmp_path, program), output="12\n24\n20\n")
+
+
+def test_direct_lambda_binding_supports_local_recursion_and_shadowing(tmp_path):
+    program = """drink work = 99
+glass sum_to(n: Int) -> Int {
+    drink work = glass(left: Int, total: Int = 0) -> Int {
+        thirsty (left == 0) { return total }
+        return work(total: total + left, left: left - 1)
+    }
+    return work(n)
+}
+pour sum_to(5)
+pour work
+"""
+    run_both(tmp_path, *compile_program(tmp_path, program), output="15\n99\n")
+
+
+def test_lambdas_in_collections_and_callbacks_capture_the_correct_iteration(tmp_path):
+    program = """import "thirst::collections" as col
+drink callbacks: Reservoir[Any] = []
+for item in [3, 7] {
+    push(callbacks, glass() -> Int { return item })
+}
+drink wrap = [glass(n: Int) -> Int { return n * 2 }]
+pour callbacks[0]()
+pour callbacks[1]()
+pour col.map(wrap[0], [2, 4])
+"""
+    run_both(tmp_path, *compile_program(tmp_path, program), output="3\n7\n[4, 8]\n")
+
+
+def test_anonymous_parameter_result_and_alias_contracts_at_runtime(tmp_path):
+    program = """struct Row { value: Int }
+struct Other { value: Int }
+glass make() {
+    drink Entry = Row
+    return glass(rows: Reservoir[Entry]) -> Entry { return rows[0] }
+}
+drink read = make()
+drink row = read([Row(4)])
+pour row.value
+drink wrong: Any = [Other(5)]
+spillage { read(wrong) } error { pour "wrong row" }
+drink scalar: Any = glass(amount: Int) -> Int { pour "unexpected body"; return amount }
+drink incorrect: Any = "string"
+spillage { scalar(incorrect) } error { pour "wrong scalar" }
+drink implicit = glass() -> Int { "wrong result" }
+spillage { implicit() } error { pour "wrong result" }
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output="4\nwrong row\nwrong scalar\nwrong result\n",
+    )
+
+
+def test_nominal_decimal_contract_keeps_its_resolved_identity(tmp_path):
+    program = """struct Decimal { value: Int }
+struct Other { value: Int }
+drink take: Any = glass(value: Decimal) -> Int { return value.value }
+drink correct: Any = Decimal(4)
+drink wrong: Any = Other(5)
+drink explicit = glass() -> Decimal { return wrong }
+drink implicit = glass() -> Decimal { wrong }
+pour take(correct)
+spillage { take(wrong) } error { pour "wrong argument" }
+spillage { explicit() } error { pour "wrong explicit result" }
+spillage { implicit() } error { pour "wrong implicit result" }
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output="4\nwrong argument\nwrong explicit result\nwrong implicit result\n",
+    )
+
+
+def test_lowercase_primitive_annotations_preserve_contracts(tmp_path):
+    program = """drink plus = glass(value: int = 2) -> int { return value + 1 }
+drink dynamic: Any = plus
+drink wrong: Any = "three"
+pour plus()
+spillage { dynamic(wrong) } error { pour "wrong argument" }
+"""
+    run_both(
+        tmp_path, *compile_program(tmp_path, program), output="3\nwrong argument\n"
+    )
+
+
+def test_captured_collection_assignment_is_atomic_in_a_lambda(tmp_path):
+    program = """glass make() {
+    drink mut values: Reservoir[Int] = [4]
+    return [
+        glass(replacement) { values = replacement },
+        glass() -> Int { return values[0] }
+    ]
+}
+drink callbacks: Reservoir[Any] = make()
+drink incompatible: Any = ["bad"]
+spillage { callbacks[0](incompatible) } error { pour "refused" }
+pour callbacks[1]()
+"""
+    run_both(tmp_path, *compile_program(tmp_path, program), output="refused\n4\n")
+
+
+@pytest.mark.parametrize(
+    "program",
+    [
+        """glass make() { return glass() { pour "blocked" } }
+glass restrict(factory) effects [] { return factory() }
+drink escaped = restrict(make)
+escaped()
+""",
+        """drink callback = glass() { pour "blocked" }
+glass restrict(callback) effects [] { callback() }
+restrict(callback)
+""",
+    ],
+)
+def test_anonymous_callables_intersect_creation_and_invocation_bounds(
+    tmp_path, program
+):
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        code=2,
+        output="",
+        error="declared bound",
+    )
+
+
+def test_lambda_created_under_an_imported_strict_caller_retains_strictness(tmp_path):
+    worker = write(
+        tmp_path / "worker.thirsty",
+        "module worker: core\n"
+        "glass make() { return glass() { drink pending\nreturn pending } }\n",
+    )
+    wrapper = write(
+        tmp_path / "wrapper.thirsty",
+        "module wrapper: strict\n"
+        'import "worker.thirsty" as worker\n'
+        "glass create() { return worker.make() }\n",
+    )
+    source = write(
+        tmp_path / "program.thirsty",
+        'import "wrapper.thirsty" as wrapper\n'
+        "drink escaped = wrapper.create()\n"
+        "escaped()\n",
+    )
+    policy = policy_file(tmp_path, worker, wrapper)
+    launch(tmp_path, "build", source, "--policy", policy)
+    run_both(
+        tmp_path,
+        source,
+        source.with_suffix(".js"),
+        policy,
+        code=1,
+        output="",
+        error="requires 'pending' to be initialized",
+    )
+
+
+def test_recursive_lambda_uses_the_shared_depth_limit(tmp_path):
+    program = """drink descend = glass(n: Int) -> Int {
+    thirsty (n > 0) { return descend(n - 1) }
+    return 0
+}
+spillage { descend(20) } error { pour "handler" }
+"""
+    source, artifact, policy = compile_program(tmp_path, program)
+    for host, path in (("run", source), ("run-js", artifact)):
+        launch(
+            tmp_path,
+            host,
+            path,
+            "--policy",
+            policy,
+            "--authority",
+            "tester",
+            "--max-call-depth",
+            "5",
+            code=1,
+            output="",
+            error="call depth limit",
+        )
+
+
+def test_lambda_return_annotation_is_local_to_its_body(tmp_path):
+    text = """glass typed_outer() -> Int {
+    drink local = glass() -> String { return "ok" }
+    return length(local())
+}
+pour typed_outer()
+"""
+    run_both(tmp_path, *compile_program(tmp_path, text), output="2\n")
+    errors = check('drink wrong = glass() -> Int { return "text" }')
+    assert [diagnostic.code for diagnostic in errors] == ["E023"]
+
+
+def test_shadow_initializer_reads_the_existing_binding():
+    assert not check(
+        'drink value = "outer"\n' "thirsty (true) { drink value: String = value }\n"
+    )
+    errors = check(
+        'drink value = "outer"\n' "thirsty (true) { drink value: Int = value }\n"
+    )
+    assert [item.code for item in errors] == ["E021"], errors
+
+
+def test_compound_initializer_cannot_capture_the_binding_it_installs():
+    errors = check(
+        'drink value = "outer"\n'
+        "thirsty (true) { drink value = (glass() { return value })() }\n"
+    )
+    assert "E013" in [item.code for item in errors], errors
+
+
+def test_standalone_refuses_anonymous_functions_before_emitting(tmp_path):
+    source = write(
+        tmp_path / "standalone.thirsty", "drink callback = glass() { return 1 }\n"
+    )
+    launch(
+        tmp_path,
+        "build",
+        source,
+        "--target",
+        "js",
+        "--allow-governance-loss",
+        code=1,
+        output="",
+        error="LambdaExpr",
+    )
+    assert not source.with_suffix(".js").exists()

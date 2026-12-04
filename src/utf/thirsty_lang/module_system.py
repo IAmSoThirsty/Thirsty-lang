@@ -21,6 +21,7 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_setitem,
     checked_write,
 )
+from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
 
 # Module cache: store resolved modules by import path
 ModuleCache: dict[str, object] = {}
@@ -101,6 +102,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 # guest containers, and collection/test helpers call their provided callbacks.
 # Runtime wrappers retain execution restrictions for those callback paths.
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
+    RANGE_MODULE: frozenset({"between"}),
     decimal_value.MODULE: frozenset(
         {"parse", "from_int", "to_int", "divide", "quantize", "format"}
     ),
@@ -1610,6 +1612,7 @@ def _make_toml_module() -> dict:
 # ============================================================
 
 STDLIB_MODULES = {
+    RANGE_MODULE: lambda: {"between": RangeValue},
     decimal_value.MODULE: decimal_value.exports,
     text_tools.TEXT_MODULE: _make_text_module,
     "thirst::time": _make_time_module,
@@ -1823,6 +1826,7 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
         if not os.path.exists(path_str):
             raise ImportError(f"File not found: {path_str}")
         # Lazy imports: the interpreter imports this module at top level.
+        from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.interpreter import Interpreter
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
@@ -1840,6 +1844,11 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
         ast = parser.parse()
         if parser.errors:
             raise ImportError(f"Failed to import '{path_str}': {parser.errors[0]}")
+        diagnostics = check_ast(ast)
+        if diagnostics:
+            raise ImportError(
+                f"Failed to import '{path_str}': {diagnostics[0].format()}"
+            )
         interp = Interpreter()
         from pathlib import Path
 

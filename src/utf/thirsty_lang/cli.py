@@ -20,6 +20,8 @@ from utf.thirsty_lang.ast import (
     CallExpr,
     CleanupStmt,
     CondenseExpr,
+    CStyleForStmt,
+    DictComprehension,
     DictLiteral,
     EnumDecl,
     ExprStmt,
@@ -30,11 +32,14 @@ from utf.thirsty_lang.ast import (
     IfStmt,
     ImportStmt,
     IntLiteral,
+    LambdaExpr,
+    LoopControlStmt,
     MemberAccess,
     NewExpr,
     NoneLiteral,
     PourStmt,
     QuenchedLiteral,
+    ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
     SliceExpr,
@@ -1435,6 +1440,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
+    from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -1450,14 +1456,23 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     guarded = policy is not None
     input_modules = {TIME_MODULE, *(module for module, _ in READ_TARGETS.values())}
     programs = (module.program for module in modules) if modules else (ast,)
-    reads = any(
-        isinstance(stmt, ImportStmt) and stmt.module_path in input_modules
+    imported_paths = {
+        stmt.module_path
         for program in programs
         for stmt in program.stmts
-    )
+        if isinstance(stmt, ImportStmt)
+    }
+    reads = bool(imported_paths & input_modules)
     if policy is not None:
         mode = ast.header.mode if ast.header else None
-        lines.append(host_prelude(policy, pure=mode == "pure", strict=mode == "strict"))
+        lines.append(
+            host_prelude(
+                policy,
+                pure=mode == "pure",
+                strict=mode == "strict",
+                ranges=RANGE_MODULE in imported_paths,
+            )
+        )
         lines.extend(
             f"const {_js_name(name)} = {intrinsic};"
             for name, intrinsic in NODE_BUILTINS.items()
@@ -1517,13 +1532,13 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
 def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
-    from utf.thirsty_lang.js_host import bind_expression, collection_contract
+    from utf.thirsty_lang.js_host import collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
 
     _validate_build_mode(ast)
     pure = bool(ast.header and ast.header.mode == "pure")
     tag_prefix = f"{index}:" if index else ""
-    # Only directly declared functions have a supported callable ABI here.
+    # Governed Node also accepts anonymous callable values.
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
@@ -1552,17 +1567,22 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     if guarded:
         modeled_nodes.update(
             {
+                CStyleForStmt,
                 CleanupStmt,
                 CondenseExpr,
+                DictComprehension,
                 DictLiteral,
                 EnumDecl,
                 ForStmt,
                 IfStmt,
                 ImportStmt,
+                LambdaExpr,
+                LoopControlStmt,
                 MemberAccess,
                 NewExpr,
                 PourStmt,
                 QuenchedLiteral,
+                ReservoirComprehension,
                 ResultLiteral,
                 SliceExpr,
                 SpillageStmt,
@@ -1598,7 +1618,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             )
         if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
             raise ValueError("Governed JS requires module-scope enum and struct declarations")
-        if isinstance(node, FunctionDecl) and node.defaults:
+        if isinstance(node, (FunctionDecl, LambdaExpr)) and node.defaults:
             if not guarded:
                 raise ValueError(
                     "Standalone JavaScript does not support parameter defaults"
@@ -1666,7 +1686,9 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
 
     def bindings(statements):
         return {
-            s.name: contract_for(s, s.var_type)
+            s.name: contract_for(
+                s, s.var_type, field=s.init_expr is None and s.var_type is not None
+            )
             for s in statements
             if isinstance(s, VariableDecl)
         }
@@ -1690,95 +1712,6 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 json.dumps(item) for item in (stmt.name, nominal_tags[id(stmt)], entries, loc)
             )
             lines.append(f"const {_js_name(stmt.name)} = {definition}({args});")
-        elif type(stmt) is FunctionDecl:
-            # Source-order initialization matches interpreter closure binding;
-            # JS function declarations would incorrectly hoist availability.
-            parameter_names = [name for name, _ in stmt.params]
-            param_bindings = [_js_name(name) for name in parameter_names]
-            params = ", ".join(param_bindings)
-            required = len(param_bindings) - len(stmt.defaults)
-            if len(parameter_names) != len(set(parameter_names)):
-                raise ValueError("JS target rejects duplicate parameter names")
-            if guarded:
-                lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
-            # Define thunks outside the formal parameter scope so later
-            # parameters cannot mask names in the declaration environment.
-            defaults = []
-            for index, default in enumerate(stmt.defaults, required):
-                thunk = f"__default_{_js_name(stmt.name)}_{index}"
-                previous = ", ".join(param_bindings[:index])
-                lines.append(
-                    f"const {thunk} = ({previous}) => {_js_expression(default, guarded=True)};"
-                )
-                defaults.append((param_bindings[index], thunk, previous))
-            capture = "__captureMode(" if guarded else ""
-            lines.append(
-                f"const {_js_name(stmt.name)} = {capture}function({params}) {{"
-            )
-            if defaults:
-                lines.append(
-                    f"  if (arguments.length < {required} || arguments.length > {len(param_bindings)}) "
-                    "throw new Error('Argument count mismatch');"
-                )
-            else:
-                lines.append(
-                    f"  if (arguments.length !== {len(param_bindings)}) throw new Error('Argument count mismatch');"
-                )
-            for binding, thunk, previous in defaults:
-                lines.append(
-                    f"  if ({binding} === undefined) {binding} = {thunk}({previous});"
-                )
-            local = None
-            result_contract = None
-            if globals_ is not None:
-                local = dict(globals_)
-                arguments = []
-                for name, annotation in stmt.params:
-                    contract = contract_for(stmt, annotation)
-                    local[name] = contract
-                    if contract is not None:
-                        arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
-                if arguments:
-                    loc = f"{stmt.span[0]}:{stmt.span[1]}"
-                    lines.append(f"  __bindValues([{', '.join(arguments)}], '{loc}');")
-                result_contract = contract_for(stmt, stmt.return_type)
-            body_indent = 1
-            if result_contract is not None:
-                # Validate the return at the call boundary. The body can no
-                # longer catch this check, and all its finalizers run first.
-                lines.append("  const __returned = (() => {")
-                body_indent = 2
-            body_prefix = "  " * body_indent
-            if guarded:
-                lines.append(f"{body_prefix}let __result = null;")
-            _js_stmt_body(
-                stmt.body,
-                lines,
-                indent=body_indent,
-                contracts=local,
-                names={} if guarded else None,
-                contract_for=contract_for,
-                pure=pure,
-                in_function=True,
-                completion="__result" if guarded else None,
-            )
-            fallback = "__result" if guarded else "null"
-            lines.append(f"{body_prefix}return {fallback};")
-            if result_contract is not None:
-                lines.append("  })();")
-                checked = bind_expression("__returned", result_contract, stmt.span)
-                lines.append(f"  return {checked};")
-            if stmt.effects is not None:
-                bounds = json.dumps(sorted(checked_effects(stmt.effects) or ()))
-                lines.append(f"}}, {bounds});")
-            else:
-                lines.append("});" if guarded else "};")
-            if guarded:
-                parameters = json.dumps(parameter_names)
-                lines.append(
-                    f"__callParameters.set({_js_name(stmt.name)}, [{parameters}, {required}]);"
-                )
-            lines.append("")
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
             index = local_imports[id(stmt)]
             path = json.dumps(modules[index].path)
@@ -2011,17 +1944,41 @@ def _js_name(name: str) -> str:
     return "thirst_" + name.encode("utf-8").hex()
 
 
-def _js_expression(expr, names: dict[str, str] | None = None, *, guarded=False) -> str:
+def _js_expression(
+    expr,
+    names: dict[str, str] | None = None,
+    *,
+    guarded=False,
+    contracts=None,
+    contract_for=None,
+    pure=False,
+) -> str:
     """Convert a Thirsty-Lang expression to JS."""
-    code = _js_expression_value(expr, names, guarded=guarded)
+    code = _js_expression_value(
+        expr,
+        names,
+        guarded=guarded,
+        contracts=contracts,
+        contract_for=contract_for,
+        pure=pure,
+    )
     if guarded:
         return f"(__step('{expr.span[0]}:{expr.span[1]}'), {code})"
     return code
 
 
-def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
+def _js_expression_value(
+    expr, names: dict[str, str] | None, *, guarded, contracts, contract_for, pure
+) -> str:
     def emit(child):
-        return _js_expression(child, names, guarded=guarded)
+        return _js_expression(
+            child,
+            names,
+            guarded=guarded,
+            contracts=contracts,
+            contract_for=contract_for,
+            pure=pure,
+        )
 
     if isinstance(expr, IntLiteral):
         return f"{expr.value}n"
@@ -2039,6 +1996,57 @@ def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
         return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
+    elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
+        local_names = {**(names or {}), expr.variable: binding}
+        local_contracts = {**(contracts or {}), expr.variable: None}
+
+        def emit_iteration(child):
+            return _js_expression(
+                child,
+                local_names,
+                guarded=True,
+                contracts=local_contracts,
+                contract_for=contract_for,
+                pure=pure,
+            )
+
+        condition = (
+            f"if (__truth({emit_iteration(expr.condition)})) "
+            if expr.condition is not None
+            else ""
+        )
+        loop = (
+            f"for (const {binding} of __iterate({emit(expr.iterable)}, '{loc}')) {{ "
+            f"__step('{loc}'); {condition}"
+        )
+        if isinstance(expr, DictComprehension):
+            key = emit_iteration(expr.key)
+            value = emit_iteration(expr.value)
+            return (
+                f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
+                f"}} }})(), '{loc}')"
+            )
+        return (
+            "(() => { const __items = []; "
+            f"{loop}__items.push({emit_iteration(expr.projection)}); "
+            "} return __items; })()"
+        )
+    elif guarded and isinstance(expr, LambdaExpr):
+        lines = ["(() => {"]
+        _js_function(
+            expr,
+            lines,
+            1,
+            binding="__lambda",
+            contracts=contracts,
+            names=names,
+            contract_for=contract_for,
+            pure=pure,
+        )
+        lines.extend(["  return __lambda;", "})()"])
+        return "\n".join(lines)
     elif guarded and isinstance(expr, ResultLiteral):
         variant = "true" if expr.is_ok else "false"
         return f"__makeResult({variant}, {emit(expr.value)})"
@@ -2115,6 +2123,109 @@ def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
 
+def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for, pure):
+    """Lower a callable in its current lexical and authority context."""
+    from utf.thirsty_lang.effect_bounds import checked_effects
+    from utf.thirsty_lang.js_host import bind_expression
+
+    prefix = "  " * indent
+    guarded = contracts is not None
+    parameter_names = [name for name, _ in stmt.params]
+    param_bindings = [_js_name(name) for name in parameter_names]
+    params = ", ".join(param_bindings)
+    required = len(param_bindings) - len(stmt.defaults)
+    if len(parameter_names) != len(set(parameter_names)):
+        raise ValueError("JS target rejects duplicate parameter names")
+
+    # Each thunk sees the declaring scope and only the earlier parameters.
+    defaults = []
+    for index, default in enumerate(stmt.defaults, required):
+        thunk = f"__default_{binding}_{index}"
+        earlier = dict(
+            zip(parameter_names[:index], param_bindings[:index], strict=True)
+        )
+        previous = ", ".join(param_bindings[:index])
+        expression = _js_expression(default, {**(names or {}), **earlier}, guarded=True)
+        lines.append(f"{prefix}const {thunk} = ({previous}) => {expression};")
+        defaults.append((param_bindings[index], thunk, previous))
+
+    capture = "__captureMode(" if guarded else ""
+    lines.append(f"{prefix}const {binding} = {capture}function({params}) {{")
+    if defaults:
+        lines.append(
+            f"{prefix}  if (arguments.length < {required} || arguments.length > {len(param_bindings)}) "
+            "throw new Error('Argument count mismatch');"
+        )
+    else:
+        lines.append(
+            f"{prefix}  if (arguments.length !== {len(param_bindings)}) throw new Error('Argument count mismatch');"
+        )
+    for param, thunk, previous in defaults:
+        lines.append(
+            f"{prefix}  if ({param} === undefined) {param} = {thunk}({previous});"
+        )
+
+    local = None
+    body_names = None
+    result_contract = None
+    if guarded:
+        local = dict(contracts)
+        body_names = {
+            **(names or {}),
+            **dict(zip(parameter_names, param_bindings, strict=True)),
+        }
+        arguments = []
+        for name, annotation in stmt.params:
+            contract = (
+                contract_for(stmt, annotation, field=True) if annotation else None
+            )
+            local[name] = contract
+            if contract is not None:
+                arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
+        if arguments:
+            loc = f"{stmt.span[0]}:{stmt.span[1]}"
+            lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
+        if stmt.return_type:
+            result_contract = contract_for(stmt, stmt.return_type, field=True)
+
+    body_indent = indent + 1
+    if result_contract is not None:
+        # Complete the body and its finalizers before validating a return.
+        lines.append(f"{prefix}  const __returned = (() => {{")
+        body_indent += 1
+    body_prefix = "  " * body_indent
+    if guarded:
+        lines.append(f"{body_prefix}let __result = null;")
+    _js_stmt_body(
+        stmt.body,
+        lines,
+        indent=body_indent,
+        contracts=local,
+        names=body_names,
+        contract_for=contract_for,
+        pure=pure,
+        in_function=True,
+        completion="__result" if guarded else None,
+    )
+    fallback = "__result" if guarded else "null"
+    lines.append(f"{body_prefix}return {fallback};")
+    if result_contract is not None:
+        lines.append(f"{prefix}  }})();")
+        checked = bind_expression("__returned", result_contract, stmt.span)
+        lines.append(f"{prefix}  return {checked};")
+    effects = stmt.effects if isinstance(stmt, FunctionDecl) else None
+    if effects is not None:
+        bounds = json.dumps(sorted(checked_effects(effects) or ()))
+        lines.append(f"{prefix}}}, {bounds});")
+    else:
+        lines.append(prefix + ("});" if guarded else "};"))
+    if guarded:
+        parameters = json.dumps(parameter_names)
+        lines.append(
+            f"{prefix}__callParameters.set({binding}, [{parameters}, {required}]);"
+        )
+
+
 def _js_stmt(
     stmt,
     lines,
@@ -2126,6 +2237,7 @@ def _js_stmt(
     pure=False,
     in_function=False,
     completion=None,
+    loop_result=None,
 ):
     """Convert a Thirsty-Lang statement to JS."""
     from utf.thirsty_lang.js_host import bind_expression
@@ -2135,10 +2247,18 @@ def _js_stmt(
     remember = f"{completion} = " if completion is not None else ""
 
     def emit(expr):
-        return _js_expression(expr, names, guarded=contracts is not None)
+        return _js_expression(
+            expr,
+            names,
+            guarded=contracts is not None,
+            contracts=contracts,
+            contract_for=contract_for,
+            pure=pure,
+        )
 
     def scoped(
-        body, name=None, binding=None, *, result_slot=completion, level=indent + 1
+        body, name=None, binding=None, *, result_slot=completion, level=indent + 1,
+        transfer_slot=loop_result,
     ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
@@ -2155,18 +2275,45 @@ def _js_stmt(
             pure=pure,
             in_function=in_function,
             completion=result_slot,
+            loop_result=transfer_slot,
         )
 
     if contracts is not None:
         lines.append(f"{prefix}__step('{loc}');")
     if completion is not None and isinstance(
         stmt,
-        (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt, SpillageStmt, CleanupStmt),
+        (
+            VariableDecl, IfStmt, WhileStmt, CStyleForStmt, ForStmt, BlockStmt,
+            PourStmt, SpillageStmt, CleanupStmt,
+        ),
     ):
         # These statements can finish without producing a value.
         lines.append(f"{prefix}{remember}null;")
     if isinstance(stmt, ExprStmt):
         lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
+    elif type(stmt) is FunctionDecl and (contracts is not None or not in_function):
+        # Initialize in source order and expose the declaration to its own body.
+        binding = _js_name(stmt.name)
+        if names is not None:
+            binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            names[stmt.name] = binding
+            contracts[stmt.name] = None
+        _js_function(
+            stmt,
+            lines,
+            indent,
+            binding=binding,
+            contracts=contracts,
+            names=names,
+            contract_for=contract_for,
+            pure=pure,
+        )
+        if completion is not None:
+            lines.append(f"{prefix}{remember}{binding};")
+    elif isinstance(stmt, LoopControlStmt) and contracts is not None:
+        if loop_result is not None:
+            lines.append(f"{prefix}{loop_result} = null;")
+        lines.append(f"{prefix}{stmt.operation};")
     elif isinstance(stmt, ReturnStmt):
         if not in_function:
             raise ValueError("JS target rejects top-level return")
@@ -2184,14 +2331,26 @@ def _js_stmt(
                 f"'strict' module requires '{stmt.name}' to be initialized"
             )
             lines.append(f"{prefix}if (__strict) throw new Error({message});")
-        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
         binding = _js_name(stmt.name)
+        contract = contracts.get(stmt.name) if contracts is not None else None
+        recursive = isinstance(stmt.init_expr, LambdaExpr)
         if names is not None:
             binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            contract = contract_for(
+                stmt,
+                stmt.var_type,
+                field=stmt.init_expr is None and stmt.var_type is not None,
+            )
+            if recursive:
+                # The callable body can see this binding when invoked.
+                names[stmt.name] = binding
+                contracts[stmt.name] = contract
+        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
+        if names is not None and not recursive:
             names[stmt.name] = binding
-            contracts[stmt.name] = contract_for(stmt, stmt.var_type)
+            contracts[stmt.name] = contract
         if contracts is not None and stmt.init_expr is not None:
-            value = bind_expression(value, contracts.get(stmt.name), stmt.span)
+            value = bind_expression(value, contract, stmt.span)
         kind = "let" if stmt.is_mut else "const"
         lines.append(f"{prefix}{kind} {binding} = {value};")
     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, Identifier):
@@ -2229,15 +2388,42 @@ def _js_stmt(
     elif contracts is not None and isinstance(stmt, WhileStmt):
         lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body)
+        scoped(stmt.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, CStyleForStmt):
+        # A JS for update runs after the guest finally blocks on continue.
+        # It uses the loop-header scope, including the initializer binding.
+        loop_names = dict(names or {})
+        loop_contracts = dict(contracts)
+        context = {
+            "names": loop_names,
+            "contracts": loop_contracts,
+            "contract_for": contract_for,
+            "pure": pure,
+            "in_function": in_function,
+        }
+        lines.append(f"{prefix}{{")
+        _js_stmt(stmt.initializer, lines, indent + 1, **context)
+        condition = _js_expression(
+            stmt.condition, loop_names, guarded=True, contracts=loop_contracts,
+            contract_for=contract_for, pure=pure,
+        )
+        lines.append(f"{prefix}  for (; __truth({condition}); (() => {{")
+        _js_stmt(stmt.update, lines, indent + 2, completion=completion, **context)
+        lines.append(f"{prefix}  }})()) {{")
+        lines.append(f"{prefix}    __step('{loc}');")
+        _js_stmt_body(
+            stmt.body, lines, indent + 2, completion=completion,
+            loop_result=completion, **context,
+        )
+        lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ForStmt):
         binding = f"__loop_{stmt.span[0]}_{stmt.span[1]}"
         lines.append(
             f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
         )
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, stmt.variable.name, binding)
+        scoped(stmt.body, stmt.variable.name, binding, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):
         lines.append(f"{prefix}{{")

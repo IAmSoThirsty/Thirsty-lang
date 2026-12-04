@@ -74,7 +74,8 @@ checker, a type system, and a formatter.
   [complete sequence contract](GENERAL_PURPOSE_LANGUAGE.md).
 - **M3.2:** Boolean arithmetic/order rejection, recursive nominal
   generic resolution and declaration identity, dictionary index key checks,
-  and malformed declaration recovery. Unknown types remain gradual. See the
+  and malformed declaration recovery. An explicit `Any` provides a gradual
+  boundary. Unresolved annotation names produce `E026` in local development. See the
   [type-coherence contract](GENERAL_PURPOSE_LANGUAGE.md).
 - **M3.4:** contravariant callable parameters, covariant returns, and
   common types that retain every arity. Internal `FunctionUnionType` retains known

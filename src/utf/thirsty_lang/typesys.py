@@ -32,6 +32,11 @@ class DecimalType(Type):
 
 
 @dataclass
+class RangeType(Type):
+    pass
+
+
+@dataclass
 class BoolType(Type):
     pass
 
@@ -154,6 +159,14 @@ class TypeVariable(Type):
 
 
 # === Function Types ===
+
+
+@dataclass
+class ModuleType(Type):
+    """Typed exports for a host-known module."""
+
+    name: str
+    exports: dict[str, Type]
 
 
 @dataclass
@@ -281,6 +294,7 @@ TYPE_NAME_MAP: "dict[str, type[Type]]" = {
     "Int": IntType,
     "Float": FloatType,
     "Decimal": DecimalType,
+    "Range": RangeType,
     "Bool": BoolType,
     "String": StringType,
     "Void": VoidType,
@@ -350,8 +364,17 @@ def _type_arguments(name: str, opening: int) -> list[str]:
     raise ValueError("unclosed generic type arguments")
 
 
+class UnknownTypeName(ValueError):
+    def __init__(self, name: str, *, generic: bool = False) -> None:
+        kind = "generic type" if generic else "type name"
+        super().__init__(f"unknown {kind} '{name}'")
+
+
 def type_from_name(
-    name: str, resolver: Callable[[str], Type | None] | None = None
+    name: str,
+    resolver: Callable[[str], Type | None] | None = None,
+    *,
+    require_known: bool = False,
 ) -> Type:
     """Resolve a type expression, including nominal names inside generics.
 
@@ -360,8 +383,9 @@ def type_from_name(
     existing built-in/unknown-name fallback. This lets callers retain lexical
     nominal bindings and supply primitive aliases without a global registry.
     Resolver exceptions propagate. Unknown leaf names remain Any; unknown
-    generic constructors remain GenericType. Known wrappers retain omitted
-    Any arguments (for example, Result[Int] means Result[Int, Any]). Malformed
+    generic constructors remain GenericType unless require_known is set.
+    In checked source, known bare wrappers use the same Any defaults as
+    an omitted argument in a parameterized wrapper. Malformed
     bracket/comma syntax and excess known-wrapper arguments raise ValueError.
     """
     name = name.strip()
@@ -371,8 +395,14 @@ def type_from_name(
         if not base or "]" in base or "," in base:
             raise ValueError("invalid generic type constructor")
         arguments = _type_arguments(name, opening)
+        if require_known and base.lower() not in _GENERIC_ARITIES:
+            raise UnknownTypeName(base, generic=True)
         return _generic_type(
-            base, [type_from_name(argument, resolver) for argument in arguments]
+            base,
+            [
+                type_from_name(argument, resolver, require_known=require_known)
+                for argument in arguments
+            ],
         )
     if "]" in name or "," in name:
         raise ValueError("unexpected bracket or comma in type name")
@@ -383,7 +413,13 @@ def type_from_name(
                 raise TypeError("type name resolver must return a Type or None")
             return resolved
     cls = TYPE_NAME_MAP.get("Decimal" if name.casefold() == "decimal" else name)
-    return cls() if cls else AnyType()
+    if cls is not None:
+        return cls()
+    if require_known:
+        if name.lower() in _GENERIC_ARITIES:
+            return _generic_type(name, [])
+        raise UnknownTypeName(name)
+    return AnyType()
 
 
 # === Type Unification & Assignability ===
@@ -573,6 +609,8 @@ def type_to_string(t: Type) -> str:
         return "Float"
     elif isinstance(t, DecimalType):
         return "Decimal"
+    elif isinstance(t, RangeType):
+        return "Range"
     elif isinstance(t, BoolType):
         return "Bool"
     elif isinstance(t, StringType):
@@ -583,6 +621,8 @@ def type_to_string(t: Type) -> str:
         return "Any"
     elif isinstance(t, ErrorType):
         return "Error"
+    elif isinstance(t, ModuleType):
+        return t.name
     elif isinstance(t, QuenchedType):
         return f"Quenched[{type_to_string(t.inner_type)}]"
     elif isinstance(t, ReservoirType):

@@ -11,6 +11,7 @@ from threading import RLock
 from typing import Any, cast
 from uuid import uuid4
 
+from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 
 NATIVE_MARKER = "__thirsty_native__"
@@ -159,6 +160,17 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 return {
                     object_key(key): walk(item, depth + 1)
                     for key, item in value.items()
+                }
+            if value_type is RangeValue:
+                marker = object_key(NATIVE_MARKER, generated=True)
+                return {
+                    marker: walk(
+                        {"profile": NATIVE_PROFILE, "kind": "range", "name": "Range"},
+                        depth + 1,
+                    ),
+                    object_key("start"): walk(value.start, depth + 1),
+                    object_key("stop"): walk(value.stop, depth + 1),
+                    object_key("step"): walk(value.step, depth + 1),
                 }
             if value_type is ResultValue:
                 if type(value.is_ok) is not bool:

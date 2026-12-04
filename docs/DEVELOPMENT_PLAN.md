@@ -103,6 +103,7 @@ verification record determines whether integration passed.
 | Core closures could retain weaker mode after hardened/required-audit settings changed | Recheck effective mode at each effect, including exported closures; direct embedding receives the same restrictions as CLI. |
 | Authority could expire, be revoked, or be replaced during policy/source/audit evaluation | Bind the entry authority and detect in-flight binding changes; revalidate the same credential before releasing a positive decision to an effect. Persist denial when storage is available. This is not an atomic distributed revocation protocol. |
 | Formatter emitted invalid mutable/function/enum/struct/error-handler syntax | Align emitted forms with parser grammar and add parse-format-execute round trips; do not keep tests that assert invalid output. |
+| Thirst of Gods conversion emitted an invalid placeholder for cascade expressions | Format cascade as source and preserve its complete operand boundary. Reparse and execute the shipped conversion under an explicit stdout policy. |
 | Parser recovery could feed partial ASTs to execution/admission/build | Reject failed parses at boundaries; bind original source and parsed spans together. |
 | Prior proof methods retained apparently current authority after soundness repairs | Version Shadow engine/method IDs; historical verification is integrity-only and explicitly requested. It cannot recertify the old method. |
 | Time/randomness are effects even without file/network I/O | Pure checks cover those callables. General deterministic replay still requires an injected event/clock/randomness model. |
@@ -113,7 +114,7 @@ verification record determines whether integration passed.
 | Resolving top-level function signatures before nominal declarations erased their parameter/return types | Fixed in current M3.2 implementation: prepare nominal descriptors and recursive struct placeholders before function signatures; preserve runtime declaration order. Resolve signatures before parameter bindings can shadow type names. |
 | Known dictionary key annotations were ignored on indexed reads and writes | Fixed in current M3.2 implementation: compare known key types with the declared key annotation. Any keys remain dynamic and runtime hashing/equality is unchanged. Consult the separate integration record. |
 | Struct/interface parser errors could repeat without consuming input; standalone cascade calls missed statement checking | Fixed in current M3.2 implementation: ensure parser progress on malformed declaration members and check cascade operands/arguments as statements. Regression tests cover diagnostics and valid execution. |
-| A declaration without an initializer lost its annotation in the checker | Fixed in current M3.2 implementation: retain the declared static type. Core execution still initializes the value to none; definite-assignment analysis remains open. |
+| A declaration without an initializer lost its annotation in the checker | M3.2 retained the write type. Local definite-assignment analysis now includes none in the read type until a write is established, with runtime enforcement on subsequent writes to those typed bindings. |
 | Z3 could equate Boolean true with integer 1 and admit stale assurance | Fixed in current M3.2 implementation: preserve Boolean/numeric result distinctions and reject invalid Boolean operations in modeled paths. Advance Shadow engine to 0.4.0 and convergence methods v4; older engines require explicit historical integrity verification and reanalysis for current assurance. |
 | Callable common-type joining could conceal different arities or erase a narrower known alternative through Any compatibility | Fixed in M3.4: flatten known alternatives and deduplicate exact descriptors; require every possible signature at direct and known pipe/pipeline calls. Keep mixed callable/noncallable heterogeneous joins explicitly gradual. |
 | Runtime call binding used zip, silently dropping excess arguments or leaving missing parameters unbound | Fixed in M3.4: exact positional arity before parameter binding, body/contract evaluation, and fountain defaults. Caller argument expressions retain their existing evaluation order. `test_callable_arity.py` covers the repair; named arguments and trailing data-expression defaults now have explicit binding on both hosts. |
@@ -430,7 +431,7 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 |---|---|---|
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |
 | M2: usable data/application foundation | M1; collections, dictionary literals, enums/structs, binary/text conversion, real bounded network, practical application example | End-to-end .thirsty programs, malformed data controls, capability denial before effect, cleanup on failures |
-| M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators/comprehensions, protocols/generics, diagnostics and debugger | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
+| M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, diagnostics and debugger | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
 | M4: one complete portable execution target | M3; typed/effect-aware IR, reference semantics, resource accounting, cancellation, scheduler ownership and deterministic teardown. Ordinary governed Node runs now have host-selected step, call-depth and elapsed-time limits, including teardown of their policy subprocesses. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
 | M5: practical standard library and interoperability | M3-M4; paths and atomic I/O, decimal/statistics/date/time, async streams, TLS/DNS, serialization schemas, constrained Python/FFI adapter | Real integration fixtures; permission and error tests; defined ownership/encoding/cancellation across every foreign boundary |
 | M6: distribution and ecosystem | M4-M5; package identity, artifact signatures, resolver constraints, transitive lock graph, isolated dependency builds, language server and documentation tooling | Reproducible clean installation, offline locked operation, malicious package tests, upgrade/rollback compatibility corpus |
@@ -450,6 +451,13 @@ Read-only data expressions can use earlier values and the declaration
 environment. The assembled typed arguments participate in normal contract
 and governance checks.
 
+[Nested named functions](GENERAL_PURPOSE_LANGUAGE.md#nested-named-functions)
+are portable across the reference and governed Node hosts, including live
+captures, recursion, and call-time restrictions on escaped functions.
+[Anonymous functions](GENERAL_PURPOSE_LANGUAGE.md#anonymous-functions)
+share the portable calling path and check their declared scalar and
+collection types on entry and return.
+
 [Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
 through Quenched[T] and condense. Reference and governed Node enforce the same
 payload and shape contracts at annotation boundaries and through aliases.
@@ -460,7 +468,10 @@ governed function proofs include the result projection. The shared checker
 [refines branch types](GENERAL_PURPOSE_LANGUAGE.md#type-narrowing-in-branches)
 for immutable optional and Result values, including short-circuit conditions
 and facts shared by every path that reaches the next statement.
-Definite assignment remains open.
+[Definite assignment](GENERAL_PURPOSE_LANGUAGE.md#definite-assignment)
+uses the same continuation paths to prove an actual write. Core keeps
+observable none at declaration, and both hosts check writes to delayed typed
+bindings at runtime.
 
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
@@ -523,6 +534,17 @@ calculations require import permission. Live clock adapters use distinct
 TARL read targets for UTC text and epoch milliseconds. Time zone database
 support and deterministic replay of live inputs remain separate work.
 
+[Lazy integer ranges](GENERAL_PURPOSE_LANGUAGE.md#lazy-integer-ranges) add
+a replayable iterator source for loops and both comprehension forms on the
+reference and governed Node hosts. The bounds are typed and immutable, the
+import is governed, and all advances share the execution budget. Guest-
+defined iterator protocols and generator functions remain open.
+
+[Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
+give for and refill loops local break and continue on both hosts. Three-clause
+refill updates run after cleanup on continue. The transfer cannot be caught as an
+ordinary error, and a denied effect or exhausted budget prevents the update.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.
@@ -575,16 +597,18 @@ required audit under failure and OS isolation remain open.
 | File path check/open races against a concurrent hostile filesystem writer | Requires separate follow-up work | Implement descriptor/handle-relative no-follow opens per OS; deterministic race fixtures; state the OS-specific boundary before a confinement claim. |
 | Runtime loops, arbitrary allocations, thread pools, DNS/total HTTP elapsed time, and subprocess descendants lack one global execution budget | Requires separate follow-up work | M4 cancellation/resource-accounting API, bounded adapters, process-isolated hostile workload tests. HTTP/process/network/Shadow limits are local, not whole-runtime containment. |
 | Guest writes through aliases of annotated native collections | Fixed for supported reference-interpreter writes in 0.9.1 | The runtime checks annotated elements, keys and values before mutation, including across guest calls and optional wrappers. Direct host mutation is a trusted embedding operation. Portable targets still need conformance tests. |
+| Named functions accepted wrong scalar or nominal types through dynamic calls | Fixed in local development | Reference and governed Node validate supported declared types after argument assembly and after finalizers, even through Any. Reference entry and exit predicates only see checked values. Fountain constructor inputs are checked before field initializers run. |
 | General static typing is incomplete for dynamic Any and foreign values | Requires separate follow-up work | M3 inference and runtime boundary validation; no claim of whole-program type soundness. |
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
-| Unknown annotation names retain static Any fallback | Requires separate follow-up work | Define compatibility and diagnostics for unresolved names, forward declarations, and dynamic imports; do not silently treat the current fallback as checked type evidence. |
+| Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
+| Filtering and projection required temporary loops or standard-library callbacks | Reservoir and dictionary comprehensions work on reference and governed Node | Verify lexical bindings, single source evaluation, conditional projection, fresh result contracts, budget and policy denials. Dictionary key errors must precede value effects. |
 | Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Lambda inference, source callable annotations, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |
 | Snapshot hashes omit order/alias identity and mutations hidden between checkpoints | Requires separate follow-up work | Specify an execution-sensitive witness or ownership/freeze model; test concurrent mutation, mutate/restore, insertion order, and shared aliases. No atomicity or immutability claim. |
 | Native profile portability, complete call receipts, and policy namespace migration | Requires separate follow-up work | Define explicit external native adapters and authenticated declaration/code bindings, composite entry/exit receipts, and literal-key/argument/result namespace semantics; preserve current TARL paths meanwhile. |
-| Core declarations without initializers retain a static annotation while the runtime value is none | Requires separate follow-up work | Add definite-assignment analysis with branch/loop controls; preserve the documented Core behavior until an intentional compatibility change. |
+| Core declarations without initializers could be read at their declared type before a write | Fixed in local development | Core retains the initial none value. The shared checker tracks definite assignment through lexical scopes and continuing branches, and both hosts validate typed writes. |
 | PSIA / governance prototype services are excluded from the shipped `utf` package, require undeclared FastAPI/Pydantic/uvicorn, and contain simulated signatures/automatic or keyword-based decisions | Environment/dependency issue and separate follow-up | Keep outside the language authority path. Before activation, replace fake verdict/evidence paths, declare an optional dependency group, require authentication and broker integration, add service tests. No service was started in this task. |
 | No complete TLS/DNS socket layer or remote package resolver | Requires separate follow-up work | M5/M6; numeric socket endpoints and local/stdlib package resolution fail explicitly outside supported scope. |
 | Active imports honor caller/definer locks, but an already injected foreign callable has no proven defining-source identity | Requires separate follow-up work | M6 code-provenance binding for host adapters/callables, including source/runtime identity and active lock authorization. Keep Python embedding trusted until that boundary is specified and verified. |
