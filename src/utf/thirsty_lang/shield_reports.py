@@ -73,6 +73,16 @@ class ReportSelectors:
         }
 
 
+def valid_report_identity(value: str) -> bool:
+    """Check the bounded issuer and subject spelling used in the shield inbox."""
+    return (
+        bool(value)
+        and len(value) <= 128
+        and value.isprintable()
+        and len(value.encode("utf-8")) <= 128
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class PendingReport:
     selectors: ReportSelectors
@@ -83,12 +93,7 @@ class PendingReport:
 
     def __post_init__(self) -> None:
         for value in (self.issuer, self.reporter):
-            if (
-                not value
-                or len(value) > 128
-                or not value.isprintable()
-                or len(value.encode("utf-8")) > 128
-            ):
+            if not valid_report_identity(value):
                 raise ValueError("shield reporter identity exceeds the inbox limits")
 
 

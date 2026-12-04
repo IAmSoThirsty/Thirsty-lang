@@ -62,7 +62,18 @@ def uses_optional_field(policies: tuple[TarlPolicy, ...]) -> bool:
     return _uses_optional(policies, frozenset({"IS_TRUE", "VALUE_OR"}))
 
 
-def _condition_kind(node: tuple, kinds: dict[str, str], literals: set[str]) -> str:
+def _condition_kind(
+    node: tuple,
+    kinds: dict[str, str],
+    literals: set[str],
+    *,
+    disclosure_grants: set[str] | None = None,
+) -> str:
+    def kind_of(part: tuple) -> str:
+        return _condition_kind(
+            part, kinds, literals, disclosure_grants=disclosure_grants
+        )
+
     tag = node[0]
     if tag == "string":
         literals.add(node[1])
@@ -78,30 +89,42 @@ def _condition_kind(node: tuple, kinds: dict[str, str], literals: set[str]) -> s
     if tag == "value_or":
         name = ".".join(node[1])
         kind = kinds.get(name)
-        if kind is None or kind != _condition_kind(node[2], kinds, literals):
+        if kind is None or kind != kind_of(node[2]):
             raise UnsupportedOptionalAnalysis(f"unsupported fallback for '{name}'")
         return kind
     if tag in {"and", "or", "not"}:
-        if all(_condition_kind(part, kinds, literals) == "bool" for part in node[1:]):
+        if all(kind_of(part) == "bool" for part in node[1:]):
             return "bool"
     elif tag == "compare":
         _, operator, left, right = node
         if operator in {EQEQ, NE}:
-            kind = _condition_kind(left, kinds, literals)
-            if kind == _condition_kind(right, kinds, literals):
-                if kind == "bool" or "string" in {left[0], right[0]}:
+            kind = kind_of(left)
+            if kind in {"bool", "string"} and kind == kind_of(right):
+                if (
+                    kind == "bool"
+                    or disclosure_grants is not None
+                    or "string" in {left[0], right[0]}
+                ):
                     return "bool"
                 raise UnsupportedOptionalAnalysis(
                     "string equality requires a string literal on one side"
                 )
-    elif tag in {"in", "not_in"} and node[2][0] == "set":
-        kind = _condition_kind(node[1], kinds, literals)
-        if all(
-            _condition_kind(item, kinds, literals) == kind
-            and (kind == "bool" or item[0] == "string")
-            for item in node[2][1]
+    elif tag in {"in", "not_in"}:
+        left, right = node[1:]
+        if (
+            disclosure_grants is not None
+            and left[0] == "string"
+            and right == ("ident", "authority_grants")
         ):
+            disclosure_grants.add(left[1])
             return "bool"
+        if right[0] == "set":
+            kind = kind_of(left)
+            if kind in {"string", "bool"} and all(
+                kind_of(item) == kind and (kind == "bool" or item[0] == "string")
+                for item in right[1]
+            ):
+                return "bool"
     raise UnsupportedOptionalAnalysis(f"unsupported condition expression '{tag}'")
 
 

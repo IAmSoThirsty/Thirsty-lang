@@ -1497,7 +1497,9 @@ report to its designated supervisor for review. See [opaque shield inputs](DEFEN
 and [bounded peer-report inbox](DEFENSIVE_COMPARTMENTS.md#bounded-peer-report-inbox).
 The [read-only shield file adapter](DEFENSIVE_COMPARTMENTS.md#read-only-shield-file-input)
 can pass approved UTF-8 snapshots to the data-report program under separate
-read and release grants.
+read and release grants. Use the [disclosure policy review](DEFENSIVE_COMPARTMENTS.md#review-widening-of-a-disclosure-policy)
+to compare the old and proposed authorization rules and replay a wider
+decision.
 Compatibility builds require explicit `--allow-governance-loss` and reject shields.
 
 The manifest is mandatory and is persisted before executable output or

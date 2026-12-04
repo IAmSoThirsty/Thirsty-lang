@@ -289,6 +289,52 @@ preserves the grant. A report uses the run's publication slot. It is never
 sent to stdout. A successful queue admission makes the record available for
 review. It does not certify the allegation, its evidence, or follow-up.
 
+## Review widening of a disclosure policy
+
+Compare the previous and proposed shield policies before approving a change
+to a release recipient or a report supervisor. The comparison considers
+both shield disclosure actions, `release` and `report`. It uses the
+authenticated host context shape, with the same value for `authority`
+and `authority_subject`, and the exact recipient name grammar.
+
+```sh
+tarl disclosure compare previous.tarl proposed.tarl --json > review.json
+tarl disclosure replay previous.tarl proposed.tarl review.json --json
+```
+
+For example, suppose the original rule allows the target
+`shield-recipient:reviewer`. If the proposed rule adds
+`shield-recipient:auditor`, the comparison can capture a concrete
+authenticated context for which TARL changes from `DENY` to `ALLOW`.
+`ESCALATE` to `ALLOW` is also a widening. The witness records the target,
+synthetic policy context, both verdicts and rule indexes, and the
+hashes of the exact policy sources and effective schemas. Replay
+re-checks those bindings and recomputes the two decisions through the
+TARL runtime.
+
+The supported profile covers Boolean expressions, string equality and
+inequality, literal membership, `IS_TRUE`, and `VALUE_OR` on the
+modeled host fields. It also recognizes literal grant-name membership.
+The comparison evaluates one representative of each distinguishable
+class under these rules. It includes a valid alternate recipient and
+representatives of possible relationships among the subject, action,
+and target. Pass `--baseline-schema FILE` and `--candidate-schema FILE`
+if the corresponding hosts use explicit schemas. Replay takes the
+same options. Rules that need an unsupported expression, policy
+composition, temporal behavior, or more cases than the review budget
+produce an unverified result.
+
+`compare` exits 0 when it finds no added `ALLOW` in the supported
+profile, 2 for a reproduced widening witness, and 3 when it cannot
+verify the profile. `replay` exits 0 when the recorded widening
+reproduces and 1 for invalid, stale, or mismatched evidence. Invalid
+input files also return 1.
+
+This reviews one policy decision boundary. The context carries
+synthetic identities and grants for offline evaluation. Actual shield
+delivery still depends on signed credentials, the configured recipient,
+and live shield admission. Replay performs only policy evaluation.
+
 ## Design for later milestones
 
 The following design extends the implemented shield profile to other workers, effects and recovery paths.
@@ -345,5 +391,5 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
 2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation, invalidate its unspent grants, and require durable audit before dispatch. Operator stop remains available during an audit archive outage when the shield ledger is available. OS worker isolation is a later milestone.
-3. **Local development.** The managed shield supervisor supports opaque release, a bounded peer-report inbox and a held read-only file adapter for the packaged data-report workload on both hosts. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
+3. **Local development.** The managed shield supervisor supports opaque release, a bounded peer-report inbox and a held read-only file adapter for the packaged data-report workload on both hosts. The offline disclosure comparison emits a runnable witness when a supported rule change widens access. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
 4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.
