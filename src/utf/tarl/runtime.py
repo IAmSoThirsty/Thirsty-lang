@@ -36,6 +36,7 @@ from utf.tarl.core import (
     _check_policy_temporal,
     _policy_authority_expiry,
 )
+from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import (
     DEFAULT_DENY,
@@ -110,6 +111,8 @@ class TarlRuntime:
         self,
         policy: TarlPolicy | None = None,
         max_workers: int = 4,
+        *,
+        launch_binding: LaunchBinding | None = None,
     ):
         self.policy = policy or TarlPolicy()
         self.cache = LRUCache(maxsize=128)
@@ -122,6 +125,7 @@ class TarlRuntime:
         self._signing_key_id: str = ""  # active key
         self._signing_alg: str = ""  # "hmac-sha256" or "ed25519"
         self._archive = None  # TarlAuditArchive | None
+        self._launch_binding = launch_binding
         self._context_schema: ContextSchema | None = None
         self._context_schema_origin = "none"
         self._require_audit = False  # fail closed if audit cannot persist
@@ -979,6 +983,7 @@ class TarlRuntime:
             context_schema_representation_id=(schema_binding["representation_id"]),
             context_schema_validation_status=schema_binding["status"],
             expires_at=decision.expires_at,
+            launch_binding=self._launch_binding,
         )
         if self._signing_key_id and self._signing_alg == "hmac-sha256":
             secret = self._signing_keys.get(self._signing_key_id)

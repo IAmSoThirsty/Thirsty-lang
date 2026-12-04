@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 from utf.tarl.archive import TarlAuditArchive
+from utf.tarl.launch_binding import LaunchBinding
 from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
@@ -37,6 +38,7 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_RUNTIME,
     UNFOLD_TAG,
 )
+from utf.thirsty_lang.package_manager import content_integrity, runtime_integrity
 from utf.thirsty_lang.typesys import (
     AnyType,
     DictType,
@@ -193,6 +195,8 @@ def launch_verified(
     source_root: Path | None = None,
     audit_db: Path | None = None,
     require_audit: bool = False,
+    entry_source: str | None = None,
+    lock_integrity: str | None = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
@@ -211,6 +215,18 @@ def launch_verified(
             TarlAuditArchive(str(path)).close()
         except (OSError, sqlite3.Error) as exc:
             raise ValueError("Node audit archive unavailable") from exc
+        launch_binding = LaunchBinding.new(
+            "node",
+            runtime_integrity(),
+            entry=(
+                content_integrity(entry_source.encode("utf-8"))
+                if entry_source is not None
+                else None
+            ),
+            artifact=content_integrity(code),
+            lock=lock_integrity,
+        )
+        env["THIRSTY_JS_LAUNCH_BINDING"] = json.dumps(launch_binding.to_dict())
         env["THIRSTY_JS_AUDIT_DB"] = str(path)
         if require_audit:
             env["THIRSTY_JS_REQUIRE_AUDIT"] = "1"
@@ -255,6 +271,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
         "THIRSTY_JS_SOURCE_ROOT",
         "THIRSTY_JS_AUDIT_DB",
         "THIRSTY_JS_REQUIRE_AUDIT",
+        "THIRSTY_JS_LAUNCH_BINDING",
     }
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected

@@ -21,6 +21,7 @@ from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.broker import CapabilityBroker, CapabilityDenied
 from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
+from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
 from utf.thirsty_lang.effect_bounds import checked_effects
@@ -374,8 +375,23 @@ def _serve(
         if require_audit and archive is None:
             print("Governance denied: Node audit archive unavailable", file=stderr)
             return 2
+        launch_binding = None
+        if archive is not None:
+            try:
+                launch_binding = LaunchBinding.from_dict(
+                    load_context_json(os.environ.get("THIRSTY_JS_LAUNCH_BINDING", ""))
+                )
+                if launch_binding.host != "node":
+                    raise ValueError("Expected Node launch binding")
+            except ValueError:
+                print(
+                    "Governance denied: invalid Node audit launch binding", file=stderr
+                )
+                return 2
         runtime = (
-            TarlRuntime(policy).set_archive(archive).set_require_audit(require_audit)
+            TarlRuntime(policy, launch_binding=launch_binding)
+            .set_archive(archive)
+            .set_require_audit(require_audit)
         )
         resources.callback(runtime.shutdown)
         if not runtime.ensure_context_schema():

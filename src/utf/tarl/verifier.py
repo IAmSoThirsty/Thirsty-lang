@@ -37,6 +37,7 @@ from utf.tarl.core import (
     _policy_authority_expiry,
     _policy_temporal_bounds,
 )
+from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.spec import TarlProof, TarlVerdict
 
 
@@ -81,6 +82,11 @@ def _check_proof_structure(proof: object) -> bool:
     if not all(type(value) is str for value in required_strings):
         return False
     if not all(value is None or type(value) is str for value in optional_strings):
+        return False
+    if (
+        proof.launch_binding is not None
+        and type(proof.launch_binding) is not LaunchBinding
+    ):
         return False
     if type(proof.rule_index) is not int or proof.rule_index < -1:
         return False
@@ -564,6 +570,8 @@ class ProofVerifier:
         expected_context: dict | None = None,
         expected_evaluated_context: dict | None = None,
         now: datetime.datetime | None = None,
+        *,
+        expected_launch: LaunchBinding | None = None,
     ) -> VerificationResult:
         """
         Verify a TarlProof.
@@ -581,6 +589,7 @@ class ProofVerifier:
                                       expected_evaluated_context
           source_transformation — evaluated context differs only by valid,
                                   top-level source namespace additions
+          launch_binding — host launch evidence matches expected_launch, if supplied
           expiry          — a time-bound proof matches the governing rule and
                             remains live at an explicit trusted verification time
 
@@ -769,6 +778,13 @@ class ProofVerifier:
         else:
             checks["not_revoked"] = None
 
+        launch_ok = expected_launch is None or proof.launch_binding == expected_launch
+        if expected_launch is not None:
+            checks["launch_binding"] = launch_ok
+            messages.append(
+                "launch binding valid" if launch_ok else "launch binding MISMATCH"
+            )
+
         # ── 8. Replay (exact reuse of a previously-accepted proof) ────────────
         non_replay_valid = (
             sig_result is not False
@@ -782,6 +798,7 @@ class ProofVerifier:
             and checks["expiry"] is not False
             and checks["freshness"] is not False
             and checks["not_revoked"] is not False
+            and launch_ok
         )
 
         if self.replay_guard is None:

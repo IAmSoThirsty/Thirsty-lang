@@ -1150,6 +1150,31 @@ preflight and publication admission. It omits effect payloads and uses the
 ordinary Node host's asserted subject. Shield runs select their archive
 through [shield-renew](DEFENSIVE_COMPARTMENTS.md#require-shield-audit).
 
+Audited ordinary launches add a `thirsty.launch.v1` binding to each TARL
+proof. One `run_id` identifies all decisions from a launch, including
+denials. `entry_integrity` hashes the UTF-8 source text after the host's
+parser newline normalization. Node also records `artifact_integrity` for
+the verified JavaScript bytes it actually sends to the engine. The
+`runtime_integrity` digest identifies the installed UTF Python source
+and Python implementation/version used by the trusted launcher. Locked
+runs record the validated lock fingerprint. These identifiers are supplied
+by the launcher and live outside the guest's policy context.
+
+```text
+tarl audit verify-chain --db ../operator/audit.sqlite3
+tarl audit query --db ../operator/audit.sqlite3 --json
+```
+
+The binding participates in the archive hash chain and in any configured
+proof signature. Python verifiers can pass `expected_launch` to
+`ProofVerifier.verify` and require equality with independently obtained
+launch evidence. Existing proofs without a binding stay readable and
+retain their original canonical signature bytes. The binding covers the
+captured launch inputs. Complete coverage of dynamic imports, third-party
+dependencies, external observations, and effect outcomes requires
+additional evidence. Protect the operator's archive and retain chain
+checkpoints separately.
+
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
 until their actual semantics exist. Their names do not provide protection.

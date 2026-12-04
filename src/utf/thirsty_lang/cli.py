@@ -850,7 +850,21 @@ result
 
         with open(policy_path, encoding="utf-8") as pf:
             policy = PolicyParser.parse(pf.read())
-        runtime = TarlRuntime(policy)
+        launch_binding = None
+        if shield is None and getattr(args, "audit_db", None):
+            from utf.tarl.launch_binding import LaunchBinding
+            from utf.thirsty_lang.package_manager import (
+                content_integrity,
+                runtime_integrity,
+            )
+
+            launch_binding = LaunchBinding.new(
+                "reference",
+                runtime_integrity(),
+                entry=content_integrity(source.encode("utf-8")),
+                lock=locked_imports.fingerprint if locked_imports is not None else None,
+            )
+        runtime = TarlRuntime(policy, launch_binding=launch_binding)
         resources.callback(runtime.shutdown)
         schema_path = getattr(args, "context_schema", None)
         if schema_path:
@@ -1431,6 +1445,8 @@ def cmd_run_js(args):
             limits=_execution_limits(args),
             source_root=source_root,
             audit_db=audit_db,
+            entry_source=text,
+            lock_integrity=lock.fingerprint if lock is not None else None,
             require_audit=require_audit,
         )
     if status:
