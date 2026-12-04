@@ -9,8 +9,9 @@ remain development milestones. [M4.1 verification record](operations/M4_EXECUTIO
 ## Governed Node execution limits
 
 Ordinary governed artifacts launched with `thirsty run-js` have finite
-defaults of 1,000,000 steps, 64 nested calls, and 30 seconds. Set
-`--max-steps`, `--max-call-depth`, or `--timeout-seconds` on the host command
+defaults of 1,000,000 steps, 64 nested calls, 30 seconds, and 1 MiB of guest
+stdout. Set `--max-steps`, `--max-call-depth`, `--timeout-seconds`, or
+`--max-stdout-bytes` on the host command
 to override the corresponding limit. Steps count compiled statements,
 evaluated expressions, loop entries, calls, and selected collection work.
 Reference and Node counts use different execution units. Collection
@@ -25,6 +26,55 @@ leader on POSIX and closes the containing Job Object on Windows. The Node
 program receives its verified bytes only after the Job Object accepts it.
 An effect admitted before expiry may already have produced output. Shield runs use their own supervisor
 and limits. Rebuild governed artifacts with the compiler used to launch them.
+
+## Cumulative stdout budget
+
+Both hosts give ordinary runs 1,048,576 bytes of guest stdout by default.
+`thirsty run` and `thirsty run-js` accept `--max-stdout-bytes N`. Set `N` to
+zero to stop at the first guest write. The limit counts the canonical UTF-8
+bytes of each formatted record, including its final LF and embedded line
+breaks. A reference embedding sink can apply additional encoding or newline
+translation. CLI diagnostics and host result display are outside this budget.
+
+The budget is shared by the whole run, including imported calls and, on
+the reference host, reentrant calls and cascades. A reference call into
+another interpreter can tighten the limit for the remainder of the current
+run. A fresh run gets a fresh allowance. A `pour` reached with no bytes
+remaining stops before evaluating its expression.
+
+Each record must fit in the remaining budget before its stdout adapter may
+write it. Exceeding the budget stops execution with status 1, including
+through guest exception handlers. A previous publication can remain visible.
+TARL still authorizes stdout separately. Audit may retain a preflight or a
+reference publication intent for the stopped attempt. The stopped record has
+no flushed receipt. An adapter failure after admission may leave the effect
+uncertain.
+
+Save this as `stdout-budget.thirsty`.
+
+~~~thirsty
+pour "é"
+pour "💧"
+pour ""
+~~~
+
+Save this as `stdout-budget.tarl`.
+
+~~~tarl
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run stdout-budget.thirsty --policy stdout-budget.tarl --authority operator --max-stdout-bytes 8
+thirsty build stdout-budget.thirsty --policy stdout-budget.tarl
+thirsty run-js stdout-budget.js --policy stdout-budget.tarl --authority operator --max-stdout-bytes 8
+~~~
+
+The first two records consume three and five bytes. Both hosts stop at the
+third record. With a limit of nine, the empty third record also fits.
+Rebuild existing Node artifacts to adopt this runtime change. Shield runs
+continue to use their signed one-use output grants and reject this flag.
 
 ## Host API and default limits
 
@@ -47,6 +97,7 @@ Interpreter(
 | `max_steps` | `1_000_000` | Exact Python `int`, greater than zero |
 | `timeout_seconds` | `30.0` | Exact Python `int` or `float`, positive and finite, representable by the timer calculation |
 | `max_call_depth` | `64` | Exact Python `int`, greater than zero |
+| `max_stdout_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 
 `ExecutionLimits` is an immutable dataclass. Booleans, numeric subclasses,
 nonpositive values, infinite or NaN deadlines, and unrepresentable integer
@@ -290,8 +341,9 @@ separate: retaining lexical names does not remove caller restrictions.
 
 ## CLI and REPL behavior
 
-`thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`, and
-`--max-call-depth`. Omitted values use the defaults above. Invalid values fail
+`thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
+`--max-stdout-bytes`, and `--max-call-depth`. Omitted values use the defaults
+above. Invalid values fail
 before interpreter/runtime/archive acquisition. `--unsafe-core` does not disable
 these limits.
 

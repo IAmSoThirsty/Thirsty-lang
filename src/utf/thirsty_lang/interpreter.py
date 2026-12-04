@@ -638,18 +638,20 @@ class Interpreter:
             self.env.define(name, bound, is_mut=False)
 
     def _publish_stdout(self, *args, target: str = "stdout") -> None:
+        self._execution_domain.prepare_stdout()
         with PublicationDispatch() as dispatch:
             try:
                 self._gate_capability("write", target, publication_dispatch=dispatch)
             except PublicationIntentDenied as exc:
                 raise GovernanceViolation(f"write {target}", str(exc)) from exc
 
+            text = " ".join(str(arg) for arg in args) + "\n"
+            self._execution_domain.prepare_stdout(text)
             if not dispatch.audited:
-                print(*args)
+                print(text, end="")
                 return
 
             def write_and_flush() -> None:
-                text = " ".join(str(arg) for arg in args) + "\n"
                 stream = sys.stdout
                 if stream.write(text) != len(text):
                     raise OSError("Short stdout write")
@@ -1068,6 +1070,7 @@ class Interpreter:
     def _execute_pour(self, stmt: PourStmt) -> object:
         if self.mode == "pure":
             raise RuntimeError("I/O ('pour') is not allowed in a 'pure' module")
+        self._execution_domain.prepare_stdout()
         self._gate_capability("write", "stdout")
         value = self._evaluate(stmt.value)
         self._publish_stdout(value)

@@ -11,9 +11,11 @@ one-use signed stdout shields. [Development plan](DEVELOPMENT_PLAN.md) ·
 ## Execution control: M4.1
 
 Every interpreter has finite default limits: 1,000,000 execution steps, a
-30-second cooperative deadline, and 64 nested bound callable entries. Host
-`ExecutionLimits` values or CLI `--max-steps`, `--timeout-seconds`, and
-`--max-call-depth` configure positive finite limits. Source mode and
+30-second cooperative deadline, 64 nested bound callable entries, and 1 MiB
+of guest stdout. Host `ExecutionLimits` values or CLI `--max-steps`,
+`--timeout-seconds`, `--max-call-depth`, and `--max-stdout-bytes` configure
+these limits. A zero stdout allowance stops the first attempted publication.
+Source mode and
 `--unsafe-core` cannot disable them. Calls, imports, callbacks, and cascades
 share prior work and the tightest joined caller/definer limits until the outer
 run finishes. A new host submission starts a fresh run.

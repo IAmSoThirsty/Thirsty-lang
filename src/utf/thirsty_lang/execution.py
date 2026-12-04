@@ -41,12 +41,18 @@ class ExecutionLimits:
     max_steps: int = 1_000_000
     timeout_seconds: float = 30.0
     max_call_depth: int = 64
+    max_stdout_bytes: int = 1_048_576
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive Int")
+        if (
+            type(self.max_stdout_bytes) is not int
+            or not 0 <= self.max_stdout_bytes < 2**63
+        ):
+            raise ValueError("max_stdout_bytes must be a nonnegative signed 64-bit Int")
         value = self.timeout_seconds
         try:
             valid_time = type(value) in (int, float) and value > 0 and isfinite(value)
@@ -67,8 +73,10 @@ class _ExecutionRun:
         self.started = monotonic()
         self.steps = 0
         self.call_depth = 0
+        self.stdout_bytes = 0
         self.max_steps: int | None = None
         self.max_call_depth: int | None = None
+        self.max_stdout_bytes: int | None = None
         self.deadline: float | None = None
         self.reason: str | None = None
         self.thread_id: int | None = get_ident()
@@ -111,6 +119,10 @@ class _ExecutionRun:
                 self.max_call_depth = min(
                     self.max_call_depth or limits.max_call_depth, limits.max_call_depth
                 )
+                stdout_limit = limits.max_stdout_bytes
+                if self.max_stdout_bytes is not None:
+                    stdout_limit = min(self.max_stdout_bytes, stdout_limit)
+                self.max_stdout_bytes = stdout_limit
                 deadline = self.started + limits.timeout_seconds
                 self.deadline = min(self.deadline or deadline, deadline)
             # A tighter definer limit accounts for work already done by callers.
@@ -122,7 +134,22 @@ class _ExecutionRun:
                     and self.call_depth > self.max_call_depth
                 ):
                     self.reason = "call depth limit exceeded"
+                elif (
+                    self.max_stdout_bytes is not None
+                    and self.stdout_bytes > self.max_stdout_bytes
+                ):
+                    self.reason = "stdout byte limit exceeded"
             self.check()
+
+    def check_stdout(self, size: int, *, reserve: bool = False) -> None:
+        with _STATE_LOCK:
+            self.check()
+            total = self.stdout_bytes + size
+            if self.max_stdout_bytes is not None and total > self.max_stdout_bytes:
+                self.stop("stdout byte limit exceeded")
+                self.check()
+            if reserve:
+                self.stdout_bytes = total
 
     def stop(self, reason: str):
         with _STATE_LOCK:
@@ -193,6 +220,18 @@ class ExecutionDomain:
 
     def checkpoint(self, *, step=False):
         checkpoint_execution(step=step)
+
+    def prepare_stdout(self, record: str | None = None) -> None:
+        """Check space for a record, or reserve its exact canonical UTF-8 size."""
+        run = _CURRENT_RUN.get()
+        if run is not None:
+            if record is None:
+                run.check_stdout(1)
+            else:
+                # UTF-8 needs at least one byte per scalar. Reject impossible
+                # records before allocating an encoded copy.
+                run.check_stdout(len(record))
+                run.check_stdout(len(record.encode("utf-8")), reserve=True)
 
     def remaining_steps(self) -> int | None:
         """Read the current logical run's unspent step allowance."""

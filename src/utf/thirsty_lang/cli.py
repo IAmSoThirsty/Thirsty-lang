@@ -83,12 +83,22 @@ def _add_execution_limit_options(parser, *, node=False):
         ),
     )
     parser.add_argument("--max-call-depth", type=int, help="Maximum nested call depth")
+    parser.add_argument(
+        "--max-stdout-bytes",
+        type=int,
+        help="Maximum canonical UTF-8 bytes of guest stdout per run (default: 1048576)",
+    )
 
 
 def _execution_limits(args):
     options = {
         name: value
-        for name in ("max_steps", "timeout_seconds", "max_call_depth")
+        for name in (
+            "max_steps",
+            "timeout_seconds",
+            "max_call_depth",
+            "max_stdout_bytes",
+        )
         if (value := getattr(args, name, None)) is not None
     }
     try:
@@ -750,6 +760,7 @@ result
                 "max_steps",
                 "timeout_seconds",
                 "max_call_depth",
+                "max_stdout_bytes",
                 "policy",
                 "context_schema",
                 "authority",
@@ -814,6 +825,8 @@ result
         sys.exit(1)
 
     shield = module_shield(ast)
+    if shield is not None and getattr(args, "max_stdout_bytes", None) is not None:
+        raise ValueError("--max-stdout-bytes requires a non-shield module")
     if run_id is not None and shield is None:
         print(
             "Governance denied: --shield-run-id requires a shield module",
@@ -1415,7 +1428,12 @@ def cmd_run_js(args):
             )
         if any(
             getattr(args, option, None) is not None
-            for option in ("max_steps", "max_call_depth", "timeout_seconds")
+            for option in (
+                "max_steps",
+                "max_call_depth",
+                "timeout_seconds",
+                "max_stdout_bytes",
+            )
         ):
             raise ValueError(
                 "run-js execution limit options require a non-shield module"

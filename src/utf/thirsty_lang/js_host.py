@@ -283,6 +283,7 @@ def launch_verified(
         THIRSTY_JS_AUTHORITY=authority,
         THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
         THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
+        THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
@@ -321,6 +322,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
         "THIRSTY_JS_CONTEXT_SCHEMA_HASH",
         "THIRSTY_JS_AUDIT_DB",
         "THIRSTY_JS_REQUIRE_AUDIT",
+        "THIRSTY_JS_MAX_STDOUT_BYTES",
         "THIRSTY_JS_LAUNCH_BINDING",
     }
     env = {
@@ -480,6 +482,12 @@ function __importSource(module, /*__SOURCE_IMPORT_ARG__*/evaluate) {
 function __broker(op, fields = {}) {
 /*__GENERATOR_REQUIRE_LIVE__*/  if (!__python || !__authority || !__authority.trim()) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
+  }
+  if (op === 'check-write' && __stdoutBytesLeft === 0n) __stop('stdout byte limit exceeded');
+  if (op === 'write') {
+    const size = BigInt(Buffer.byteLength(fields.text, 'utf8')) + 1n;
+    if (size > __stdoutBytesLeft) __stop('stdout byte limit exceeded');
+    __stdoutBytesLeft -= size;
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
   if (typeof __callPolicyFields !== 'undefined') request.call_fields = __callPolicyFields;
@@ -927,6 +935,7 @@ function __set(value, target, index, loc) {
 
 const __maxSteps = BigInt(process.env.THIRSTY_JS_MAX_STEPS ?? __defaultMaxSteps);
 const __maxCallDepth = BigInt(process.env.THIRSTY_JS_MAX_CALL_DEPTH ?? __defaultMaxCallDepth);
+let __stdoutBytesLeft = BigInt(process.env.THIRSTY_JS_MAX_STDOUT_BYTES ?? __defaultMaxStdoutBytes);
 let __steps = 0n, __callDepth = 0n;
 function __stop(reason, loc) {
   __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
@@ -956,6 +965,7 @@ _DEFAULT_LIMITS = ExecutionLimits()
 _NODE_HOST = (
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
+    f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"
     f"const __sequenceIndexMax = {sys.maxsize}n;\n"
     f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
 )
