@@ -2838,6 +2838,34 @@ Struct fields support scalar types, nominal types, and the governed Node
 list and string-keyed dictionary contracts. Select individual fields
 for portable output or JSON.
 
+### Binary integer fields
+
+`thirst::binary` converts one fixed-width field between native `Bytes` and exact
+`Int` values on the reference and governed Node hosts.
+
+| Call | Behavior |
+| --- | --- |
+| `encode_int(value, width, order, signed)` | Produce exactly `width` bytes from an `Int`. |
+| `decode_int(data, order, signed)` | Interpret all the supplied `Bytes` as one `Int`. |
+
+Width is 1 through 4096 bytes. Choose `"big"` for the most significant byte
+first or `"little"` for the least significant byte first. Pass `true` for
+signed two's complement or `false` for unsigned. An out-of-range value,
+unknown byte order, invalid width, or wrong value type fails before producing
+a result. The codecs preserve integers beyond the JavaScript safe-integer range.
+
+```thirsty
+import "thirst::binary" as binary
+
+drink wire: Bytes = binary.encode_int(-258, 2, "big", true)
+drink temperature: Int = binary.decode_int(wire, "big", true)
+pour temperature
+```
+
+Each conversion charges the current execution budget for every 256-byte block.
+Import authorization covers access to the namespace. File reads, file writes,
+and stdout use their own policy authorizations.
+
 ### Guarded local source imports on the reference host
 
 Save this entry file as `main.thirsty`.

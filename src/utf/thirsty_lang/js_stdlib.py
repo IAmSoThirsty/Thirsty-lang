@@ -4,6 +4,7 @@ import json
 import math
 import re
 
+from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
@@ -30,6 +31,7 @@ NODE_MODULES = (
     TIME_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,
+    BINARY_MODULE,
     PATH_MODULE,
     RANGE_MODULE,
     UNFOLD_MODULE,

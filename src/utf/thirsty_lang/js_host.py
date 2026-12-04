@@ -12,6 +12,7 @@ from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_binary import BINARY_RUNTIME
 from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
 from utf.thirsty_lang.js_csv import CSV_RUNTIME
 from utf.thirsty_lang.js_generators import (
@@ -285,6 +286,7 @@ def host_prelude(
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
+    binary: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
@@ -435,6 +437,7 @@ def host_prelude(
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")
         + (TSCGB_RUNTIME if tscgb else "")
+        + (BINARY_RUNTIME if binary else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
         + (governed_runtime(governed_calls) if governed_calls is not None else "")

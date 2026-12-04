@@ -2052,6 +2052,7 @@ def _transpile_to_js(
     context_schema: ContextSchema | None = None,
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
+    from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
     from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
     from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
     from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
@@ -2163,6 +2164,7 @@ def _transpile_to_js(
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
+            binary=BINARY_MODULE in imported_paths,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,

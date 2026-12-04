@@ -79,6 +79,7 @@ from utf.thirsty_lang.ast import (
     YieldStmt,
     comprehension_clauses,
 )
+from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import (
@@ -1512,6 +1513,22 @@ class Checker:
                     ),
                 },
             )
+        elif stmt.module_path == BINARY_MODULE:
+            descriptor = ModuleType(
+                BINARY_MODULE,
+                {
+                    "encode_int": FunctionType(
+                        [IntType(), IntType(), StringType(), BoolType()],
+                        BytesType(),
+                        effects=frozenset(),
+                    ),
+                    "decode_int": FunctionType(
+                        [BytesType(), StringType(), BoolType()],
+                        IntType(),
+                        effects=frozenset(),
+                    ),
+                },
+            )
         elif stmt.module_path == RANGE_MODULE:
             descriptor = ModuleType(
                 RANGE_MODULE,
@@ -2188,7 +2205,9 @@ class Checker:
                     (
                         unify(item.inner_type, VoidType())
                         if isinstance(item, ReservoirType)
-                        else item if isinstance(item, AnyType) else VoidType()
+                        else item
+                        if isinstance(item, AnyType)
+                        else VoidType()
                     )
                     for item in _alternatives(self._check_expr(expr.target))
                 ]
@@ -2322,7 +2341,9 @@ class Checker:
                         if isinstance(
                             item, (FunctionType, ConstructorType, FunctionUnionType)
                         )
-                        else AnyType() if isinstance(item, TaskType) else item
+                        else AnyType()
+                        if isinstance(item, TaskType)
+                        else item
                     )
                     for item in _alternatives(right_type)
                 ]
