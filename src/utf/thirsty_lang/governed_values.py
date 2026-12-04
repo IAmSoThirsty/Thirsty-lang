@@ -17,6 +17,8 @@ from utf.tarl.context import (
     compose_context_layers,
     prepare_context,
 )
+from utf.thirsty_lang.enum_values import EnumValue
+from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 
@@ -29,14 +31,31 @@ MAX_BINARY_BYTES = 1_048_576
 MAX_INTEGER_BITS = 4096
 BINARY_FIELDS = frozenset({"byte_length", "sha256"})
 TUPLE_FIELDS = frozenset({"items"})
+ENUM_PAYLOAD_FIELDS = frozenset({"variant", "field_names", "fields"})
 
 
 class GovernedValueError(ValueError):
     """A value cannot be represented by the governed native-value profile."""
 
 
+def validate_enum_payload(value: dict[str, Any]) -> None:
+    names = value.get("field_names")
+    fields = value.get("fields")
+    if (
+        value.keys() != ENUM_PAYLOAD_FIELDS | {NATIVE_MARKER}
+        or not is_identifier_spelling(value.get("variant"))
+        or type(names) is not list
+        or type(fields) is not dict
+        or len(names) > MAX_NODES
+        or any(not is_identifier_spelling(name) for name in names)
+        or len(names) != len(set(names))
+        or set(names) != fields.keys()
+    ):
+        raise GovernedValueError("invalid governed enum payload fields")
+
+
 def validate_normalized_native_values(context: dict[str, Any]) -> None:
-    """Preserve the exact Bytes and Tuple envelopes after dotted-path merging."""
+    """Preserve exact native fields after dotted-path merging."""
     pending: list[Any] = [context]
     while pending:
         item = pending.pop()
@@ -49,6 +68,8 @@ def validate_normalized_native_values(context: dict[str, Any]) -> None:
             else:
                 if kind == "tuple" and item.keys() != TUPLE_FIELDS | {NATIVE_MARKER}:
                     raise GovernedValueError("unexpected field in governed Tuple")
+                if kind == "enum_payload":
+                    validate_enum_payload(item)
                 pending.extend(item.values())
         elif type(item) is list:
             pending.extend(item)
@@ -262,6 +283,10 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 identity = object.__getattribute__(value, "native_identity")
                 declaration = object.__getattribute__(value, "cls_decl")
                 expected_kind = "fountain"
+            elif value_type is EnumValue:
+                identity = object.__getattribute__(value, "native_identity")
+                declaration = object.__getattribute__(value, "layout")
+                expected_kind = "enum_payload"
             else:
                 identity = type.__getattribute__(value_type, "__dict__").get(
                     "_thirsty_native_identity"
@@ -290,6 +315,21 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 if type(variant) is not str or members.get(variant) is not value:
                     raise GovernedValueError("invalid native enum variant")
                 result[object_key("variant")] = walk(variant, depth + 1)
+            elif expected_kind == "enum_payload":
+                has_exact_native_fields = True
+                variant = value.variant
+                names = declaration.fields.get(variant)
+                if (
+                    names is None
+                    or type(value.items) is not tuple
+                    or len(value.items) != len(names)
+                ):
+                    raise GovernedValueError("invalid native enum payload")
+                result[object_key("variant")] = walk(variant, depth + 1)
+                result[object_key("field_names")] = walk(list(names), depth + 1)
+                result[object_key("fields")] = walk(
+                    dict(zip(names, value.items, strict=True)), depth + 1
+                )
             else:
                 fields = object.__getattribute__(value, "fields")
                 if (

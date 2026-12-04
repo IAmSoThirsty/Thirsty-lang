@@ -189,6 +189,70 @@ function __matchEnum(value, constructor, labels, loc) {
 }
 """
 
+_PAYLOAD_ENUM_RUNTIME = r"""
+function __definePayloadEnum(name, tag, entries, loc) {
+  const fields = new Map(entries);
+  const variants = new Map();
+  function create(variant, items) {
+    const value = Object.freeze(Object.create(null));
+    const fieldNames = fields.get(variant).map(([field]) => field);
+    __nominalValues.set(value, {
+      kind: 'enum_payload', name, tag, variant, fieldNames, items: Object.freeze(items)
+    });
+    return value;
+  }
+  const constructor = __stdlibFunction(value => {
+    const member = __nominalValues.get(value);
+    if (member?.kind === 'enum_payload' && member.tag === tag) return value;
+    const singleton = variants.get(value);
+    if (typeof singleton === 'object') return singleton;
+    throw new TypeError(loc + ": '" + name + "' requires a named payload variant constructor");
+  }, 1);
+  for (const [variant, schema] of entries) {
+    __step(loc);
+    if (schema.length === 0) {
+      variants.set(variant, create(variant, []));
+      continue;
+    }
+    const factory = __stdlibFunction((...args) => {
+      __bindValues(schema.map(([, contract], slot) => [args[slot], contract]), loc);
+      return create(variant, args);
+    }, schema.length);
+    __callParameters.set(factory, [schema.map(([field]) => field), schema.length]);
+    __callableSignatures.set(factory, ['Callable', ['Nominal', tag], ...schema.map(([, type]) => type)]);
+    variants.set(variant, factory);
+  }
+  __callableSignatures.set(constructor, ['Callable', ['Nominal', tag], 'String']);
+  __enumMembers.set(constructor, {name, tag, variants, fields});
+  return constructor;
+}
+function __matchPayloadEnum(value, constructor, patterns, loc) {
+  const declared = __enumMembers.get(constructor);
+  if (!declared) throw new TypeError(loc + ": match requires an enum constructor after 'as'");
+  const member = __nominalValues.get(value);
+  const matches = declared.fields
+    ? member?.kind === 'enum_payload' && member.tag === declared.tag
+    : member?.kind === 'enum' && declared.variants.get(member.variant) === value;
+  if (!matches) throw new TypeError(loc + ': match subject must be a value of the selected enum');
+  if (patterns.length !== declared.variants.size) {
+    throw new Error(loc + ': match cases must cover every enum variant');
+  }
+  const seen = new Set();
+  for (const [label, arity] of patterns) {
+    __step(loc);
+    if (!declared.variants.has(label) || seen.has(label)) {
+      throw new Error(loc + ': match cases must cover every enum variant exactly once');
+    }
+    if (arity !== null && arity !== (declared.fields?.get(label)?.length ?? 0)) {
+      throw new Error(loc + ": Invalid payload bindings for case '" + label + "'");
+    }
+    seen.add(label);
+  }
+  return [member.variant, member.items ?? []];
+}
+"""
+_PAYLOAD_ENUM_EQUALITY = "  if (left.kind === 'enum_payload' || right.kind === 'enum_payload') return false;\n"
+
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
@@ -266,6 +330,7 @@ def collection_contract(
     if (
         field
         or isinstance(descriptor, InterfaceType)
+        or (isinstance(descriptor, EnumType) and descriptor.payloads)
         or contract
         in (
             "Bytes",
@@ -355,6 +420,7 @@ def host_prelude(
     tscgb: bool = False,
     binary: bool = False,
     enum_matches: bool = False,
+    payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
@@ -443,6 +509,9 @@ def host_prelude(
         host = host.replace(marker, hook if callables else "")
     for marker, hook in _INTERFACE_HOOKS.items():
         host = host.replace(marker, hook if interfaces else "")
+    host = host.replace(
+        "/*__PAYLOAD_ENUM_EQUALITY__*/", _PAYLOAD_ENUM_EQUALITY if payload_enums else ""
+    )
     return (
         f"const __policy = {json.dumps(policy)};\n"
         + (
@@ -509,10 +578,15 @@ def host_prelude(
         + (TSCGB_RUNTIME if tscgb else "")
         + (BINARY_RUNTIME if binary else "")
         + (_ENUM_MATCH_RUNTIME if enum_matches else "")
+        + (_PAYLOAD_ENUM_RUNTIME if payload_enums else "")
         + (_INTERFACE_RUNTIME if interfaces else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
-        + (governed_runtime(governed_calls) if governed_calls is not None else "")
+        + (
+            governed_runtime(governed_calls, payload_enums=payload_enums)
+            if governed_calls is not None
+            else ""
+        )
     )
 
 
@@ -1070,7 +1144,7 @@ function __displayNominal(value, nominal, active) {
 function __equalNominal(left, right) {
   if (!left || !right || left.tag !== right.tag) return false;
   if (left === right) return true;
-/*__INTERFACE_EQUALITY__*/  if (!left.record || !right.record) return false;
+/*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
   for (const [name, value] of left.record) {
     __step('struct equality');
     const other = right.record.get(name);

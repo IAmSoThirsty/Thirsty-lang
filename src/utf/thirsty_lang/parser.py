@@ -958,21 +958,32 @@ class Parser:
         )
         self._expect(TokenType.LBRACE, "E901", detail="Expected '{' for enum variants")
         variants = []
-        if not self._check(TokenType.RBRACE):
-            var_token = self._expect(
-                TokenType.IDENTIFIER, "E901", detail="Expected variant name"
-            )
+        payloads = {}
+        while not self._check(TokenType.RBRACE) and not self._is_at_end():
+            var_token = self._expect(TokenType.IDENTIFIER)
             variants.append(var_token.lexeme)
-            while self._match(TokenType.COMMA):
-                var_token = self._expect(
-                    TokenType.IDENTIFIER, "E901", detail="Expected variant name"
-                )
-                variants.append(var_token.lexeme)
-        self._expect(
-            TokenType.RBRACE, "E901", detail="Expected '}' after enum variants"
-        )
+            if self._check(TokenType.LPAREN):
+                params, _ = self._parse_params()
+                if params:
+                    payloads[var_token.lexeme] = params
+                else:
+                    self.errors.append(
+                        make_error(
+                            "E901",
+                            span=self._span(var_token),
+                            detail="A payload variant requires at least one field",
+                        )
+                    )
+            if not self._match(TokenType.COMMA):
+                break
+            if self._check(TokenType.RBRACE):
+                self._expect(TokenType.IDENTIFIER)
+        self._expect(TokenType.RBRACE)
         return EnumDecl(
-            name=name_token.lexeme, variants=variants, span=self._span(start)
+            name=name_token.lexeme,
+            variants=variants,
+            payloads=payloads,
+            span=self._span(start),
         )
 
     def _parse_struct_decl(self) -> StructDecl:
@@ -1159,9 +1170,18 @@ class Parser:
             )
         self._expect(TokenType.LBRACE)
         cases = []
+        bindings = {}
         while self._check(TokenType.IDENTIFIER) and self._peek().lexeme == "case":
             self._advance()
             label = self._expect(TokenType.IDENTIFIER)
+            if self._match(TokenType.LPAREN):
+                names = []
+                if not self._check(TokenType.RPAREN):
+                    names.append(self._expect(TokenType.IDENTIFIER).lexeme)
+                    while self._match(TokenType.COMMA):
+                        names.append(self._expect(TokenType.IDENTIFIER).lexeme)
+                self._expect(TokenType.RPAREN)
+                bindings[label.lexeme] = tuple(names)
             if not self._check(TokenType.LBRACE):
                 self._expect(TokenType.LBRACE)
                 break
@@ -1180,6 +1200,7 @@ class Parser:
             subject=subject,
             constructor=constructor,
             cases=cases,
+            bindings=bindings,
             span=self._span(start),
         )
 

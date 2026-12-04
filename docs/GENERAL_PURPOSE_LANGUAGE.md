@@ -1157,6 +1157,41 @@ inside a case. The checker carries forward assignments shared by all cases
 that can continue. The selected case runs under the active authorization and
 effect restrictions.
 
+### Enum variants with typed payloads
+
+Variants can carry named fields. Construct a value by calling the variant and
+extract its fields by naming local bindings in a match case.
+
+```thirsty
+enum Outcome { Waiting, Ready(count: Int, label: String), Failed(reason: String) }
+
+glass describe(value: Outcome) -> String {
+    match (value) as Outcome {
+        case Waiting { return "waiting" }
+        case Ready(n, title) { return title }
+        case Failed(message) { return message }
+    }
+}
+
+drink report: Outcome = Outcome.Ready(label: "packed", count: 4)
+pour describe(report)
+```
+
+Variant constructors check field types before publishing a value. Constructors
+take positional or named arguments. Case bindings are read-only and follow field
+declaration order. A case without a binding list ignores its payload. Matching
+checks every explicit binding list before running the selected case. Payload
+slots are immutable, while nested collections retain their declared write
+contracts. Values have identity equality. Compare their destructured fields to
+compare their contents.
+
+The governed context records the variant, ordered field names, and named
+`fields` values, with the enum's nominal declaration identity. A policy can
+check paths such as `result.variant` and `result.fields.count`. The live
+snapshot checks apply to nested fields, and dotted keys cannot add fields to
+the declared payload. Existing enums made solely of names keep their original
+context representation.
+
 ## Leaving or skipping a loop
 
 Use `break` to leave the innermost loop, or `continue` to advance to

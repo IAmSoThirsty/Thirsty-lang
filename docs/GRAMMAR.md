@@ -297,7 +297,8 @@ if_stmt          = "thirsty" "(" expression ")" block
 
 match_stmt       = "match" "(" expression ")" "as" identifier
                    { "." identifier } "{" match_case { match_case } "}" [ ";" ] ;
-match_case       = "case" identifier block ;
+match_case       = "case" identifier
+                   [ "(" [ identifier { "," identifier } ] ")" ] block ;
 
 refill_stmt      = "refill" "(" identifier "in" expression ")" block
                  | "refill" "(" expression ")" block
@@ -403,7 +404,8 @@ The optional identifier in an `error(name)` handler receives the thrown value.
 
 ```ebnf
 enum_decl        = "enum" identifier
-                   "{" [ identifier { "," identifier } ] "}" ;
+                   "{" [ enum_variant { "," enum_variant } ] "}" ;
+enum_variant     = identifier [ "(" parameter { "," parameter } ")" ] ;
 
 struct_decl      = "struct" identifier "{" { struct_field [ ";" ] } "}" ;
 struct_field     = identifier [ ":" type_name ] ;
@@ -413,7 +415,9 @@ interface_decl   = "interface" identifier
 interface_signature = identifier parameters [ "->" type_name ] ;
 ```
 
-Enum variants are names only; payload-bearing variants are not supported.
+Enum variants can declare ordered, named fields. Construct a payload variant
+by calling its name on the enum constructor. A case can bind all payload fields
+positionally or omit the binding list to ignore the payload.
 Declare interfaces at module scope with at least one distinct method.
 Each method signature lists the parameter names, optional type annotations,
 and an optional `->` return type. Call the interface's constructor with one

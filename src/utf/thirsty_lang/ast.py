@@ -339,6 +339,7 @@ class MatchStmt(Stmt):
     subject: Expr
     constructor: Expr
     cases: list[tuple[str, BlockStmt]]
+    bindings: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass
@@ -490,7 +491,8 @@ class ClassDecl(Stmt):
 @dataclass
 class EnumDecl(Stmt):
     name: str
-    variants: list  # list of variant names (str)
+    variants: list[str]
+    payloads: dict[str, list[tuple[str, str | None]]] = field(default_factory=dict)
 
 
 @dataclass

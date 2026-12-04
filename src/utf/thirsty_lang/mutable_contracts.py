@@ -14,6 +14,7 @@ from types import FunctionType as PythonFunction
 from typing import Any, cast
 from weakref import WeakSet
 
+from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.typesys import (
@@ -112,6 +113,8 @@ def _matches(value: Any, expected: Type) -> bool:
     if isinstance(expected, ErrorType):
         return isinstance(value, Exception)
     if isinstance(expected, EnumType):
+        if type(value) is EnumValue:
+            return value.layout is expected.declaration_id
         return type(value) is expected.declaration_id
     if isinstance(expected, InterfaceType):
         from utf.thirsty_lang.interpreter import InterfaceInstance

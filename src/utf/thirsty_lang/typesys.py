@@ -160,6 +160,7 @@ class EnumType(Type):
     name: str
     variants: list[str] = field(default_factory=list)
     declaration_id: object | None = field(default=None, compare=False, repr=False)
+    payloads: dict[str, dict[str, Type]] = field(default_factory=dict, repr=False)
 
 
 @dataclass

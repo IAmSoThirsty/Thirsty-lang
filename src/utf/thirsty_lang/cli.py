@@ -73,6 +73,7 @@ from utf.thirsty_lang.ast import (
     comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
+from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
@@ -2095,10 +2096,17 @@ def _transpile_to_js(
         for program in programs
         for stmt in program.stmts
     )
+    payload_enums = any(
+        isinstance(stmt, EnumDecl) and stmt.payloads
+        for program in programs
+        for stmt in program.stmts
+    )
     if interfaces and not guarded:
         raise ValueError("Interfaces require a policy-bound JavaScript host")
-    callables = interfaces or any(
-        _uses_callable_annotations(program) for program in programs
+    callables = (
+        interfaces
+        or payload_enums
+        or any(_uses_callable_annotations(program) for program in programs)
     )
     if callables and not guarded:
         raise ValueError("Callable annotations require a policy-bound JavaScript host")
@@ -2141,6 +2149,7 @@ def _transpile_to_js(
                     call_fields,
                     closure_tags,
                     callables=callables,
+                    payload_enums=payload_enums,
                 )
             )
             _emit_js_exports(module.program, lines)
@@ -2158,6 +2167,7 @@ def _transpile_to_js(
             call_fields,
             closure_tags,
             callables=callables,
+            payload_enums=payload_enums,
         )
     )
     if policy is not None:
@@ -2178,6 +2188,7 @@ def _transpile_to_js(
             tscgb=TSCGB_MODULE in imported_paths,
             binary=BINARY_MODULE in imported_paths,
             enum_matches=MatchStmt in runtime_features,
+            payload_enums=payload_enums or EnumValue in runtime_features,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
@@ -2244,6 +2255,7 @@ def _emit_js_module(
     closure_tags,
     *,
     callables=False,
+    payload_enums=False,
 ):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
@@ -2334,6 +2346,8 @@ def _emit_js_module(
         visited += 1
         if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt)):
             runtime_features.add(type(node))
+        if isinstance(node, MatchStmt) and node.bindings:
+            runtime_features.add(EnumValue)
         if isinstance(node, (GeneratorDecl, GeneratorExpr)):
             if not guarded:
                 raise ValueError("A generator requires a policy-bound JavaScript host")
@@ -2438,9 +2452,18 @@ def _emit_js_module(
         if Checker(annotation_leaves=resolved).check_all(ast):
             raise ValueError("Governed JS nominal declarations must pass type checking")
 
-    def contract_for(stmt, annotation, *, field=False, use_callable_metadata=False):
+    def contract_for(
+        stmt,
+        annotation,
+        *,
+        field=False,
+        use_callable_metadata=False,
+        use_payload_enums=False,
+    ):
         if use_callable_metadata:
             return callables
+        if use_payload_enums:
+            return payload_enums
         contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
@@ -2474,9 +2497,23 @@ def _emit_js_module(
     for stmt in ast.stmts:
         if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
+            entries: list
             if isinstance(stmt, EnumDecl):
-                definition = "__defineEnum"
-                entries = stmt.variants
+                if stmt.payloads:
+                    definition = "__definePayloadEnum"
+                    entries = [
+                        (
+                            variant,
+                            [
+                                (name, contract_for(stmt, annotation, field=True))
+                                for name, annotation in stmt.payloads.get(variant, ())
+                            ],
+                        )
+                        for variant in stmt.variants
+                    ]
+                else:
+                    definition = "__defineEnum"
+                    entries = stmt.variants
             elif isinstance(stmt, InterfaceDecl):
                 definition = "__defineInterface"
                 entries = [
@@ -3219,12 +3256,18 @@ def _js_stmt(
         level=indent + 1,
         transfer_slot=loop_result,
         generator_body=in_generator,
+        payload_names=(),
     ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
         if name is not None:
             child_names[name] = binding
             child_contracts[name] = None
+        for slot, local in enumerate(payload_names):
+            temporary = f"__casePayload{slot}"
+            lines.append(f"{'  ' * level}const {temporary} = __payload[{slot}];")
+            child_names[local] = temporary
+            child_contracts[local] = None
         _js_stmt_body(
             body,
             lines,
@@ -3365,16 +3408,34 @@ def _js_stmt(
             scoped(stmt.else_block)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, MatchStmt):
-        labels = json.dumps([label for label, _ in stmt.cases])
-        lines.append(f"{prefix}{{")
-        lines.append(
-            f"{prefix}  const __matched = __matchEnum("
-            f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {labels}, '{loc}');"
+        use_payload = bool(stmt.bindings) or contract_for(
+            stmt, None, use_payload_enums=True
         )
+        lines.append(f"{prefix}{{")
+        if use_payload:
+            patterns = json.dumps(
+                [
+                    (
+                        label,
+                        len(stmt.bindings[label]) if label in stmt.bindings else None,
+                    )
+                    for label, _ in stmt.cases
+                ]
+            )
+            lines.append(
+                f"{prefix}  const [__matched, __payload] = __matchPayloadEnum("
+                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {patterns}, '{loc}');"
+            )
+        else:
+            labels = json.dumps([label for label, _ in stmt.cases])
+            lines.append(
+                f"{prefix}  const __matched = __matchEnum("
+                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {labels}, '{loc}');"
+            )
         for index, (label, block) in enumerate(stmt.cases):
             branch = "if" if index == 0 else "else if"
             lines.append(f"{prefix}  {branch} (__matched === {json.dumps(label)}) {{")
-            scoped(block, level=indent + 2)
+            scoped(block, level=indent + 2, payload_names=stmt.bindings.get(label, ()))
             lines.append(f"{prefix}  }}")
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, WhileStmt):

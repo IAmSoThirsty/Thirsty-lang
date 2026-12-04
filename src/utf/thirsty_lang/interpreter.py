@@ -97,6 +97,7 @@ from utf.thirsty_lang.effect_bounds import (
     checked_effects,
     intersect_effects,
 )
+from utf.thirsty_lang.enum_values import EnumLayout, EnumValue
 from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
@@ -300,7 +301,7 @@ class Environment:
         self.vars: dict[str, object] = {}
         self.mutable: dict[str, bool] = {}
         self.contracts: dict[str, tuple[MutableContracts, Type]] = {}
-        self.pending_nominals: dict[str, type] = {}
+        self.pending_nominals: dict[str, Stmt] = {}
 
     def define(self, name: str, value: object, is_mut: bool = False):
         self.contracts.pop(name, None)
@@ -331,15 +332,19 @@ class Environment:
     def has(self, name: str) -> bool:
         return name in self.vars or bool(self.parent and self.parent.has(name))
 
-    def annotation_binding(self, name: str, *, interface_only: bool = False) -> object:
-        if name in self.pending_nominals:
-            if interface_only and self.pending_nominals[name] is not InterfaceDecl:
+    def annotation_binding(self, name: str, *, contract_only: bool = False) -> object:
+        pending = self.pending_nominals.get(name)
+        if pending is not None:
+            if contract_only and not (
+                isinstance(pending, InterfaceDecl)
+                or (isinstance(pending, EnumDecl) and pending.payloads)
+            ):
                 return None
             raise TypeError(f"Nominal type '{name}' has not been initialized")
         if name in self.vars:
             return self.vars[name]
         return (
-            self.parent.annotation_binding(name, interface_only=interface_only)
+            self.parent.annotation_binding(name, contract_only=contract_only)
             if self.parent
             else None
         )
@@ -813,7 +818,7 @@ class Interpreter:
                 # The checker resolves these names before values exist. Block
                 # annotation fallback until each declaration has run.
                 self.env.pending_nominals.update(
-                    (stmt.name, type(stmt))
+                    (stmt.name, stmt)
                     for stmt in ast.stmts
                     if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
                 )
@@ -894,7 +899,13 @@ class Interpreter:
         elif isinstance(stmt, IfStmt):
             return self._execute_if(stmt)
         elif isinstance(stmt, MatchStmt):
-            return self._execute(self._match_branch(stmt))
+            branch, scope = self._match_branch(stmt)
+            previous = self.env
+            self.env = scope
+            try:
+                return self._execute(branch)
+            finally:
+                self.env = previous
         elif isinstance(stmt, WhileStmt):
             return self._execute_conditional_loop(stmt.condition, stmt.body)
         elif isinstance(stmt, CStyleForStmt):
@@ -936,6 +947,8 @@ class Interpreter:
         elif isinstance(stmt, EnumDecl):
             if len(stmt.variants) != len(set(stmt.variants)):
                 raise TypeError(f"duplicate variant in enum '{stmt.name}'")
+            if stmt.payloads:
+                return self._execute_payload_enum(stmt)
             enum_type = Enum(stmt.name, {variant: variant for variant in stmt.variants})  # type: ignore[misc]
             native_identity = self._restrictions.native_values.register(
                 enum_type, "enum", stmt.name
@@ -1031,14 +1044,22 @@ class Interpreter:
         self.env.define(stmt.symbol_name, stmt.symbol_name, is_mut=False)
         return None
 
-    def _match_branch(self, stmt: MatchStmt) -> BlockStmt:
+    def _match_branch(self, stmt: MatchStmt) -> tuple[BlockStmt, Environment]:
         subject = self._evaluate(stmt.subject)
         constructor = self._evaluate(stmt.constructor)
-        if not isinstance(constructor, type) or not issubclass(constructor, Enum):
+        layout = self._enum_layout(constructor)
+        if layout is not None:
+            if type(subject) is not EnumValue or subject.layout is not layout:
+                raise TypeError("match subject must be a value of the selected enum")
+            variants = layout.fields
+            variant, items = subject.variant, subject.items
+        elif isinstance(constructor, type) and issubclass(constructor, Enum):
+            if type(subject) is not constructor:
+                raise TypeError("match subject must be a value of the selected enum")
+            variants = constructor.__members__
+            variant, items = subject.name, ()
+        else:
             raise TypeError("match requires an enum constructor after 'as'")
-        if type(subject) is not constructor:
-            raise TypeError("match subject must be a value of the selected enum")
-        variants = constructor.__members__
         if len(stmt.cases) != len(variants):
             raise ValueError("match cases must cover every enum variant")
         branches: dict[str, BlockStmt] = {}
@@ -1048,8 +1069,18 @@ class Interpreter:
                 raise ValueError(
                     "match cases must cover every enum variant exactly once"
                 )
+            if label in stmt.bindings:
+                names = stmt.bindings[label]
+                arity = len(layout.fields[label]) if layout else 0
+                if len(names) != arity or len(set(names)) != arity:
+                    raise ValueError(f"Invalid payload bindings for case '{label}'")
             branches[label] = block
-        return branches[subject.name]
+        scope = self.env
+        if selected_names := stmt.bindings.get(variant):
+            scope = scope.enter_scope()
+            for name, value in zip(selected_names, items, strict=True):
+                scope.define(name, value)
+        return branches[variant], scope
 
     def _execute_if(self, stmt: IfStmt) -> object:
         condition = self._evaluate(stmt.condition)
@@ -1885,14 +1916,19 @@ class Interpreter:
         if opening and not container:
             return None
         if not (container or base in ("bytes", "decimal", "range") or check_scalars):
-            return Interpreter._interface_type(
-                environment.annotation_binding(annotation, interface_only=True)
-            )
+            binding = environment.annotation_binding(annotation, contract_only=True)
+            layout = Interpreter._enum_layout(binding)
+            if layout is not None:
+                return EnumType(layout.name, declaration_id=layout)
+            return Interpreter._interface_type(binding)
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
 
         def resolve(name: str) -> Type | None:
             binding = environment.annotation_binding(name)
+            layout = Interpreter._enum_layout(binding)
+            if layout is not None:
+                return EnumType(layout.name, declaration_id=layout)
             interface = Interpreter._interface_type(binding)
             if interface is not None:
                 return interface
@@ -1922,6 +1958,14 @@ class Interpreter:
             descriptor = vars(binding).get("_thirsty_interface_type")
             if isinstance(descriptor, InterfaceType):
                 return descriptor
+        return None
+
+    @staticmethod
+    def _enum_layout(binding: object) -> EnumLayout | None:
+        if type(binding) is PythonFunction:
+            layout = vars(binding).get("_thirsty_enum_layout")
+            if isinstance(layout, EnumLayout):
+                return layout
         return None
 
     def _callable_signature(self, params, return_type, environment, required):
@@ -2172,6 +2216,66 @@ class Interpreter:
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
+
+    def _execute_payload_enum(self, stmt: EnumDecl) -> object:
+        environment = self.env
+        fields = {
+            variant: tuple(name for name, _ in stmt.payloads.get(variant, ()))
+            for variant in stmt.variants
+        }
+        layout = EnumLayout(stmt.name, MappingProxyType(fields))
+        identity = self._restrictions.native_values.register(
+            layout, "enum_payload", stmt.name
+        )
+        descriptor = EnumType(stmt.name, declaration_id=layout)
+        members: dict[str, object] = {}
+
+        def make_variant(variant, params):
+            self._require_parameter_bindings(variant, params)
+
+            def create(*args):
+                self._require_call_arity(variant, len(params), len(args))
+                self._accept_arguments(params, args, environment, check_scalars=True)
+                return EnumValue(layout, variant, args, identity)
+
+            return self._bind_callable(
+                create,
+                parameters=fields[variant],
+                signature=partial(
+                    self._callable_signature,
+                    params,
+                    descriptor,
+                    environment,
+                    len(params),
+                ),
+            )
+
+        def lookup(value):
+            if type(value) is EnumValue and value.layout is layout:
+                return value
+            member = members.get(value) if type(value) is str else None
+            if type(member) is not EnumValue:
+                raise TypeError(
+                    f"'{stmt.name}' requires a named payload variant constructor"
+                )
+            return member
+
+        for variant in stmt.variants:
+            self._execution_domain.checkpoint(step=True)
+            params = stmt.payloads.get(variant)
+            members[variant] = (
+                make_variant(variant, params)
+                if params
+                else EnumValue(layout, variant, (), identity)
+            )
+        constructor = self._bind_callable(
+            lookup, signature=lambda: FunctionType([StringType()], descriptor)
+        )
+        constructor.__dict__["_thirsty_enum_layout"] = layout
+        constructor.__dict__["_thirsty_enum_members"] = MappingProxyType(members)
+        self.env.define(stmt.name, constructor, is_mut=False)
+        self.env.pending_nominals.pop(stmt.name, None)
+        return constructor
 
     def _execute_struct_decl(self, stmt: StructDecl) -> object:
         declaration_env = self.env
@@ -3519,6 +3623,12 @@ class Interpreter:
             if name not in obj.__members__:
                 raise NameError(f"'{obj.__name__}' has no variant '{name}'")
             return obj[name]
+        layout = self._enum_layout(obj)
+        if layout is not None:
+            members = vars(obj)["_thirsty_enum_members"]
+            if name not in members:
+                raise NameError(f"'{layout.name}' has no variant '{name}'")
+            return members[name]
         if isinstance(obj, StructInstance):
             if name not in obj.fields:
                 raise NameError(f"'{obj.declaration.name}' has no field '{name}'")

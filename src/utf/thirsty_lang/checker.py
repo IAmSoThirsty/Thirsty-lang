@@ -397,17 +397,19 @@ class Checker:
             if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
                 self._declare_nominal(stmt)
         for stmt in stmts:
-            if isinstance(stmt, EnumDecl):
+            if isinstance(stmt, EnumDecl) and not stmt.payloads:
                 self._check_enum_decl(stmt)
                 self._prechecked_nominals.add(id(stmt))
-            elif isinstance(stmt, (StructDecl, InterfaceDecl)):
+            elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
                 # Populate forward field information provisionally. The actual
                 # declaration is checked again in source order, after preceding
                 # constructor aliases exist. Report its diagnostics there once.
                 diagnostics = self.errors
                 self.errors = []
                 try:
-                    if isinstance(stmt, StructDecl):
+                    if isinstance(stmt, EnumDecl):
+                        self._check_enum_decl(stmt)
+                    elif isinstance(stmt, StructDecl):
                         self._check_struct_decl(stmt)
                     else:
                         self._check_interface_decl(stmt)
@@ -1258,10 +1260,47 @@ class Checker:
         incoming = self._assigned.copy()
         normal_assignments: set[object] | None = None
         normal_facts: GuardFacts | None = None
-        for _, block in stmt.cases:
+        for label, block in stmt.cases:
             self._assigned = incoming.copy()
             self._literal_shapes.clear()
-            after = self._check_block(block)
+            if label in stmt.bindings:
+                names = stmt.bindings[label]
+                fields = [
+                    tuple(domain.payloads.get(label, {}).values()) for domain in domains
+                ]
+                if any(len(payload) != len(names) for payload in fields):
+                    self._unsupported(
+                        block, f"Wrong number of payload bindings for case '{label}'"
+                    )
+                if len(names) != len(set(names)):
+                    self._unsupported(
+                        block, f"Duplicate payload binding in case '{label}'"
+                    )
+                self.enter_scope()
+                try:
+                    for slot, name in enumerate(names):
+                        descriptor = (
+                            _join_types([payload[slot] for payload in fields])
+                            if fields
+                            and not dynamic_domain
+                            and all(slot < len(payload) for payload in fields)
+                            else AnyType()
+                        )
+                        self.scope.declare(
+                            name,
+                            {"type": descriptor, "is_mut": False, "kind": "payload"},
+                        )
+                    after = self._check_block(block)
+                    if after is not None:
+                        after = {
+                            key: value
+                            for key, value in after.items()
+                            if key[0] not in names
+                        }
+                finally:
+                    self.exit_scope()
+            else:
+                after = self._check_block(block)
             if after is not None:
                 if normal_assignments is None:
                     normal_assignments = self._assigned
@@ -1676,8 +1715,23 @@ class Checker:
                 valid = False
             if not valid:
                 self._unsupported(stmt, f"invalid variant name in enum '{stmt.name}'")
-        if self._declare_nominal(stmt) is None:
+        descriptor = self._declare_nominal(stmt)
+        if not isinstance(descriptor, EnumType):
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+            return
+        for variant, params in stmt.payloads.items():
+            fields = {}
+            for name, annotation in params:
+                if name in fields:
+                    self._unsupported(
+                        stmt, f"duplicate field '{name}' in enum variant '{variant}'"
+                    )
+                fields[name] = (
+                    self._resolve_type(annotation, stmt, deferred=True)
+                    if annotation
+                    else AnyType()
+                )
+            descriptor.payloads[variant] = fields
 
     def _check_struct_decl(self, stmt: StructDecl):
         descriptor = self._declare_nominal(stmt)
@@ -1984,6 +2038,13 @@ class Checker:
             instance_type = object_type.instance_type
             if isinstance(instance_type, EnumType):
                 if expr.member in instance_type.variants:
+                    fields = instance_type.payloads.get(expr.member)
+                    if fields:
+                        return FunctionType(
+                            list(fields.values()),
+                            instance_type,
+                            param_names=tuple(fields),
+                        )
                     return instance_type
                 self._unsupported(
                     expr, f"'{instance_type.name}' has no variant '{expr.member}'"
