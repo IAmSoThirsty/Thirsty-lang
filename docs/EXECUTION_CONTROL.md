@@ -6,6 +6,26 @@ explicit teardown. Native callables resolve lexical names in their defining
 scope. Process isolation and the broader M4 portable-execution requirements
 remain development milestones. [M4.1 verification record](operations/M4_EXECUTION_CONTROL_VERIFICATION.md)
 
+## Governed Node execution limits
+
+Ordinary governed artifacts launched with `thirsty run-js` have finite
+defaults of 1,000,000 steps, 64 nested calls, and 30 seconds. Set
+`--max-steps`, `--max-call-depth`, or `--timeout-seconds` on the host command
+to override the corresponding limit. Steps count compiled statements,
+evaluated expressions, loop entries, calls, and selected collection work.
+Reference and Node counts use different execution units. Collection
+callbacks and sort keys share the Node call-depth limit with their caller.
+
+After verifying the artifact and policy, the launcher starts an elapsed-time
+deadline for the Node process and its policy subprocesses. The policy
+broker checks the deadline before running an admitted adapter and again
+before sending output. On timeout or main-process exit the launcher closes
+the entire execution scope. It signals the process group before reaping the
+leader on POSIX and closes the containing Job Object on Windows. The Node
+program receives its verified bytes only after the Job Object accepts it.
+An effect admitted before expiry may already have produced output. Shield runs use their own supervisor
+and limits. Rebuild governed artifacts with the compiler used to launch them.
+
 ## Host API and default limits
 
 The reference interpreter accepts one additional keyword-only option:

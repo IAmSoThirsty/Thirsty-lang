@@ -3,14 +3,25 @@
 import json
 import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
+from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_input import INPUT_LIMIT
+from utf.thirsty_lang.js_process import run_with_deadline
+from utf.thirsty_lang.js_stdlib import (
+    GUEST_OPERATION_FAILED,
+    JSON_INTEGER_DIGITS,
+    JSON_TEXT_LIMIT,
+    JSON_WIRE_LIMIT,
+    NODE_STDLIB,
+)
 from utf.thirsty_lang.typesys import (
     DictType,
+    EnumType,
     ReservoirType,
     StringType,
+    StructType,
     Type,
     type_from_name,
 )
@@ -19,17 +30,32 @@ _SCALARS = {"Any", "Int", "Float", "Bool", "String", "Void"}
 _CollectionContract = tuple[str, "str | _CollectionContract"]
 
 
-def collection_contract(annotation: str | None) -> _CollectionContract | None:
-    """Encode a writable type for the governed Node runtime."""
-    if annotation is None or annotation in _SCALARS:
-        return None
+def collection_contract(
+    annotation: str | None,
+    *,
+    leaves: dict[str, Type] | None = None,
+    nominal_tags: dict[int, str] | None = None,
+    field: bool = False,
+) -> _CollectionContract | str | None:
+    """Encode a writable type or a checked struct field for governed Node."""
+    if annotation is None:
+        return "Any" if field else None
     unsupported = f"Governed JS does not support annotation {annotation!r}"
 
-    def require_known_leaf(name: str) -> None:
+    def require_known_leaf(name: str) -> Type | None:
+        descriptor = (leaves or {}).get(name)
+        if descriptor is not None:
+            return descriptor
         if name not in _SCALARS:
             raise ValueError(unsupported)
+        return None
 
     def encode(descriptor: Type) -> _CollectionContract | str:
+        if isinstance(descriptor, (EnumType, StructType)):
+            tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
+            if tag is None:
+                raise ValueError(unsupported)
+            return ("Nominal", tag)
         if isinstance(descriptor, ReservoirType):
             return ("Reservoir", encode(descriptor.inner_type))
         if isinstance(descriptor, DictType) and isinstance(
@@ -44,33 +70,63 @@ def collection_contract(annotation: str | None) -> _CollectionContract | None:
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
     contract = encode(type_from_name(annotation, require_known_leaf))
-    return None if isinstance(contract, str) else contract
+    if field:
+        return contract
+    # The reference runtime checks ordinary collection bindings. Scalar
+    # field checks are performed at construction and mutation instead.
+    return (
+        contract if isinstance(contract, tuple) and contract[0] != "Nominal" else None
+    )
 
 
 def bind_expression(
-    value: str, contract: _CollectionContract | None, span: tuple
+    value: str, contract: _CollectionContract | str | None, span: tuple
 ) -> str:
     if contract is None:
         return value
     return f"__bindCollection({value}, {json.dumps(contract)}, '{span[0]}:{span[1]}')"
 
 
-def host_prelude(policy: str) -> str:
+def host_prelude(policy: str, *, pure: bool = False, strict: bool = False) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
-    return "const __policy = " + json.dumps(policy) + ";\n" + _NODE_HOST
+    return (
+        f"const __policy = {json.dumps(policy)};\n"
+        f"const __inputLimit = {INPUT_LIMIT};\n"
+        f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
+        f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
+        f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
+        + _NODE_HOST
+        + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
+        + NODE_STDLIB
+    )
 
 
-def launch_verified(artifact: Path, expected: str, authority: str) -> int:
+def launch_verified(
+    artifact: Path,
+    expected: str,
+    authority: str,
+    *,
+    limits: ExecutionLimits | None = None,
+    source_root: Path | None = None,
+) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
         raise ValueError("Governance denied: a nonempty host authority is required")
     node, code, env = _verified_node(artifact, expected)
-    env.update(THIRSTY_JS_PYTHON=sys.executable, THIRSTY_JS_AUTHORITY=authority)
-    return subprocess.run(
-        [node, "--input-type=commonjs", "-"], input=code, env=env, check=False
-    ).returncode
+    limits = limits if limits is not None else ExecutionLimits()
+    env.update(
+        THIRSTY_JS_PYTHON=sys.executable,
+        THIRSTY_JS_AUTHORITY=authority,
+        THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
+        THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
+    )
+    if source_root is not None:
+        env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
+    return run_with_deadline(
+        [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
+    )
 
 
 def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str, str]]:
@@ -78,7 +134,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     with artifact.open("rb") as stream:
         if stream.read(len(code) + 1) != code:
             raise ValueError(
-                "JS artifact does not match its source and host-selected policy"
+                "JS artifact does not match its source, host-selected policy, and lock selection"
             )
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
@@ -95,21 +151,39 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     env = dict(os.environ)
     # A project-local JS preload must not run ahead of the verified program.
     env.pop("NODE_OPTIONS", None)
+    env.pop("THIRSTY_JS_SOURCE_ROOT", None)
     return node, code, env
 
 
-def run_shield(artifact: Path, policy_text: str, run) -> int:
+def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -> int:
     """Verify an installed Node artifact and use the embedding host's live grant."""
-    from utf.thirsty_lang.cli import _compile_governed_js, _lex_parse_check
+    from utf.thirsty_lang.cli import (
+        _check_source,
+        _compile_governed_js,
+        _lex_parse_check,
+        _node_project_lock,
+    )
+    from utf.thirsty_lang.js_modules import read_locked_source
     from utf.thirsty_lang.shield_profile import module_shield
 
     if artifact.suffix != ".js":
         raise ValueError("expected a compiled .js artifact")
-    ast, errors, source = _lex_parse_check(str(artifact.with_suffix(".thirsty")))
+    entry = artifact.with_suffix(".thirsty")
+    lock = _node_project_lock(locked)
+    if lock is None:
+        ast, errors, source = _lex_parse_check(str(entry))
+    else:
+        entry = (lock.root / entry).resolve()
+        ast, errors, source = _check_source(read_locked_source(entry, lock))
     block = module_shield(ast)
     if errors or block is None:
         raise ValueError("expected a checked governed stdout shield module")
-    expected = _compile_governed_js(ast, source, policy_text)
+    expected = _compile_governed_js(
+        ast,
+        source,
+        policy_text,
+        lock_identity=lock.fingerprint if lock is not None else None,
+    )
     return _launch_shield(artifact, expected, source, block.span[:2], policy_text, run)
 
 
@@ -150,20 +224,100 @@ _NODE_HOST = r"""
 const {spawnSync: __invoke} = require('node:child_process');
 const __python = process.env.THIRSTY_JS_PYTHON;
 const __authority = process.env.THIRSTY_JS_AUTHORITY;
-function __broker(op, text) {
-  if (!__python || !__authority || !__authority.trim()) {
-    throw Object.assign(new Error('Governance denied: launch with thirsty run-js and a host authority'), {status: 2});
+const __terminalErrors = new WeakSet();
+const __thrownValues = new WeakMap();
+function __failTerminal(message, status = 1, executionStop = false) {
+  const error = Object.assign(new Error(message), {status, executionStop});
+  __terminalErrors.add(error);
+  throw error;
+}
+function __isTerminal(error) {
+  return __terminalErrors.has(error);
+}
+function __raiseGuest(value) {
+  const error = new Error(__display(value));
+  __thrownValues.set(error, value);
+  throw error;
+}
+function __caughtValue(error) {
+  return __thrownValues.has(error) ? __thrownValues.get(error) : error;
+}
+let __pure = false, __strict = false;
+const __moduleModes = new WeakMap();
+function __captureMode(fn) {
+  if (__pure || __strict) __moduleModes.set(fn, [__pure, __strict]);
+  return fn;
+}
+function __inMode(pure, strict, evaluate) {
+  const previousPure = __pure, previousStrict = __strict;
+  __pure ||= pure;
+  __strict ||= strict;
+  try {
+    return evaluate();
+  } finally {
+    __pure = previousPure;
+    __strict = previousStrict;
   }
-  const request = {op, authority: __authority, policy: __policy};
-  if (text !== undefined) request.text = text;
-  const result = __invoke(__python, ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'], {
-    input: Buffer.from(JSON.stringify(request), 'utf8'),
-    stdio: ['pipe', 'inherit', 'pipe'],
-    windowsHide: true,
-  });
-  if (result.status !== 0 || result.error) {
-    const message = result.stderr && result.stderr.toString('utf8').trim();
-    throw Object.assign(new Error(message || 'Governance broker unavailable'), {status: result.status === 2 ? 2 : 1});
+}
+function __importSource(module, evaluate) {
+  __broker('source-import', {module});
+  return evaluate();
+}
+function __broker(op, fields = {}) {
+  if (!__python || !__authority || !__authority.trim()) {
+    __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
+  }
+  const request = {op, authority: __authority, policy: __policy, ...fields};
+  const input = Buffer.from(JSON.stringify(request), 'utf8');
+  const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
+    op === 'read-env' || op === 'write-file';
+  if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
+  const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
+  if (reply) args.push('--private-json');
+  let result;
+  try {
+    result = __invoke(__python, args, {
+      input,
+      stdio: ['pipe', op === 'write' ? 'inherit' : 'pipe', 'pipe'],
+      maxBuffer: __jsonWireLimit,
+      windowsHide: true,
+    });
+  } catch {
+    __failTerminal('Governance broker unavailable');
+  }
+  return __brokerResult(op, reply, result);
+}
+function __brokerResult(op, reply, result) {
+  if (result.error) __failTerminal('Governance broker unavailable');
+  if (result.status === 124) __stop('Node deadline exceeded');
+  const message = result.stderr?.toString('utf8').trim();
+  if (result.status === 2) __failTerminal(message || 'Governance denied', 2);
+  if (result.status === __guestOperationFailed && reply && result.stdout?.length === 0) {
+    throw new Error(message || 'Data operation failed');
+  }
+  if (result.status !== 0) __failTerminal(message || 'Governance broker unavailable');
+  if (reply) {
+    try {
+      // The private broker always serializes ASCII JSON with escaped text.
+      if (!Buffer.isBuffer(result.stdout) || result.stdout.some(byte => byte > 127)) {
+        throw new Error('Invalid JSON transport');
+      }
+      const value = JSON.parse(result.stdout.toString('ascii'));
+      if (op === 'json-parse') return __decodeJson(value);
+      if (op === 'write-file') {
+        if (!Number.isInteger(value) || value < 0 || value > __inputLimit) {
+          throw new Error('Invalid file output count');
+        }
+        return BigInt(value);
+      }
+      if (typeof value !== 'string') throw new Error('Expected a text reply');
+      return value;
+    } catch {
+      __failTerminal('Invalid private broker response');
+    }
+  }
+  if (op !== 'write' && result.stdout?.length !== 0) {
+    __failTerminal('Unexpected private broker response');
   }
 }
 
@@ -182,6 +336,7 @@ function __matches(value, type) {
 function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
+  if (kind === 'Nominal') return member.split('@', 1)[0];
   const prefix = kind === 'Dict' ? 'Dict[String, ' : 'Reservoir[';
   return prefix + __contractName(member) + ']';
 }
@@ -201,6 +356,12 @@ function __bindValues(bindings, loc, mutate) {
     if (++visits > 100000 || depth > 64) throw new RangeError(loc + ': mutable contract validation limit exceeded');
     if (!Array.isArray(expected)) {
       if (!__matches(value, expected)) throw new TypeError(loc + ': typed value requires ' + expected);
+      return;
+    }
+    if (expected[0] === 'Nominal') {
+      if (__nominalValues.get(value)?.tag !== expected[1]) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
       return;
     }
     const list = expected[0] === 'Reservoir';
@@ -227,6 +388,66 @@ function __bindCollection(value, contract, loc) {
   __bindValues([[value, contract]], loc);
   return value;
 }
+const __enumMembers = new WeakMap();
+function __defineEnum(name, tag, names, loc) {
+  const variants = new Map();
+  for (const variant of names) {
+    __step(loc);
+    const value = Object.freeze(Object.create(null));
+    __nominalValues.set(value, {name, tag, variant});
+    variants.set(variant, value);
+  }
+  const constructor = __stdlibFunction(value => {
+    if (__nominalValues.get(value)?.tag === tag) return value;
+    if (!variants.has(value)) throw new TypeError('Not a valid ' + name + ' value');
+    return variants.get(value);
+  }, 1);
+  __enumMembers.set(constructor, {name, variants});
+  return constructor;
+}
+function __defineStruct(name, tag, fields, loc) {
+  const schema = new Map(fields);
+  return __stdlibFunction((...args) => {
+    const bindings = fields.map(([, type], index) => [args[index], type]);
+    __bindValues(bindings, loc);
+    const value = Object.freeze(Object.create(null));
+    const record = new Map(fields.map(([field], index) => [field, args[index]]));
+    __nominalValues.set(value, {name, tag, schema, record});
+    return value;
+  }, fields.length);
+}
+function __setMember(value, target, name, loc) {
+  if (target instanceof Map) return __set(value, target, name, loc);
+  const nominal = __nominalValues.get(target);
+  if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
+  if (!nominal.schema.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
+  __bindValues([[value, nominal.schema.get(name)]], loc, () => nominal.record.set(name, value));
+  return value;
+}
+function __displayNominal(value, nominal, active) {
+  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+  if (active.has(value)) return nominal.name + '(...)';
+  active.add(value);
+  const parts = [];
+  for (const [name, item] of nominal.record) {
+    __step('struct display');
+    const text = typeof item === 'string' ? __quotedSequence(item) : __display(item, active, true);
+    parts.push(name + '=' + text);
+  }
+  active.delete(value);
+  return nominal.name + '(' + parts.join(', ') + ')';
+}
+function __equalNominal(left, right) {
+  if (!left || !right || left.tag !== right.tag) return false;
+  if (left === right) return true;
+  if (!left.record || !right.record) return false;
+  for (const [name, value] of left.record) {
+    __step('struct equality');
+    const other = right.record.get(name);
+    if (value !== other && !__equal(value, other)) return false;
+  }
+  return true;
+}
 function __stringKey(key, loc) {
   if (typeof key !== 'string') throw new TypeError(loc + ': dictionary key requires String');
   return key;
@@ -239,6 +460,98 @@ function __dict(entries, loc) {
     result.set(key, evaluateValue());
   }
   return result;
+}
+const __sequenceLimit = 1000000;
+function __copySequence(values, loc, transform = value => value) {
+  const result = [];
+  for (const value of values) {
+    __step(loc);
+    if (result.length >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+    result.push(transform(value));
+  }
+  return result;
+}
+function __immutable(kind, items) {
+  // Backing arrays stay private. Freezing only the outer sequence preserves
+  // references to mutable children and their existing writable contracts.
+  const value = Object.freeze(Object.create(null));
+  __immutableSequences.set(value, {kind, items: Object.freeze(items)});
+  return value;
+}
+function __equalImmutable(left, right) {
+  if (!left || !right || left.kind !== right.kind || left.items.length !== right.items.length) return false;
+  if (left === right) return true;
+  return left.items.every((value, index) => {
+    __step('sequence equality');
+    return value === right.items[index] || __equal(value, right.items[index]);
+  });
+}
+function __immutableBinary(op, a, b, left, right) {
+  if (op === '*') {
+    const sequence = left || right;
+    const count = left ? b : a;
+    if (typeof count !== 'bigint') throw new TypeError('Sequence repeat count must be Int');
+    if (count < -__sequenceIndexMax - 1n || count > __sequenceIndexMax) {
+      throw new RangeError('Sequence repeat count exceeds the index-sized Int range');
+    }
+    if (!sequence.items.length || count <= 0n) return __immutable(sequence.kind, []);
+    if (count > BigInt(__sequenceLimit) / BigInt(sequence.items.length)) {
+      throw new RangeError('JS sequence resource limit exceeded');
+    }
+    const repeated = function* () {
+      for (let index = 0; index < Number(count); index++) yield* sequence.items;
+    };
+    return __immutable(sequence.kind, __copySequence(repeated(), 'sequence repeat'));
+  }
+  if (!left || !right || left.kind !== right.kind) throw new TypeError('Expected matching sequence kinds');
+  if (op === '+') {
+    const joined = function* () { yield* left.items; yield* right.items; };
+    return __immutable(left.kind, __copySequence(joined(), 'sequence concatenation'));
+  }
+  if (!['<', '<=', '>', '>='].includes(op)) throw new TypeError('Unsupported immutable sequence operator');
+  for (let index = 0; index < Math.min(left.items.length, right.items.length); index++) {
+    __step('sequence comparison');
+    const a = left.items[index], b = right.items[index];
+    if (a !== b && !__equal(a, b)) {
+      return __binary(op, typeof a === 'boolean' ? BigInt(a) : a, typeof b === 'boolean' ? BigInt(b) : b);
+    }
+  }
+  return __binary(op, BigInt(left.items.length), BigInt(right.items.length));
+}
+function __quotedSequence(value, bytes = false) {
+  let single = false, double = false;
+  for (const point of value) {
+    __step('sequence display');
+    if (point === (bytes ? 39n : "'")) single = true;
+    if (point === (bytes ? 34n : '"')) double = true;
+  }
+  const quote = single && !double ? '"' : "'";
+  const parts = [quote];
+  for (const point of value) {
+    const ch = bytes ? String.fromCharCode(Number(point)) : point;
+    const code = ch.codePointAt(0);
+    if (ch === quote || ch === '\\') parts.push('\\' + ch);
+    else if (code === 9) parts.push('\\t');
+    else if (code === 10) parts.push('\\n');
+    else if (code === 13) parts.push('\\r');
+    else if (bytes ? code < 32 || code > 126 : ch !== ' ' && /[\p{C}\p{Z}]/u.test(ch)) {
+      const [tag, width] = code < 256 ? ['x', 2] : code < 65536 ? ['u', 4] : ['U', 8];
+      parts.push('\\' + tag + code.toString(16).padStart(width, '0'));
+    } else parts.push(ch);
+  }
+  parts.push(quote);
+  return parts.join('');
+}
+function __displayImmutable(value, record, active) {
+  if (record.kind === 'bytes') return 'b' + __quotedSequence(record.items, true);
+  if (active.has(value)) return '(...)';
+  active.add(value);
+  const rendered = record.items.map(item => {
+    __step('tuple display');
+    return typeof item === 'string' ? __quotedSequence(item) : __display(item, active, true);
+  }).join(', ');
+  active.delete(value);
+  return '(' + rendered + (record.items.length === 1 ? ',' : '') + ')';
 }
 function __position(index, length, loc) {
   if (typeof index !== 'bigint') throw new TypeError(loc + ': sequence index must be an Int');
@@ -254,8 +567,59 @@ function __get(sequence, index, loc) {
     return sequence.get(key);
   }
   if (typeof sequence === 'string') sequence = Array.from(sequence);
-  if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable list, string, or dictionary');
+  sequence = __immutableSequences.get(sequence)?.items ?? sequence;
+  if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable sequence or dictionary');
   return sequence[__position(index, sequence.length, loc)];
+}
+function __sliceBound(value, name, loc) {
+  if (value !== null && typeof value !== 'bigint') {
+    throw new TypeError(loc + ': slice ' + name + ' must be an Int or none');
+  }
+  return value;
+}
+function __slice(sequence, start, stop, step, loc) {
+  const text = typeof sequence === 'string';
+  const immutable = __immutableSequences.get(sequence);
+  if (immutable) sequence = immutable.items;
+  if (!text && !Array.isArray(sequence)) {
+    throw new TypeError(loc + ': slicing requires a list, string, tuple, or bytes');
+  }
+  start = __sliceBound(start, 'start', loc);
+  stop = __sliceBound(stop, 'stop', loc);
+  const stride = __sliceBound(step, 'step', loc) ?? 1n;
+  if (stride === 0n) throw new RangeError(loc + ': slice step cannot be zero');
+
+  if (text) {
+    const points = [];
+    for (const point of sequence) {
+      __step(loc);
+      points.push(point);
+    }
+    sequence = points;
+  }
+
+  const reverse = stride < 0n;
+  const size = BigInt(sequence.length);
+  const lower = reverse ? -1n : 0n;
+  const upper = size + lower;
+  const clip = (bound, fallback) => {
+    if (bound === null) return fallback;
+    if (bound < 0n) bound += size;
+    if (bound < lower) return lower;
+    if (bound > upper) return upper;
+    return bound;
+  };
+  const first = clip(start, reverse ? upper : lower);
+  const last = clip(stop, reverse ? lower : upper);
+
+  // The outer list is new. Its elements retain their identities and contracts.
+  const result = [];
+  for (let i = first; reverse ? i > last : i < last; i += stride) {
+    __step(loc);
+    result.push(sequence[Number(i)]);
+  }
+  if (text) return result.join('');
+  return immutable ? __immutable(immutable.kind, result) : result;
 }
 function __set(value, target, index, loc) {
   const dictionary = target instanceof Map;
@@ -271,12 +635,18 @@ function __set(value, target, index, loc) {
   return value;
 }
 
-let __loopSteps = 0;
-function __loopStep(loc) {
-  if (++__loopSteps > 1000000) throw new RangeError(loc + ': JS loop iteration limit exceeded');
+const __maxSteps = BigInt(process.env.THIRSTY_JS_MAX_STEPS ?? __defaultMaxSteps);
+const __maxCallDepth = BigInt(process.env.THIRSTY_JS_MAX_CALL_DEPTH ?? __defaultMaxCallDepth);
+let __steps = 0n, __callDepth = 0n;
+function __stop(reason, loc) {
+  __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
+}
+function __step(loc) {
+  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
-  if (Array.isArray(value) || typeof value === 'string') {
+  value = __immutableSequences.get(value)?.items ?? value;
+  if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;
   }
@@ -291,3 +661,11 @@ function* __iterate(value, loc) {
   }
 }
 """
+
+_DEFAULT_LIMITS = ExecutionLimits()
+_NODE_HOST = (
+    f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
+    f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
+    f"const __sequenceIndexMax = {sys.maxsize}n;\n"
+    f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
+)

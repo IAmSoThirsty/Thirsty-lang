@@ -5,6 +5,8 @@ Lexical scoping, type checking, governance validation, and error reporting.
 
 from typing import cast
 
+from enum import Enum
+
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -184,8 +186,10 @@ class Checker:
         *,
         mode: str | None = None,
         allow_ungoverned: bool = False,
+        annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None,
     ):
         self.scope = Scope()
+        self._annotation_leaves = annotation_leaves
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
         self._requested_mode = mode
@@ -512,6 +516,10 @@ class Checker:
             info = self.scope.lookup(leaf)
             value_type = info.get("type") if info else None
             if isinstance(value_type, ConstructorType):
+                if info and info.get("is_mut"):
+                    raise ValueError(
+                        f"'{leaf}' is mutable. Use an immutable constructor alias in a type annotation"
+                    )
                 return value_type.instance_type
             if isinstance(value_type, (EnumType, StructType)) and info:
                 if info.get("kind") not in ("enum", "struct"):
@@ -529,7 +537,19 @@ class Checker:
             return None
 
         try:
-            return type_from_name(name, resolve_leaf)
+            if self._annotation_leaves is None or node is None:
+                return type_from_name(name, resolve_leaf)
+            leaves: dict[str, Type] = {}
+
+            def remember(leaf: str) -> Type | None:
+                descriptor = resolve_leaf(leaf)
+                if descriptor is not None:
+                    leaves[leaf] = descriptor
+                return descriptor
+
+            result = type_from_name(name, remember)
+            self._annotation_leaves[(id(node), name)] = leaves
+            return result
         except ValueError as exc:
             self.errors.append(
                 Diagnostic(
@@ -926,6 +946,17 @@ class Checker:
     def _check_enum_decl(self, stmt: EnumDecl):
         if len(stmt.variants) != len(set(stmt.variants)):
             self._unsupported(stmt, f"duplicate variant in enum '{stmt.name}'")
+        else:
+            # Validate against the reference representation using only
+            # literal names and values. Reserved Python metadata must not
+            # silently disappear or become a variant on only one backend.
+            try:
+                representation = Enum(stmt.name, {name: name for name in stmt.variants})  # type: ignore[misc]
+                valid = list(representation.__members__) == stmt.variants
+            except (TypeError, ValueError):
+                valid = False
+            if not valid:
+                self._unsupported(stmt, f"invalid variant name in enum '{stmt.name}'")
         if self._declare_nominal(stmt) is None:
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
 

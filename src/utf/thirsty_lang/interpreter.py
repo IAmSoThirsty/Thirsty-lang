@@ -1181,7 +1181,12 @@ class Interpreter:
                     and target_detail != ""
                     else None
                 )
-                self._gate_capability(__action, target, path=path)
+                def authorize():
+                    self._gate_capability(__action, target, path=path)
+
+                authorize()
+                if __is_fs and __name == "write_file_atomic":
+                    return __fn(*args, before_publish=authorize)
                 return __fn(*args)
 
             wrapped[name] = self._bind_callable(guarded)
@@ -1476,6 +1481,7 @@ class Interpreter:
             "float": lambda v: type(v) in (int, float),
             "bool": lambda v: type(v) is bool,
             "string": lambda v: isinstance(v, str),
+            "void": lambda v: v is None,
             "any": lambda v: True,
         }
         primitive = primitive_types.get(annotation.lower())
@@ -1513,10 +1519,17 @@ class Interpreter:
             self.env = old_env
 
     def _execute_cleanup(self, stmt: CleanupStmt) -> object:
+        terminal = False
         try:
             return self._execute(stmt.body)
+        except (GovernanceViolation, ExecutionError):
+            terminal = True
+            raise
         finally:
-            self._execute(stmt.finalizer)
+            # A guest finalizer may return or throw. Never give it a chance
+            # to replace the denial or stop, or to start another effect.
+            if not terminal:
+                self._execute(stmt.finalizer)
 
     def _execute_throw(self, stmt: ThrowStmt) -> object:
         value = self._evaluate(stmt.value)

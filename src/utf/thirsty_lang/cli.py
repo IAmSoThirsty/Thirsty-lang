@@ -18,18 +18,26 @@ from utf.thirsty_lang.ast import (
     BlockStmt,
     BoolLiteral,
     CallExpr,
+    CleanupStmt,
     DictLiteral,
+    EnumDecl,
     ExprStmt,
     FloatLiteral,
     ForStmt,
     FunctionDecl,
     Identifier,
     IfStmt,
+    ImportStmt,
     IntLiteral,
+    MemberAccess,
+    NewExpr,
     NoneLiteral,
     PourStmt,
     ReturnStmt,
+    SliceExpr,
+    SpillageStmt,
     StringLiteral,
+    StructDecl,
     Subscript,
     ThrowStmt,
     UnaryOp,
@@ -41,18 +49,18 @@ from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_
 from utf.thirsty_lang.token import TokenType
 
 
-def _add_execution_limit_options(parser):
-    parser.add_argument(
-        "--max-steps", type=int, help="Maximum cooperative execution steps"
-    )
+def _add_execution_limit_options(parser, *, node=False):
+    parser.add_argument("--max-steps", type=int, help="Maximum execution steps")
     parser.add_argument(
         "--timeout-seconds",
         type=float,
-        help="Cooperative elapsed-time limit; cannot interrupt blocking host calls",
+        help=(
+            "Wall-clock limit for the Node program and its policy subprocesses"
+            if node
+            else "Cooperative elapsed-time limit; cannot interrupt blocking host calls"
+        ),
     )
-    parser.add_argument(
-        "--max-call-depth", type=int, help="Maximum nested native call depth"
-    )
+    parser.add_argument("--max-call-depth", type=int, help="Maximum nested call depth")
 
 
 def _execution_limits(args):
@@ -269,6 +277,9 @@ def main():
         metavar="FILE",
         help="Path to an explicit context schema JSON file for the emitted manifest",
     )
+    build_parser.add_argument(
+        "--locked", action="store_true", help="Bind the Node build to the project lock"
+    )
     build_parser.add_argument("file", nargs="?", help="Entry point .thirsty file")
 
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
@@ -294,6 +305,13 @@ def main():
     js_runner.add_argument(
         "--shield-run-id", metavar="ID", help="Enable independent stop for a shield run"
     )
+
+    js_runner.add_argument(
+        "--locked",
+        action="store_true",
+        help="Require the build's verified project lock",
+    )
+    _add_execution_limit_options(js_runner, node=True)
 
     shield_stop = subparsers.add_parser(
         "shield-stop", help="Stop new dispatches for a shield run"
@@ -478,14 +496,19 @@ def cmd_perimeter(args):
 def _lex_parse_check(
     file_path: str, mode: str | None = None, effect_warnings: bool = False
 ):
-    """Helper: lex, parse, and type-check a file. Returns (ast, errors, checker)."""
+    """Lex, parse and check a source file."""
+
+    with open(file_path, encoding="utf-8") as f:
+        return _check_source(f.read(), mode=mode, effect_warnings=effect_warnings)
+
+
+def _check_source(source, *, mode=None, effect_warnings=False):
+    """Check decoded text using the same newlines as an ordinary source read."""
     from utf.thirsty_lang.checker import check_ast
     from utf.thirsty_lang.lexer import Lexer
     from utf.thirsty_lang.parser import Parser
 
-    with open(file_path, encoding="utf-8") as f:
-        source = f.read()
-
+    source = source.replace("\r\n", "\n").replace("\r", "\n")
     lexer = Lexer(source)
     tokens = lexer.lex()
 
@@ -1138,12 +1161,15 @@ def cmd_build(args):
         print(f"Error: File not found: {args.file}", file=sys.stderr)
         sys.exit(1)
 
-    ast, source = _checked_build_source(args.file)
-
     target = args.target
     base = os.path.splitext(args.file)[0]
 
     opt_out = getattr(args, "allow_governance_loss", False)
+    locked = getattr(args, "locked", False)
+    if locked and (target != "js" or opt_out):
+        raise ValueError("--locked build requires the policy-bound Node target")
+    lock = _node_project_lock(locked)
+    entry, ast, source = _checked_node_entry(Path(args.file), lock)
     if module_shield(ast) is not None and (target != "js" or opt_out):
         raise ValueError(
             "a shield requires a policy-bound host that enforces its one-use grant"
@@ -1171,14 +1197,21 @@ def cmd_build(args):
     # Reject unsupported source before disclosure, then persist the required
     # disclosure before producing an executable artifact or invoking a toolchain.
     compiled_code = ""
+    source_root, modules = None, ()
     if target.startswith("llvm-"):
         compiled_code = _transpile_to_llvm_ir(ast)
     elif target == "js":
-        compiled_code = (
-            _compile_governed_js(ast, source, policy_text)
-            if policy_text is not None
-            else _transpile_to_js(ast)
-        )
+        if policy_text is not None:
+            source_root, modules = _governed_js_sources(entry, ast, lock=lock)
+            compiled_code = _compile_governed_js(
+                ast,
+                source,
+                policy_text,
+                modules=modules,
+                lock_identity=lock.fingerprint if lock is not None else None,
+            )
+        else:
+            compiled_code = _transpile_to_js(ast)
     elif target != "wasm-pyodide":
         raise ValueError(f"Unsupported build target: {target}")
     _emit_manifest(
@@ -1191,6 +1224,9 @@ def cmd_build(args):
         policy_text=policy_text,
         guarded_js=target == "js" and not governance_loss,
         context_schema_path=getattr(args, "context_schema", None),
+        source_root=source_root,
+        source_modules=modules,
+        lock_identity=lock.fingerprint if lock is not None else None,
     )
 
     if target.startswith("llvm-"):
@@ -1216,13 +1252,27 @@ def cmd_run_js(args):
     artifact = Path(args.file)
     if artifact.suffix != ".js":
         raise ValueError("run-js requires a compiled .js artifact")
-    source = artifact.with_suffix(".thirsty")
-    ast, text = _checked_build_source(source)
+    lock = _node_project_lock(getattr(args, "locked", False))
+    source, ast, text = _checked_node_entry(artifact.with_suffix(".thirsty"), lock)
     policy = Path(args.policy).read_text(encoding="utf-8")
-    expected = _compile_governed_js(ast, text, policy)
+    source_root, modules = _governed_js_sources(source, ast, lock=lock)
+    expected = _compile_governed_js(
+        ast,
+        text,
+        policy,
+        modules=modules,
+        lock_identity=lock.fingerprint if lock is not None else None,
+    )
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
     if block is not None:
+        if any(
+            getattr(args, option, None) is not None
+            for option in ("max_steps", "max_call_depth", "timeout_seconds")
+        ):
+            raise ValueError(
+                "run-js execution limit options require a non-shield module"
+            )
         signed = _read_signed_authority(args)
         try:
             _check_shield_subject(args.authority, signed)
@@ -1249,7 +1299,13 @@ def cmd_run_js(args):
         if not args.authority:
             print("Governance denied: run-js requires --authority", file=sys.stderr)
             sys.exit(2)
-        status = launch_verified(artifact, expected, args.authority)
+        status = launch_verified(
+            artifact,
+            expected,
+            args.authority,
+            limits=_execution_limits(args),
+            source_root=source_root,
+        )
     if status:
         sys.exit(status)
 
@@ -1264,17 +1320,53 @@ def cmd_shield_stop(args):
         sys.exit(2)
 
 
-def _compile_governed_js(ast, source: str, policy: str) -> str:
+def _node_project_lock(locked: bool):
+    if not locked:
+        return None
+
+    from utf.thirsty_lang.module_system import LockedImports
+
+    return LockedImports(os.getcwd())
+
+
+def _checked_node_entry(path: Path, lock):
+    if lock is not None:
+        path = (lock.root / path).resolve()
+    ast, source = _checked_build_source(path, lock=lock)
+    return path, ast, source
+
+
+def _governed_js_sources(path, ast, *, lock=None):
+    from utf.thirsty_lang.js_modules import compile_source_closure
+
+    if any(
+        isinstance(stmt, ImportStmt) and stmt.module_path.endswith(".thirsty")
+        for stmt in ast.stmts
+    ):
+        return compile_source_closure(Path(path), ast, _check_source, lock=lock)
+    return None, ()
+
+
+def _compile_governed_js(
+    ast, source: str, policy: str, *, modules=(), lock_identity: str | None = None
+) -> str:
     import hashlib
 
     digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
-    return f"// Thirsty-Lang source SHA-256: {digest}\n" + _transpile_to_js(
-        ast, policy=policy
-    )
+    header = f"// Thirsty-Lang source SHA-256: {digest}\n"
+    if lock_identity is not None:
+        header += f"// Thirsty-Lang project lock: {lock_identity}\n"
+    return header + _transpile_to_js(ast, policy=policy, modules=modules)
 
 
-def _checked_build_source(path):
-    ast, diagnostics, source = _lex_parse_check(str(path))
+def _checked_build_source(path, *, lock=None):
+    if lock is None:
+        ast, diagnostics, source = _lex_parse_check(str(path))
+    else:
+        from utf.thirsty_lang.js_modules import read_locked_source
+
+        text = read_locked_source(path, lock)
+        ast, diagnostics, source = _check_source(text)
     if diagnostics or ast.parse_failed:
         locations = source.splitlines()
         for item in diagnostics:
@@ -1333,13 +1425,11 @@ def _validate_build_mode(ast) -> None:
             pending.extend(node)
 
 
-def _transpile_to_js(ast, *, policy: str | None = None) -> str:
+def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
-    from utf.thirsty_lang.js_host import (
-        bind_expression,
-        collection_contract,
-        host_prelude,
-    )
+    from utf.thirsty_lang.js_host import host_prelude
+    from utf.thirsty_lang.js_input import READ_TARGETS
+    from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -1351,10 +1441,86 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         return _shield_javascript(checked_body(block), policy)
     lines = ["// Generated by Thirsty-Lang compiler", _JS_PRIMITIVES, ""]
 
+    guarded = policy is not None
+    input_modules = {module for module, _ in READ_TARGETS.values()}
+    programs = (module.program for module in modules) if modules else (ast,)
+    reads = any(
+        isinstance(stmt, ImportStmt) and stmt.module_path in input_modules
+        for program in programs
+        for stmt in program.stmts
+    )
+    if policy is not None:
+        mode = ast.header.mode if ast.header else None
+        lines.append(host_prelude(policy, pure=mode == "pure", strict=mode == "strict"))
+        lines.extend(
+            f"const {_js_name(name)} = {intrinsic};"
+            for name, intrinsic in NODE_BUILTINS.items()
+        )
+        for index, module in enumerate(modules[1:], 1):
+            mode = module.program.header.mode if module.program.header else None
+            lines.append(
+                f"// Dependency {json.dumps(module.path)} SHA-256: {module.digest}"
+            )
+            lines.append(f"function __sourceModule{index}() {{")
+            flags = f"{json.dumps(mode == 'pure')}, {json.dumps(mode == 'strict')}"
+            lines.append(f"return __inMode({flags}, () => {{")
+            _emit_js_module(module.program, lines, True, modules, module.imports, index)
+            _emit_js_exports(module.program, lines)
+            lines.append("});")
+            lines.append("}")
+        lines.append("function __executeGuest() {")
+    _emit_js_module(
+        ast, lines, guarded, modules, modules[0].imports if modules else {}, 0
+    )
+    main_expr = any(
+        isinstance(stmt, VariableDecl) and stmt.name == "main" and stmt.init_expr
+        for stmt in ast.stmts
+    )
+
+    if guarded:
+        if main_expr:
+            lines.append(f"return {_js_name('main')};")
+        lines.extend(
+            ["}", "try {", "  __broker('bind');", "  const value = __executeGuest();"]
+        )
+        if main_expr:
+            lines.extend(
+                [
+                    "  __broker('check-write');",
+                    "  __broker('write', {text: __display(value)});",
+                ]
+            )
+        lines.extend(
+            [
+                "} catch (error) {",
+                (
+                    "  console.error(error.executionStop ? error.message : "
+                    "error.status === 2 ? 'Governance denied' : 'Governed Node execution failed');"
+                    if reads
+                    else "  console.error(error.message);"
+                ),
+                "  process.exitCode = error.status === 2 ? 2 : 1;",
+                "}",
+            ]
+        )
+    elif main_expr:
+        lines.append(f"console.log(__display({_js_name('main')}));")
+    return "\n".join(lines)
+
+
+def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
+    """Emit declarations and effects into the entry or a fresh module scope."""
+    from utf.thirsty_lang.js_host import bind_expression, collection_contract
+    from utf.thirsty_lang.js_stdlib import NODE_MODULES
+
+    _validate_build_mode(ast)
+    pure = bool(ast.header and ast.header.mode == "pure")
+    tag_prefix = f"{index}:" if index else ""
     # Only directly declared functions have a supported callable ABI here.
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
+    from utf.thirsty_lang.typesys import Type
 
     modeled_nodes = {
         Program,
@@ -1376,13 +1542,33 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
         FunctionDecl,
         BlockStmt,
     }
-    guarded = policy is not None
-    if policy is not None:
+    if guarded:
         modeled_nodes.update(
-            {DictLiteral, ForStmt, IfStmt, PourStmt, Subscript, ThrowStmt, WhileStmt}
+            {
+                CleanupStmt,
+                DictLiteral,
+                EnumDecl,
+                ForStmt,
+                IfStmt,
+                ImportStmt,
+                MemberAccess,
+                NewExpr,
+                PourStmt,
+                SliceExpr,
+                SpillageStmt,
+                StructDecl,
+                Subscript,
+                ThrowStmt,
+                WhileStmt,
+            }
         )
-        lines.extend([host_prelude(policy), "function __executeGuest() {"])
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
+    imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
+    nominal_tags = {
+        id(stmt): f"{stmt.name}@{tag_prefix}{stmt.span[0]}:{stmt.span[1]}"
+        for stmt in ast.stmts
+        if guarded and isinstance(stmt, (EnumDecl, StructDecl))
+    }
 
     visited = 0
 
@@ -1393,10 +1579,19 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
-        if isinstance(node, CallExpr) and (
-            not isinstance(node.callee, Identifier) or node.callee.name not in functions
+        if isinstance(node, ImportStmt) and (
+            id(node) not in imports
+            or (node.module_path not in NODE_MODULES and id(node) not in local_imports)
         ):
-            raise ValueError("JS target only supports calls to declared functions")
+            raise ValueError(
+                f"Governed JS does not support import {node.module_path!r} at this location"
+            )
+        if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
+            raise ValueError("Governed JS requires module-scope enum and struct declarations")
+        if not guarded and isinstance(node, CallExpr):
+            callee = node.callee
+            if not isinstance(callee, Identifier) or callee.name not in functions:
+                raise ValueError("JS target only supports calls to modeled functions")
         if dataclasses.is_dataclass(node):
             for field in dataclasses.fields(node):
                 if field.name != "span":
@@ -1410,10 +1605,17 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
     def validate_scope(statements, names=()):
         seen = set(names)
         for stmt in statements:
-            if isinstance(stmt, (VariableDecl, FunctionDecl)):
-                if stmt.name in seen:
+            if isinstance(
+                stmt, (VariableDecl, FunctionDecl, ImportStmt, EnumDecl, StructDecl)
+            ):
+                name = (
+                    (stmt.alias or stmt.module_path)
+                    if isinstance(stmt, ImportStmt)
+                    else stmt.name
+                )
+                if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
-                seen.add(stmt.name)
+                seen.add(name)
             if type(stmt) is FunctionDecl:
                 body = (
                     stmt.body.statements
@@ -1423,33 +1625,59 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
+    resolved: dict[tuple[int, str], dict[str, Type]] = {}
+    if nominal_tags:
+        from utf.thirsty_lang.checker import Checker
 
-    # Track main expression
-    main_expr = None
-    for stmt in ast.stmts:
-        if hasattr(stmt, "name") and getattr(stmt, "name", None) == "main":
-            if hasattr(stmt, "init_expr") and stmt.init_expr:
-                main_expr = stmt.init_expr
-            break
+        if Checker(annotation_leaves=resolved).check_all(ast):
+            raise ValueError("Governed JS nominal declarations must pass type checking")
+
+    def contract_for(stmt, annotation, *, field=False):
+        return collection_contract(
+            annotation,
+            leaves=resolved.get((id(stmt), annotation)),
+            nominal_tags=nominal_tags,
+            field=field,
+        )
 
     def bindings(statements):
         return {
-            s.name: collection_contract(s.var_type)
+            s.name: contract_for(s, s.var_type)
             for s in statements
             if isinstance(s, VariableDecl)
         }
 
     globals_ = bindings(ast.stmts) if guarded else None
-    pure = bool(ast.header and ast.header.mode == "pure")
     # Generate main execution
     for stmt in ast.stmts:
-        if type(stmt) is FunctionDecl:
+        if isinstance(stmt, (EnumDecl, StructDecl)):
+            loc = f"{stmt.span[0]}:{stmt.span[1]}"
+            if isinstance(stmt, EnumDecl):
+                definition = "__defineEnum"
+                entries = stmt.variants
+            else:
+                definition = "__defineStruct"
+                entries = [
+                    (name, contract_for(stmt, annotation, field=True))
+                    for name, annotation in stmt.fields
+                ]
+            lines.append(f"__step('{loc}');")
+            args = ", ".join(
+                json.dumps(item) for item in (stmt.name, nominal_tags[id(stmt)], entries, loc)
+            )
+            lines.append(f"const {_js_name(stmt.name)} = {definition}({args});")
+        elif type(stmt) is FunctionDecl:
             # Source-order initialization matches interpreter closure binding;
             # JS function declarations would incorrectly hoist availability.
             params = ", ".join(_js_name(p[0]) for p in stmt.params)
             if len(stmt.params) != len({p[0] for p in stmt.params}):
                 raise ValueError("JS target rejects duplicate parameter names")
-            lines.append(f"const {_js_name(stmt.name)} = function({params}) {{")
+            if guarded:
+                lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
+            capture = "__captureMode(" if guarded else ""
+            lines.append(
+                f"const {_js_name(stmt.name)} = {capture}function({params}) {{"
+            )
             lines.append(
                 f"  if (arguments.length !== {len(stmt.params)}) throw new Error('Argument count mismatch');"
             )
@@ -1459,71 +1687,95 @@ def _transpile_to_js(ast, *, policy: str | None = None) -> str:
                 local = dict(globals_)
                 arguments = []
                 for name, annotation in stmt.params:
-                    contract = collection_contract(annotation)
+                    contract = contract_for(stmt, annotation)
                     local[name] = contract
                     if contract is not None:
                         arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
                 if arguments:
                     loc = f"{stmt.span[0]}:{stmt.span[1]}"
                     lines.append(f"  __bindValues([{', '.join(arguments)}], '{loc}');")
-                result_contract = collection_contract(stmt.return_type)
-                lines.append("  let __result = null;")
+                result_contract = contract_for(stmt, stmt.return_type)
+            body_indent = 1
+            if result_contract is not None:
+                # Validate the return at the call boundary. The body can no
+                # longer catch this check, and all its finalizers run first.
+                lines.append("  const __returned = (() => {")
+                body_indent = 2
+            body_prefix = "  " * body_indent
+            if guarded:
+                lines.append(f"{body_prefix}let __result = null;")
             _js_stmt_body(
                 stmt.body,
                 lines,
-                indent=1,
+                indent=body_indent,
                 contracts=local,
                 names={} if guarded else None,
-                result=result_contract,
+                contract_for=contract_for,
                 pure=pure,
                 in_function=True,
                 completion="__result" if guarded else None,
             )
             fallback = "__result" if guarded else "null"
-            lines.append(
-                f"  return {bind_expression(fallback, result_contract, stmt.span)};"
-            )
-            lines.append("};")
+            lines.append(f"{body_prefix}return {fallback};")
+            if result_contract is not None:
+                lines.append("  })();")
+                checked = bind_expression("__returned", result_contract, stmt.span)
+                lines.append(f"  return {checked};")
+            lines.append("});" if guarded else "};")
             lines.append("")
+        elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
+            index = local_imports[id(stmt)]
+            path = json.dumps(modules[index].path)
+            binding = _js_name(stmt.alias or stmt.module_path)
+            lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
+            lines.append(
+                f"const {binding} = __importSource({path}, __sourceModule{index});"
+            )
         else:
-            _js_stmt(stmt, lines, indent=0, contracts=globals_, pure=pure)
+            _js_stmt(
+                stmt, lines, indent=0, contracts=globals_, contract_for=contract_for, pure=pure
+            )
             lines.append("")
 
-    if guarded:
-        if main_expr:
-            lines.append(f"return {_js_name('main')};")
-        lines.extend(
-            ["}", "try {", "  __broker('bind');", "  const value = __executeGuest();"]
-        )
-        if main_expr:
-            lines.extend(
-                ["  __broker('check-write');", "  __broker('write', __display(value));"]
-            )
-        lines.extend(
-            [
-                "} catch (error) {",
-                "  console.error(error.message);",
-                "  process.exitCode = error.status === 2 ? 2 : 1;",
-                "}",
-            ]
-        )
-    elif main_expr:
-        lines.append(f"console.log(__display({_js_name('main')}));")
-    return "\n".join(lines)
+
+def _emit_js_exports(ast, lines):
+    from utf.thirsty_lang.module_system import BUILTINS
+
+    names = []
+    for stmt in ast.stmts:
+        if isinstance(stmt, ImportStmt):
+            name = stmt.alias or stmt.module_path
+        elif isinstance(stmt, (VariableDecl, FunctionDecl, EnumDecl, StructDecl)):
+            name = stmt.name
+        else:
+            continue
+        if name not in BUILTINS and name not in {"print", "pour"}:
+            names.append(name)
+    entries = ", ".join(f"[{json.dumps(name)}, {_js_name(name)}]" for name in names)
+    lines.append(f"return new Map([{entries}]);")
 
 
 _JS_PRIMITIVES = """'use strict';
-function __display(v, active = new Set()) {
+const __immutableSequences = new WeakMap();
+const __nominalValues = new WeakMap();
+function __display(v, active = new Set(), quoted = false) {
   if (v === null) return 'None';
+  if (v instanceof Error) return v.message;
   if (v === true) return 'True';
   if (v === false) return 'False';
   if (Object.is(v, -0)) return '-0.0';
   if (typeof v === 'number' && Number.isInteger(v)) return String(v) + '.0';
+  const nominal = __nominalValues.get(v);
+  if (nominal) return __displayNominal(v, nominal, active);
+  const immutable = __immutableSequences.get(v);
+  if (immutable) return __displayImmutable(v, immutable, active);
   const list = Array.isArray(v);
+  if (v instanceof Set) return 'set(' + __display(Array.from(v), active, quoted) + ')';
   if (list || v instanceof Map) {
     if (active.has(v)) return list ? '[...]' : '{...}';
     active.add(v);
-    const render = x => typeof x === 'string' ? JSON.stringify(x) : __display(x, active);
+    const render = x => typeof x === 'string' ? (quoted ? __quotedSequence(x) : JSON.stringify(x))
+      : __display(x, active, quoted);
     const result = list ? '[' + v.map(render).join(', ') + ']'
       : '{' + Array.from(v, ([key, value]) => render(key) + ': ' + render(value)).join(', ') + '}';
     active.delete(v);
@@ -1532,6 +1784,10 @@ function __display(v, active = new Set()) {
   return String(v);
 }
 function __equal(a, b) {
+  const nominalA = __nominalValues.get(a), nominalB = __nominalValues.get(b);
+  if (nominalA || nominalB) return __equalNominal(nominalA, nominalB);
+  const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
+  if (left || right) return __equalImmutable(left, right);
   if (Array.isArray(a) && Array.isArray(b)) return a.length === b.length && a.every((v, i) => __equal(v, b[i]));
   if (a instanceof Map) {
     if (!(b instanceof Map) || a.size !== b.size) return false;
@@ -1540,6 +1796,11 @@ function __equal(a, b) {
       if (!b.has(key) || !__equal(value, b.get(key))) return false;
     }
     return true;
+  }
+  if (a instanceof Set) {
+    if (!(b instanceof Set) || a.size !== b.size) return false;
+    const keys = new Set(Array.from(b, __setKey));
+    return Array.from(a).every(value => keys.has(__setKey(value)));
   }
   const numeric = x => ['number', 'bigint', 'boolean'].includes(typeof x);
   return numeric(a) && numeric(b) ? a == b : a === b;
@@ -1565,7 +1826,9 @@ function __intDivide(a, b) {
 }
 function __truth(v) {
   if (typeof v === 'number') return v !== 0;
-  if (v instanceof Map) return v.size !== 0;
+  if (v instanceof Map || v instanceof Set) return v.size !== 0;
+  const immutable = __immutableSequences.get(v);
+  if (immutable) return immutable.items.length !== 0;
   return Array.isArray(v) || typeof v === 'string' ? v.length !== 0 : Boolean(v);
 }
 function __neg(v) {
@@ -1580,6 +1843,8 @@ function __binary(op, a, b) {
     return op === '==' ? __equal(a, b) : !__equal(a, b);
   }
   if (boolA || boolB) throw new TypeError('Arithmetic and ordering do not accept Bool');
+  const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
+  if (left || right) return __immutableBinary(op, a, b, left, right);
   if (op === '+' && typeof a === 'string' && typeof b === 'string') return a + b;
   if (op === '+' && Array.isArray(a) && Array.isArray(b)) return a.concat(b);
   if (op === '*' && (typeof a === 'string' || Array.isArray(a))) {
@@ -1666,11 +1931,17 @@ def _js_name(name: str) -> str:
     return "thirst_" + name.encode("utf-8").hex()
 
 
-def _js_expression(expr, names: dict[str, str] | None = None) -> str:
+def _js_expression(expr, names: dict[str, str] | None = None, *, guarded=False) -> str:
     """Convert a Thirsty-Lang expression to JS."""
+    code = _js_expression_value(expr, names, guarded=guarded)
+    if guarded:
+        return f"(__step('{expr.span[0]}:{expr.span[1]}'), {code})"
+    return code
 
+
+def _js_expression_value(expr, names: dict[str, str] | None, *, guarded) -> str:
     def emit(child):
-        return _js_expression(child, names)
+        return _js_expression(child, names, guarded=guarded)
 
     if isinstance(expr, IntLiteral):
         return f"{expr.value}n"
@@ -1694,9 +1965,19 @@ def _js_expression(expr, names: dict[str, str] | None = None) -> str:
             f"[() => {emit(key)}, () => {emit(value)}]" for key, value in expr.items
         )
         return f"__dict([{entries}], '{loc}')"
+    elif isinstance(expr, SliceExpr) and guarded:
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        bounds = ", ".join(
+            "null" if bound is None else emit(bound)
+            for bound in (expr.start, expr.stop, expr.step)
+        )
+        return f"__slice({emit(expr.obj)}, {bounds}, '{loc}')"
     elif isinstance(expr, Subscript):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__get({emit(expr.obj)}, {emit(expr.index)}, '{loc}')"
+    elif isinstance(expr, MemberAccess):
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
     elif isinstance(expr, BinaryOp):
         op_map = {
             TokenType.PLUS: "+",
@@ -1730,9 +2011,15 @@ def _js_expression(expr, names: dict[str, str] | None = None) -> str:
         if expr.op == TokenType.NOT:
             return f"(!__truth({emit(expr.operand)}))"
         raise ValueError(f"JS target does not support unary operator {expr.op.name}")
-    elif isinstance(expr, CallExpr):
-        callee = emit(expr.callee)
+    elif isinstance(expr, (CallExpr, NewExpr)):
+        if isinstance(expr, NewExpr):
+            callee = (names or {}).get(expr.class_name, _js_name(expr.class_name))
+        else:
+            callee = emit(expr.callee)
         args = ", ".join(emit(a) for a in expr.args)
+        if guarded:
+            loc = f"{expr.span[0]}:{expr.span[1]}"
+            return f"__call({callee}, [{args}], '{loc}')"
         return f"{callee}({args})"
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
@@ -1744,41 +2031,46 @@ def _js_stmt(
     *,
     contracts=None,
     names=None,
-    result=None,
+    contract_for=None,
     pure=False,
     in_function=False,
     completion=None,
 ):
     """Convert a Thirsty-Lang statement to JS."""
-    from utf.thirsty_lang.js_host import bind_expression, collection_contract
+    from utf.thirsty_lang.js_host import bind_expression
 
     prefix = "  " * indent
     loc = f"{stmt.span[0]}:{stmt.span[1]}"
     remember = f"{completion} = " if completion is not None else ""
 
     def emit(expr):
-        return _js_expression(expr, names)
+        return _js_expression(expr, names, guarded=contracts is not None)
 
-    def scoped(body, loop_var=None, loop_binding=None):
+    def scoped(
+        body, name=None, binding=None, *, result_slot=completion, level=indent + 1
+    ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
-        if loop_var is not None:
-            child_names[loop_var] = loop_binding
-            child_contracts[loop_var] = None
+        if name is not None:
+            child_names[name] = binding
+            child_contracts[name] = None
         _js_stmt_body(
             body,
             lines,
-            indent + 1,
+            level,
             contracts=child_contracts,
             names=child_names,
-            result=result,
+            contract_for=contract_for,
             pure=pure,
             in_function=in_function,
-            completion=completion,
+            completion=result_slot,
         )
 
+    if contracts is not None:
+        lines.append(f"{prefix}__step('{loc}');")
     if completion is not None and isinstance(
-        stmt, (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt)
+        stmt,
+        (VariableDecl, IfStmt, WhileStmt, ForStmt, BlockStmt, PourStmt, SpillageStmt, CleanupStmt),
     ):
         # These statements can finish without producing a value.
         lines.append(f"{prefix}{remember}null;")
@@ -1788,15 +2080,25 @@ def _js_stmt(
         if not in_function:
             raise ValueError("JS target rejects top-level return")
         val = emit(stmt.value) if stmt.value else "null"
-        lines.append(f"{prefix}return {bind_expression(val, result, stmt.span)};")
+        lines.append(f"{prefix}return {val};")
+    elif contracts is not None and isinstance(stmt, ImportStmt):
+        binding = _js_name(stmt.alias or stmt.module_path)
+        lines.append(
+            f"{prefix}const {binding} = __importStdlib({json.dumps(stmt.module_path)});"
+        )
     elif isinstance(stmt, VariableDecl):
         # The initializer still sees the previous lexical binding.
+        if contracts is not None and stmt.init_expr is None:
+            message = json.dumps(
+                f"'strict' module requires '{stmt.name}' to be initialized"
+            )
+            lines.append(f"{prefix}if (__strict) throw new Error({message});")
         value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
         binding = _js_name(stmt.name)
         if names is not None:
             binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
             names[stmt.name] = binding
-            contracts[stmt.name] = collection_contract(stmt.var_type)
+            contracts[stmt.name] = contract_for(stmt, stmt.var_type)
         if contracts is not None and stmt.init_expr is not None:
             value = bind_expression(value, contracts.get(stmt.name), stmt.span)
         kind = "let" if stmt.is_mut else "const"
@@ -1805,15 +2107,26 @@ def _js_stmt(
         value = emit(stmt.value)
         if contracts is not None:
             value = bind_expression(value, contracts.get(stmt.target.name), stmt.span)
-        lines.append(f"{prefix}{remember}{emit(stmt.target)} = {value};")
+        target = _js_expression(stmt.target, names)
+        lines.append(f"{prefix}{remember}{target} = {value};")
+    elif (
+        contracts is not None
+        and isinstance(stmt, AssignStmt)
+        and isinstance(stmt.target, MemberAccess)
+    ):
+        member = stmt.target
+        name = json.dumps(member.member)
+        lines.append(
+            f"{prefix}{remember}__setMember({emit(stmt.value)}, {emit(member.obj)}, {name}, '{loc}');"
+        )
     elif (
         contracts is not None
         and isinstance(stmt, AssignStmt)
         and isinstance(stmt.target, Subscript)
     ):
-        target = stmt.target
+        indexed = stmt.target
         lines.append(
-            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(target.obj)}, {emit(target.index)}, '{loc}');"
+            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(indexed.obj)}, {emit(indexed.index)}, '{loc}');"
         )
     elif contracts is not None and isinstance(stmt, IfStmt):
         lines.append(f"{prefix}if (__truth({emit(stmt.condition)})) {{")
@@ -1824,7 +2137,7 @@ def _js_stmt(
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, WhileStmt):
         lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
-        lines.append(f"{prefix}  __loopStep('{loc}');")
+        lines.append(f"{prefix}  __step('{loc}');")
         scoped(stmt.body)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, ForStmt):
@@ -1832,20 +2145,59 @@ def _js_stmt(
         lines.append(
             f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
         )
-        lines.append(f"{prefix}  __loopStep('{loc}');")
+        lines.append(f"{prefix}  __step('{loc}');")
         scoped(stmt.body, stmt.variable.name, binding)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):
         lines.append(f"{prefix}{{")
         scoped(stmt)
         lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, SpillageStmt):
+        start = "try " if stmt.handlers else ""
+        lines.append(f"{prefix}{start}{{")
+        scoped(stmt.body)
+        if stmt.handlers:
+            # Match the reference interpreter: the first handler catches
+            # all ordinary failures, and its binding is local to that block.
+            name, handler = stmt.handlers[0]
+            lines.append(f"{prefix}}} catch (__caught) {{")
+            lines.append(f"{prefix}  if (__isTerminal(__caught)) throw __caught;")
+            if completion is not None:
+                lines.append(f"{prefix}  {remember}null;")
+            binding = f"__error_{stmt.span[0]}_{stmt.span[1]}"
+            if name is not None:
+                lines.append(f"{prefix}  const {binding} = __caughtValue(__caught);")
+            scoped(handler, name, binding)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, CleanupStmt):
+        skip = f"__skip_cleanup_{stmt.span[0]}_{stmt.span[1]}"
+        lines.append(f"{prefix}let {skip} = false;")
+        lines.append(f"{prefix}try {{")
+        scoped(stmt.body)
+        lines.extend(
+            [
+                f"{prefix}}} catch (__caught) {{",
+                f"{prefix}  {skip} = __isTerminal(__caught);",
+                f"{prefix}  throw __caught;",
+                f"{prefix}}} finally {{",
+                f"{prefix}  if (!{skip}) {{",
+            ]
+        )
+        # Finalizer expressions do not replace the body's implicit result.
+        scoped(stmt.finalizer, result_slot=None, level=indent + 2)
+        lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ThrowStmt):
-        lines.append(f"{prefix}throw new Error(__display({emit(stmt.value)}));")
+        lines.append(f"{prefix}__raiseGuest({emit(stmt.value)});")
     elif contracts is not None and isinstance(stmt, PourStmt):
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")
+        lines.append(
+            f"{prefix}if (__pure) throw new Error('Output effects are not allowed in a pure module');"
+        )
         lines.append(f"{prefix}__broker('check-write');")
-        lines.append(f"{prefix}__broker('write', __display({emit(stmt.value)}));")
+        lines.append(
+            f"{prefix}__broker('write', {{text: __display({emit(stmt.value)})}});"
+        )
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")
 
@@ -2251,8 +2603,13 @@ def _emit_manifest(
     context_schema_path: str | None = None,
     policy_text: str | None = None,
     guarded_js: bool = False,
+    source_root: Path | None = None,
+    source_modules=(),
+    lock_identity: str | None = None,
 ):
     """Emit governance manifest."""
+    from utf.thirsty_lang.file_output import WRITE_MODULE, WRITE_TARGET_PREFIX
+    from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.proof_obligations import extract_proof_obligations
 
     if policy_text is None:
@@ -2268,12 +2625,49 @@ def _emit_manifest(
         governance_loss=governance_loss,
     )
     if guarded_js:
+        if lock_identity is not None:
+            manifest["build"]["project_lock"] = {"integrity": lock_identity}
+        programs = (
+            (item.program for item in source_modules) if source_modules else (ast,)
+        )
+        modules = {
+            stmt.module_path
+            for program in programs
+            for stmt in program.stmts
+            if isinstance(stmt, ImportStmt)
+            and not stmt.module_path.endswith(".thirsty")
+        }
+        dependencies = {module.path: module for module in source_modules[1:]}
+        targets = set(modules)
+        if dependencies:
+            if source_root is None:
+                raise ValueError("Dependency manifest requires a source root")
+            targets.update(
+                str(source_root.joinpath(*module.parts)) for module in dependencies.values()
+            )
+            manifest["build"]["source_dependencies"] = [
+                {"path": path, "sha256": dependencies[path].digest}
+                for path in sorted(dependencies)
+            ]
         manifest["build"].update(
             artifact_governance_required=True,
             host_policy_configuration_preserved=True,
             host="node-tarl/v1",
             authority="host-asserted-subject",
-            supported_effects=[{"action": "write", "target": "stdout"}],
+            supported_effects=[
+                *({"action": "import", "target": target} for target in sorted(targets)),
+                *(
+                    {"action": "read", "target_prefix": prefix}
+                    for module, prefix in READ_TARGETS.values()
+                    if module in modules
+                ),
+                *(
+                    [{"action": "write", "target_prefix": WRITE_TARGET_PREFIX}]
+                    if WRITE_MODULE in modules
+                    else []
+                ),
+                {"action": "write", "target": "stdout"},
+            ],
             main_output_requires_stdout_permission=True,
         )
         block = module_shield(ast)

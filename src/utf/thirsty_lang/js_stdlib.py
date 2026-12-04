@@ -1,0 +1,444 @@
+"""Portable standard-library bindings for verified Node artifacts."""
+
+import json
+import math
+import re
+
+from utf.thirsty_lang.js_input import READ_TARGETS
+
+NODE_MODULES = (
+    "thirst::collections",
+    "thirst::json",
+    *(module for module, _ in READ_TARGETS.values()),
+)
+NODE_BUILTINS = {"length": "__length", "size": "__length", "push": "__push"}
+JSON_TEXT_LIMIT = 1_048_576
+JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
+JSON_INTEGER_DIGITS = 4_300
+_JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
+
+
+def _json_value(value: object, *, encode: bool) -> object:
+    """Translate exact JSON values without rounding integers or reordering maps."""
+    remaining = 100_000
+
+    def visit(item: object, depth: int) -> object:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > 64:
+            raise ValueError("JSON value exceeds the Node depth or size limit")
+        if item is None or type(item) in (bool, str):
+            return item
+        if encode:
+            if type(item) is int:
+                if not -_JSON_INTEGER_LIMIT < item < _JSON_INTEGER_LIMIT:
+                    raise ValueError(
+                        f"JSON integer exceeds the {JSON_INTEGER_DIGITS}-digit Node limit"
+                    )
+                return ["int", str(item)]
+            if type(item) is float and math.isfinite(item):
+                return ["float", repr(item)]
+            if type(item) is list:
+                return ["list", [visit(member, depth + 1) for member in item]]
+            if type(item) is dict and all(type(key) is str for key in item):
+                return [
+                    "dict",
+                    [[key, visit(member, depth + 1)] for key, member in item.items()],
+                ]
+        elif type(item) is list and len(item) == 2:
+            tag, payload = item
+            if tag == "int" and type(payload) is str:
+                if len(payload.removeprefix("-")) > JSON_INTEGER_DIGITS:
+                    raise ValueError(
+                        f"JSON integer exceeds the {JSON_INTEGER_DIGITS}-digit Node limit"
+                    )
+                if re.fullmatch(r"-?(?:0|[1-9][0-9]*)", payload):
+                    return int(payload)
+            if tag == "float" and type(payload) is str:
+                if re.fullmatch(
+                    r"-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", payload
+                ):
+                    value = float(payload)
+                    if math.isfinite(value):
+                        return value
+            if tag == "list" and type(payload) is list:
+                return [visit(member, depth + 1) for member in payload]
+            if tag == "dict" and type(payload) is list:
+                mapped: dict[str, object] = {}
+                for pair in payload:
+                    if (
+                        type(pair) is not list
+                        or len(pair) != 2
+                        or type(pair[0]) is not str
+                        or pair[0] in mapped
+                    ):
+                        raise ValueError("Invalid JSON wire dictionary entry")
+                    mapped[pair[0]] = visit(pair[1], depth + 1)
+                return mapped
+        raise ValueError("Invalid portable JSON value")
+
+    return visit(value, 0)
+
+
+GUEST_OPERATION_FAILED = 3
+
+
+class GuestOperationError(ValueError):
+    """A data failure from a valid admitted private operation."""
+
+
+def json_response(operation: str, value: object) -> bytes:
+    """Use the reference codec and return a bounded private Node reply."""
+    from utf.thirsty_lang.module_system import (
+        NO_AMBIENT_STDLIB_EXPORTS,
+        resolve_import,
+        validate_stdlib_exports,
+    )
+
+    namespace = "thirst::json"
+    codec = resolve_import(namespace)
+    validate_stdlib_exports(namespace, codec)
+    if not {"parse", "stringify"} <= NO_AMBIENT_STDLIB_EXPORTS[namespace]:
+        raise ValueError("Portable JSON requires a codec without ambient effects")
+    if type(codec) is not dict:
+        raise TypeError("reference JSON namespace unavailable")
+    if operation == "json-parse":
+        if type(value) is not str:
+            raise ValueError("invalid private JSON parse request")
+        try:
+            if len(value.encode("utf-8")) > JSON_TEXT_LIMIT:
+                raise ValueError("JSON parse requires text of at most 1 MiB")
+            result = _json_value(codec["parse"](value), encode=True)
+        except (ValueError, RecursionError) as error:
+            raise GuestOperationError(str(error)) from error
+    elif operation == "json-stringify":
+        result = codec["stringify"](_json_value(value, encode=False))
+        if len(result.encode("utf-8")) > JSON_TEXT_LIMIT:
+            raise GuestOperationError("JSON text exceeds the 1 MiB Node limit")
+    else:
+        raise ValueError("Unknown JSON operation")
+    response = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
+    if len(response) > JSON_WIRE_LIMIT:
+        raise GuestOperationError("JSON reply exceeds the Node transport limit")
+    return response
+
+
+NODE_STDLIB = r"""
+function __member(value, name, loc) {
+  if (value instanceof Map) return value.has(name) ? value.get(name) : null;
+  const declared = __enumMembers.get(value);
+  if (declared) {
+    if (!declared.variants.has(name)) throw new Error(loc + ': ' + declared.name + ' has no variant ' + name);
+    return declared.variants.get(name);
+  }
+  const nominal = __nominalValues.get(value);
+  if (nominal?.record) {
+    if (!nominal.record.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
+    return nominal.record.get(name);
+  }
+  throw new TypeError(loc + ': member access requires a dictionary, struct, or enum constructor');
+}
+function __call(fn, args, loc) {
+  if (typeof fn !== 'function') throw new TypeError(loc + ': expected a callable');
+  __step(loc);
+  if (__callDepth >= __maxCallDepth) __stop('call depth limit exceeded', loc);
+  __callDepth++;
+  try {
+    const mode = __moduleModes.get(fn);
+    return mode ? __inMode(mode[0], mode[1], () => fn(...args)) : fn(...args);
+  } finally {
+    __callDepth--;
+  }
+}
+function __stdlibFunction(fn, minimum, maximum = minimum) {
+  return __captureMode((...args) => {
+    if (args.length < minimum || args.length > maximum) throw new TypeError('Argument count mismatch');
+    return fn(...args);
+  });
+}
+function __mapping(value) {
+  if (!(value instanceof Map)) throw new TypeError('Expected a dictionary');
+  return value;
+}
+function __sequence(value) {
+  value = __immutableSequences.get(value)?.items ?? value;
+  if (!Array.isArray(value) && !(value instanceof Set)) throw new TypeError('Expected a list, tuple, bytes, or ordered set');
+  return value;
+}
+function __checkedByte(value) {
+  if (typeof value !== 'bigint' || value < 0n || value > 255n) {
+    throw new RangeError('Bytes require integers from 0 to 255');
+  }
+  return value;
+}
+function __encodeUtf8(value) {
+  if (typeof value !== 'string') throw new TypeError('encode_utf8 requires a String');
+  let size = 0;
+  for (const point of value) {
+    __step('encode_utf8');
+    const code = point.codePointAt(0);
+    if (code >= 0xd800 && code <= 0xdfff) throw new TypeError('Invalid Unicode for UTF-8 encoding');
+    size += Buffer.byteLength(point, 'utf8');
+    if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+  }
+  return __immutable('bytes', __copySequence(Buffer.from(value, 'utf8'), 'encode_utf8', BigInt));
+}
+function __decodeUtf8(value) {
+  const input = Buffer.from(__copySequence(__sequence(value), 'decode_utf8', item => Number(__checkedByte(item))));
+  const text = input.toString('utf8');
+  // Decoding must not silently substitute replacement characters. Comparing
+  // with a re-encode also preserves a leading byte order mark.
+  if (!input.equals(Buffer.from(text, 'utf8'))) throw new TypeError('Invalid UTF-8 bytes');
+  return text;
+}
+function __setKey(value) {
+  if (value === null || typeof value === 'string' || typeof value === 'bigint') return value;
+  if (typeof value === 'boolean') return BigInt(value);
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return Number.isInteger(value) ? BigInt(value) : value;
+  }
+  throw new TypeError('Expected a finite immutable scalar set member');
+}
+function __kind(value) {
+  if (value === null) return 'none';
+  if (Array.isArray(value)) return 'list';
+  if (value instanceof Map) return 'dict';
+  if (value instanceof Set) return 'set';
+  const immutable = __immutableSequences.get(value);
+  if (immutable) return immutable.kind;
+  const kinds = {bigint: 'int', number: 'float', boolean: 'bool', string: 'string', function: 'function'};
+  return kinds[typeof value] || 'object';
+}
+const __length = __stdlibFunction(value => {
+  if (typeof value === 'string') return BigInt(Array.from(value).length);
+  value = __immutableSequences.get(value)?.items ?? value;
+  if (Array.isArray(value)) return BigInt(value.length);
+  if (value instanceof Map || value instanceof Set) return BigInt(value.size);
+  throw new TypeError('length requires a string or collection');
+}, 1);
+const __push = __stdlibFunction((list, value) => {
+  if (!Array.isArray(list)) throw new TypeError('push requires a list');
+  if (list.length >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+  const contract = __contracts.get(list);
+  const append = () => list.push(value);
+  if (contract) __bindValues([[value, contract[1]]], 'push', append);
+  else append();
+  return BigInt(list.length);
+}, 2);
+function __transform(fn, values, collect) {
+  if (typeof fn !== 'function') throw new TypeError('Expected a callable');
+  for (const item of __sequence(values)) {
+    collect(__call(fn, [item], 'collection callback'), item);
+  }
+}
+function __collections() {
+  return new Map([
+    ['kind', __stdlibFunction(__kind, 1)],
+    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __copySequence(__sequence(values), 'tuple')), 0, 1)],
+    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __copySequence(__sequence(values), 'bytes', __checkedByte)), 0, 1)],
+    ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
+    ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
+    ['to_list', __stdlibFunction(values => __copySequence(__sequence(values), 'to_list'), 1)],
+    ['keys', __stdlibFunction(value => Array.from(__mapping(value).keys()), 1)],
+    ['has', __stdlibFunction((value, key) => __mapping(value).has(__stringKey(key, 'has')), 2)],
+    ['dict', __stdlibFunction((pairs = []) => {
+      const result = new Map();
+      for (const entry of __sequence(pairs)) {
+        __step('dict');
+        const tuple = __immutableSequences.get(entry);
+        const pair = tuple?.kind === 'tuple' ? tuple.items : entry;
+        if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
+        const key = __stringKey(pair[0], 'dict');
+        if (result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
+        result.set(key, pair[1]);
+      }
+      return result;
+    }, 0, 1)],
+    ['set', __stdlibFunction((values = []) => {
+      const first = new Map();
+      for (const item of __sequence(values)) {
+        __step('set');
+        const key = __setKey(item);
+        if (!first.has(key)) first.set(key, item);
+      }
+      return new Set(first.values());
+    }, 0, 1)],
+    ['map', __stdlibFunction((fn, values) => {
+      const result = [];
+      __transform(fn, values, value => result.push(value));
+      return result;
+    }, 2)],
+    ['group_by', __stdlibFunction((fn, values) => {
+      const result = new Map();
+      __transform(fn, values, (key, value) => {
+        __stringKey(key, 'group_by');
+        if (!result.has(key)) result.set(key, []);
+        result.get(key).push(value);
+      });
+      return result;
+    }, 2)],
+    ['sum', __stdlibFunction(values => {
+      let total = 0n;
+      for (const value of __sequence(values)) {
+        __step('sum');
+        if (typeof value !== 'bigint' && !(typeof value === 'number' && Number.isFinite(value))) {
+          throw new TypeError('sum requires finite Int or Float values');
+        }
+        total = __binary('+', total, value);
+        if (typeof total === 'number' && !Number.isFinite(total)) throw new RangeError('sum produced a non-finite result');
+      }
+      return total;
+    }, 1)],
+    ['sort', __stdlibFunction((values, reverse = false, key = null) => {
+      if (typeof reverse !== 'boolean') throw new TypeError('reverse must be a Bool');
+      if (key !== null && typeof key !== 'function') throw new TypeError('Expected a callable');
+      const snapshot = [];
+      for (const value of __sequence(values)) {
+        __step('sort');
+        snapshot.push(value);
+      }
+      const pairs = snapshot.map(value => {
+        if (key === null) return [value, value];
+        return [__call(key, [value], 'sort key'), value];
+      });
+      pairs.sort(([a], [b]) => {
+        __step('sort');
+        a = typeof a === 'boolean' ? BigInt(a) : a;
+        b = typeof b === 'boolean' ? BigInt(b) : b;
+        const [first, second] = reverse ? [b, a] : [a, b];
+        if (__binary('<', first, second)) return -1;
+        return __binary('<', second, first) ? 1 : 0;
+      });
+      return pairs.map(pair => pair[1]);
+    }, 1, 3)],
+  ]);
+}
+function __encodeJson(value) {
+  let remaining = 100000;
+  let wire = __jsonWireLimit;
+  const active = new Set();
+  function reserve(bytes) {
+    wire -= bytes;
+    if (wire < 0) throw new RangeError('JSON request exceeds the Node transport limit');
+  }
+  function text(value) {
+    if (typeof value !== 'string') throw new TypeError('JSON object keys must be strings');
+    // One UTF-16 unit can become a six-byte JSON escape. Reserve before encoding it.
+    reserve(6 * value.length + 2);
+    return value;
+  }
+  function visit(item, depth) {
+    if (--remaining < 0 || depth > 64) throw new RangeError('JSON value exceeds the Node depth or size limit');
+    reserve(32);  // Tag, delimiters, and separators for this value.
+    if (item === null || typeof item === 'boolean') return item;
+    if (typeof item === 'string') return text(item);
+    if (typeof item === 'bigint') {
+      if (item <= -__jsonIntegerLimit || item >= __jsonIntegerLimit) {
+        throw new RangeError('JSON integer exceeds the Node digit limit');
+      }
+      return ['int', text(String(item))];
+    }
+    if (typeof item === 'number' && Number.isFinite(item)) {
+      return ['float', text(Object.is(item, -0) ? '-0' : String(item))];
+    }
+    const tuple = __immutableSequences.get(item);
+    const items = tuple?.kind === 'tuple' ? tuple.items : item;
+    const list = Array.isArray(items);
+    if (!list && !(item instanceof Map)) throw new TypeError('Expected a JSON value');
+    if (active.has(item)) throw new TypeError('Cyclic JSON values are unsupported');
+    active.add(item);
+    const result = list ? ['list', items.map(value => visit(value, depth + 1))]
+      : ['dict', Array.from(item, ([key, value]) => [text(key), visit(value, depth + 1)])];
+    active.delete(item);
+    return result;
+  }
+  return visit(value, 0);
+}
+function __decodeJson(value) {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return value;
+  if (!Array.isArray(value) || value.length !== 2) throw new Error('Invalid JSON reply');
+  const [tag, payload] = value;
+  if (tag === 'int' && typeof payload === 'string' && /^-?(?:0|[1-9][0-9]*)$/.test(payload)) {
+    if (payload.length - (payload.startsWith('-') ? 1 : 0) <= __jsonIntegerDigits) {
+      return BigInt(payload);
+    }
+  }
+  if (tag === 'float' && typeof payload === 'string' &&
+      /^-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?$/.test(payload)) {
+    const number = Number(payload);
+    if (Number.isFinite(number)) return number;
+  }
+  if (tag === 'list' && Array.isArray(payload)) return payload.map(__decodeJson);
+  if (tag === 'dict' && Array.isArray(payload)) {
+    const result = new Map();
+    for (const entry of payload) {
+      if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || result.has(entry[0])) {
+        throw new Error('Invalid JSON dictionary reply');
+      }
+      result.set(entry[0], __decodeJson(entry[1]));
+    }
+    return result;
+  }
+  throw new Error('Invalid JSON reply');
+}
+function __json() {
+  return new Map([
+    ['parse', __stdlibFunction(value => {
+      if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > __jsonTextLimit) {
+        throw new TypeError('JSON parse requires text of at most 1 MiB');
+      }
+      return __broker('json-parse', {value});
+    }, 1)],
+    ['stringify', __stdlibFunction(value => __broker('json-stringify', {value: __encodeJson(value)}), 1)],
+    ['get', __stdlibFunction((value, key, fallback = null) => {
+      const mapping = __mapping(value);
+      __stringKey(key, 'json.get');
+      return mapping.has(key) ? mapping.get(key) : fallback;
+    }, 2, 3)],
+    ['set', __stdlibFunction((value, key, item) => {
+      __set(item, __mapping(value), key, 'json.set');
+      return value;
+    }, 3)],
+  ]);
+}
+function __readInput(op, fields) {
+  if (__pure) throw new Error('Input effects are not allowed in a pure module');
+  return __broker(op, fields);
+}
+function __files() {
+  return new Map([['read_file', __stdlibFunction((path, limit = BigInt(__inputLimit)) => {
+    if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096) {
+      throw new TypeError('Expected a relative file path');
+    }
+    if (typeof limit !== 'bigint' || limit < 0n || limit > BigInt(__inputLimit)) {
+      throw new RangeError('File read limit must be an integer from 0 to 1048576');
+    }
+    return __readInput('read-file', {value: path, limit: Number(limit)});
+  }, 1, 2)], ['write_file_atomic', __stdlibFunction((path, text) => {
+    if (__pure) throw new Error('Output effects are not allowed in a pure module');
+    if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096 ||
+        typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > __inputLimit) {
+      throw new TypeError('File output requires a relative path and bounded text');
+    }
+    return __broker('write-file', {value: path, text});
+  }, 2)]]);
+}
+function __environment() {
+  return new Map([['get', __stdlibFunction((key, fallback = '') => {
+    if (typeof key !== 'string' || key.length > 256 ||
+        typeof fallback !== 'string' || Buffer.byteLength(fallback, 'utf8') > __inputLimit) {
+      throw new TypeError('Expected an environment key and a bounded text fallback');
+    }
+    return __readInput('read-env', {value: key, fallback});
+  }, 1, 2)]]);
+}
+const __stdlib = new Map([
+  ['thirst::collections', __collections], ['thirst::json', __json],
+  ['thirst::fs', __files], ['thirst::env', __environment],
+]);
+function __importStdlib(module) {
+  if (!__stdlib.has(module)) throw new Error('Unsupported standard-library import');
+  __broker('import', {module});
+  return __stdlib.get(module)();
+}
+"""

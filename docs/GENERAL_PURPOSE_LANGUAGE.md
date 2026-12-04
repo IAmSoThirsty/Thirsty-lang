@@ -498,6 +498,8 @@ when true => DENY
 
 ```powershell
 .venv\Scripts\python.exe -m utf.thirsty_lang.cli run src/utf/examples/data_report/main.thirsty --policy report-example.tarl --authority report-reader
+thirsty build src/utf/examples/data_report/main.thirsty --target js --policy report-example.tarl
+thirsty run-js src/utf/examples/data_report/main.js --policy report-example.tarl --authority report-reader
 ```
 
 The checked-in `orders.json` is synthetic example data. The program caps its file
@@ -610,7 +612,7 @@ until their actual semantics exist. Their names do not provide protection.
 The interpreter is the reference target. JS supports checked scalar/collection
 expressions, simple declarations/assignments/returns and directly declared
 functions. Governed Node also supports `thirsty` branches, `for` and
-`refill` loops, and uncaught `throw`. The `for` loop iterates list elements,
+`refill` loops, `throw`, `spillage` handlers and `cleanup` finalizers. The `for` loop iterates list elements,
 Unicode code points in a string, and dictionary keys in insertion order. A
 dictionary may change existing values during iteration. Adding a key raises
 an error on the next advance. Branch and loop bodies have lexical scope,
@@ -618,20 +620,181 @@ and a shadowing initializer reads the enclosing binding. Without an explicit
 `return`, a function yields the value of its final statement. A branch with
 no selected body and a loop with no iterations yield `none`.
 
-The Node host allows up to 1,000,000 total loop iterations per launch, shared
-by nested loops and function calls. At the limit it refuses to enter the next
-loop body. Each `pour` checks the host policy before evaluating the output
-expression. An uncaught `throw` becomes a diagnostic on stderr.
-Other statements, imports and host calls require support before a build can
+Both hosts let `spillage { ... } error (failure) { ... }` recover from
+ordinary errors. A `throw` passes its original value to the handler.
+Ordinary host exceptions remain opaque error values with host-specific text.
+The handler runs under the same authority as the body. A `cleanup` block
+runs its `finally` body after normal completion, a return, or an ordinary
+fault. The finalizer's expression value leaves the body's implicit result
+intact. Collection return contracts are checked after finalizers, so a
+return contract failure is visible to the caller's handler. Policy denials
+and execution stops bypass handlers and guest
+finalizers. Node broker setup and protocol failures also terminate the run.
+Previously completed effects retain their outcomes.
+
+Ordinary governed Node runs share a step budget, call-depth limit, and
+elapsed-time deadline across the program and its policy subprocesses. The
+defaults are 1,000,000 steps, 64 nested calls, and 30 seconds. The host can
+override them at launch. Each `pour` checks policy before evaluating the
+output expression. See [Node execution limits](EXECUTION_CONTROL.md#governed-node-execution-limits)
+for the units and the effect boundary.
+
+Governed Node accepts top-level imports of `thirst::json`,
+`thirst::collections`, `thirst::fs` and `thirst::env`. Each import requires
+an `import` grant for its exact namespace. JSON provides `parse`,
+`stringify`, `get` and `set`. Parsing and
+rendering use the reference JSON codec through a private pipe and retain large
+integers, float identity and object key order. JSON text is limited to 1 MiB,
+with a value limit of 100,000 nodes and 64 levels of nesting. The private JSON
+transport is capped at 16 MiB. Values that exceed that budget are refused before
+the host builds the request, and the receiver bounds its read before decoding.
+Integers retain up to 4,300 decimal digits.
+
+Collections provide `map`, `group_by`, `sort`, `sum`, `set`, `dict`, `keys`,
+`has` and `kind`. Transforms preserve aliases and run callbacks under the
+same host policy. Sorting takes a shallow snapshot before calling its key
+function. Dictionaries and grouping keys use strings, and set members
+are finite immutable scalars. `length`, `size` and typed list `push` are
+available as builtins. Dictionary fields can be read with dot notation.
+
+The collections namespace also provides `tuple`, `bytes`, `to_list`,
+`encode_utf8` and `decode_utf8` on both hosts. A tuple copies the outer
+structure while retaining references to its elements. Bytes accept exact
+integers from 0 through 255. Indexed reads from bytes return integers.
+Both kinds support iteration, length, slicing, equality, ordering,
+concatenation and repetition. They reject indexed assignment. Tuple members
+can still hold mutable values under their original contracts. JSON renders
+tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
+and preserves a leading byte order mark. Node caps construction and
+repetition of tuples and bytes at 1,000,000 items. Repeat counts must fit
+the reference host's signed index range, including for empty sequences.
+Copying and codec work consume the Node execution step budget.
+
+Node provides `thirst::fs.read_file(path, max_bytes)` and
+`thirst::env.get(key, fallback)`. Reads require exact TARL targets such as
+`thirst::fs.read_file:inputs/orders.json` and `thirst::env.get:THIRSTY_REPORT_INPUT`.
+The build manifest records these read families through `target_prefix`.
+File inputs are regular UTF-8 files beneath the host's working directory.
+Use a forward-slash relative path. The read limit defaults to 1 MiB and can
+be lowered. The host opens components from held directory handles, refusing
+symlinks on Linux and reparse points on Windows. The host's working directory
+is trusted. Linux holds directory objects even when their visible names
+change, and reads the same file object it inspected. The input file owner
+controls the contents and the directory layout.
+
+Environment lookup accepts a portable variable name and a text fallback,
+which defaults to the empty string. Internal `THIRSTY_JS_` names are reserved.
+Input replies stay in the private broker pipe. Printing separately requires
+`write stdout`. Node builds that import an input namespace report failures
+without guest-supplied diagnostic text. Reads fail in a pure module.
+
+### Atomic file output
+
+On the reference and Node hosts, `thirst::fs.write_file_atomic(path, text)`
+creates a new file or replaces an existing regular file with complete UTF-8
+text. The result is the number of Unicode code points written. The output
+limit is 1 MiB of UTF-8. Use a forward-slash relative path under the host's
+working directory, with existing, exactly spelled directories. Hosts refuse
+links, reparse points, special files and names reserved for staging.
+
+A governed CLI run requires `import thirst::fs` and a `write` rule for the
+specific target. For example, `thirst::fs.write_file_atomic:results/report.txt`
+grants the named output when used as the exact `target` in an allow rule.
+Pure scopes refuse the operation, including through a callback or alias.
+The host stages and syncs the new bytes in the containing directory before
+performing a single publication. A denied or cancelled operation before
+publication leaves an existing destination intact. Concurrent creators cannot
+overwrite the winner. Replacements of the same existing name publish one
+complete file at a time.
+
+Use a host-owned directory on a supported Linux or Windows local filesystem.
+Publication installs a new file with its own metadata. Linux staging uses
+owner-only permissions, and Windows staging inherits the directory ACL.
+Restrict access to the containing directory to the writer and intended
+readers. Directory durability after power loss depends on the filesystem.
+A process terminated before acknowledgement may have published already or
+left a staging file. Inspect the output before retrying an interrupted run.
+
+Governed Node supports module-scope `struct` and `enum` declarations.
+Constructors can be called directly, through a callable alias, or with
+`new`. An enum variant belongs to its declaration even if another enum
+uses the same variant name. Enum names reserved by the reference
+representation are rejected. A struct checks every field before construction
+and checks later writes, including through `Any` aliases. Writable
+collections preserve the checked declaration identity of their elements.
+An immutable, checked constructor alias can appear in a field or
+collection type. Mutable constructor variables remain callable.
+Struct fields support scalar types, nominal types, and the governed Node
+list and string-keyed dictionary contracts. Select individual fields
+for portable output or JSON.
+
+### Local source modules on governed Node
+
+Use module-scope imports such as `import "workers/report.thirsty" as report`.
+Paths are relative to the importing source file. Use forward slashes and the
+exact file and directory names. Leading `./` and `../` are allowed if the path
+stays inside the entry source's directory. Absolute paths, symbolic links,
+reparse points and cyclic source dependencies are refused. Windows and
+Linux support this profile. A shield module must be launched as an entry
+point.
+
+The compiler reads the local sources as build inputs. It checks each source,
+records the SHA-256 of its bytes in `build.source_dependencies`, and embeds
+the checked code in the JavaScript artifact. `run-js` reads the closure again
+and verifies the whole artifact before starting Node. A dependency change,
+including a comment or line-ending change, requires rebuilding. The closure
+accepts up to 48 module initializations, 12 levels below the entry source,
+256 KiB per dependency, and 4 MiB in total counting repeated imports.
+
+Each import runs its module initializer only after the selected TARL policy
+allows `action == "import"` with the dependency's absolute source path as
+`target`. Use the native path spelling for the host running the artifact.
+Imports in a shared dependency still undergo their own policy checks. Other
+effects in the imported code retain their existing checks. A second import
+creates fresh bindings and nominal identities, as on the reference host.
+Pure and strict restrictions from the defining and calling modules apply
+through exported functions, aliases and callbacks. Imported code shares the
+entry program's Node execution limits.
+
+### Locked builds and launches
+
+From the project directory containing `thirsty.lock`, use `thirsty lock` to
+record an approved source baseline. For Node, build and launch with the
+host-selected TARL policy and the same V2 lock.
+
+```text
+thirsty lock
+thirsty build src/main.thirsty --locked --policy policy.tarl
+thirsty run-js src/main.js --locked --policy policy.tarl --authority operator
+```
+
+A locked Node build records the verified lock digest in the artifact and
+`build.project_lock`. Launch compares the artifact to a fresh compilation
+using the verified project lock. The compiler checks the exact entry and
+dependency bytes it consumes. An omitted source, a changed source or
+runtime, or a different verified lock blocks the launch before guest code
+starts. JSON whitespace and member order do not affect the lock digest.
+Regenerate the lock and rebuild after approving changes. Shield launches
+also accept `--locked` and still require a signed grant.
+
+The V2 lock binds project sources, the manifest, bundled runtime source
+and Python version. Treat the lockfile and installed runtime as trusted
+configuration. The lock does not pin the Node binary or sign the artifact.
+TARL still decides whether each effect is authorized.
+
+Other statements, namespaces and host calls require support before a build can
 emit them. LLVM's `closed-scalar-i32/v1` profile evaluates bounded closed
 expressions/local functions at build time, requires signed-i32 intermediates,
 and emits the verified constant entry result. The Int `main` binding becomes
 the process return value, subject to OS exit-code conventions; it does not
 export callable language functions. It is not a general LLVM backend. All
 targets reject uninitialized strict-mode declarations before artifact emission.
-JS and LLVM explicitly reject slice expressions before emitting an artifact
-or manifest. The interpreter and its Pyodide execution path support slices;
-the browser must load the matching source described below.
+Governed Node supports list, string, tuple and bytes slices. It uses Unicode
+code points for strings and retains the original kind of the sequence.
+Scanning text and copying selected elements consume the step budget.
+Legacy standalone JS and LLVM reject slice expressions before artifact
+emission. The Pyodide reference host requires the matching source described
+below.
 The supported build example is `src/utf/examples/compiler_scalar.thirsty`.
 Use `thirsty build app.thirsty --target js --policy policy.tarl`, then
 `thirsty run-js app.js --policy policy.tarl --authority reader`. The installed host

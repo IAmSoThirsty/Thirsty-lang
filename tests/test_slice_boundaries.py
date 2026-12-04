@@ -61,13 +61,13 @@ def block(source):
     "expression", ["values[1:3]", "values[:3]", "values[1:]", "values[::-1]"]
 )
 @pytest.mark.parametrize("backend", [cli._transpile_to_js, cli._transpile_to_llvm_ir])
-def test_compilers_explicitly_reject_slices(expression, backend):
+def test_legacy_compilers_explicitly_reject_slices(expression, backend):
     with pytest.raises(ValueError, match="target does not support SliceExpr"):
         backend(parse("drink main = " + expression))
 
 
 @pytest.mark.parametrize("target", ["js", "llvm-ir"])
-def test_slice_build_rejection_emits_no_artifact_or_manifest(target, tmp_path):
+def test_legacy_slice_rejection_emits_no_artifact_or_manifest(target, tmp_path):
     source = tmp_path / "slice.thirsty"
     source.write_text(
         "drink values = [1, 2, 3]\ndrink main = values[1:]", encoding="utf-8"

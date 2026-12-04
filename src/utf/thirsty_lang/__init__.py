@@ -124,7 +124,7 @@ try:
 
     __version__ = _version("thirsty-lang")
 except Exception:
-    __version__ = "0.9.2"  # fallback
+    __version__ = "0.9.3"  # fallback
 __all__ = [
     "Token",
     "TokenType",

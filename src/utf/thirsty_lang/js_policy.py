@@ -1,13 +1,18 @@
-"""Canonical stdout capability adapter for the governed JavaScript host.
+"""Canonical stdout and import checks for the governed JavaScript host.
 
 The host sends one UTF-8 JSON request per process. A bind validates the policy
 and asserted subject, check-write requests permission, and write requests it
-again immediately before publishing UTF-8 bytes to stdout.
+again immediately before publishing UTF-8 bytes to stdout. JSON operations
+send their results over a pipe read by the verified Node host.
 """
 
 from __future__ import annotations
 
+import json
+import os
 import sys
+from pathlib import Path
+from time import monotonic_ns
 from typing import BinaryIO, TextIO
 
 from utf.tarl.broker import CapabilityBroker, CapabilityDenied
@@ -15,6 +20,27 @@ from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
+from utf.thirsty_lang.file_output import (
+    WRITE_MODULE,
+    WRITE_TARGET_PREFIX,
+    output_parts,
+    write_file_atomic,
+)
+from utf.thirsty_lang.js_input import (
+    READ_TARGETS,
+    environment_key,
+    file_parts,
+    read_file,
+    read_limit,
+    text_input,
+)
+from utf.thirsty_lang.js_stdlib import (
+    GUEST_OPERATION_FAILED,
+    JSON_WIRE_LIMIT,
+    NODE_MODULES,
+    GuestOperationError,
+    json_response,
+)
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 
 _FIELDS = {
@@ -34,6 +60,12 @@ _STATIC_FUNCTIONS = {
     "ENDS_WITH",
     "MATCHES",
 }
+_JSON_OPS = ("json-parse", "json-stringify")
+_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS, "write-file")
+
+
+class _OutputDeadline(TimeoutError):
+    """Execution expired before a staged file could be published."""
 
 
 class _DelimitedExpression(SafeExpr):
@@ -131,29 +163,104 @@ def validate_js_policy(policy_text: str) -> None:
     parse_js_policy(policy_text)
 
 
-def _serve(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO) -> int:
+def _serve(
+    stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, *, private_json: bool = False
+) -> int:
+    deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
+
+    def expired() -> bool:
+        if deadline and monotonic_ns() >= deadline:
+            print("execution stopped: Node deadline exceeded", file=stderr)
+            return True
+        return False
+
+    if expired():
+        return 124
     try:
-        request = load_context_json(stdin.read().decode("utf-8"))
+        raw = stdin.read(JSON_WIRE_LIMIT + 1) if private_json else stdin.read()
+        if private_json and len(raw) > JSON_WIRE_LIMIT:
+            raise ValueError("JSON request exceeds the Node transport limit")
+        request = load_context_json(raw.decode("utf-8"))
         if type(request) is not dict:
             raise ValueError("expected an object")
         op = request.get("op")
         keys = {"op", "policy", "authority"}
         if op == "write":
             keys.add("text")
-        if op not in ("bind", "check-write", "write") or set(request) != keys:
-            raise ValueError("unexpected stdout broker request")
+        elif op in ("import", "source-import"):
+            keys.add("module")
+        elif private_json:
+            keys.add("value")
+            if op == "read-file":
+                keys.add("limit")
+            elif op == "read-env":
+                keys.add("fallback")
+            elif op == "write-file":
+                keys.add("text")
+        allowed = (
+            _PRIVATE_OPS
+            if private_json
+            else ("bind", "check-write", "write", "import", "source-import")
+        )
+        if op not in allowed or set(request) != keys:
+            raise ValueError("unexpected Node broker request")
         authority = request["authority"]
         if type(authority) is not str or not authority.strip():
             raise ValueError("a nonblank host authority is required")
         authority.encode("utf-8")
         output = b""
+        action, target = "write", "stdout"
+        operation_module = None
+        parts: tuple[str, ...] = ()
+        limit = 0
+        env_key = fallback = ""
         if op == "write":
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
             output = request["text"].encode("utf-8") + b"\n"
+        elif op == "import":
+            module = request["module"]
+            if type(module) is not str or module not in NODE_MODULES:
+                raise ValueError("unexpected standard-library import")
+            action, target = "import", module
+        elif op == "source-import":
+            root = os.environ.get("THIRSTY_JS_SOURCE_ROOT")
+            module = request["module"]
+            parts = file_parts(module)
+            if (
+                not root
+                or not Path(root).is_absolute()
+                or not module.endswith(".thirsty")
+            ):
+                raise ValueError("unexpected local source import")
+            # This request addresses embedded, already verified bytes. Do not
+            # resolve or reopen the guest file after comparing the artifact.
+            action, target = "import", str(Path(root).joinpath(*parts))
+        elif op in _JSON_OPS:
+            action, target = "import", "thirst::json"
+        elif op in READ_TARGETS:
+            operation_module, prefix = READ_TARGETS[op]
+            action = "read"
+            if op == "read-file":
+                parts = file_parts(request["value"])
+                limit = read_limit(request["limit"])
+                target = prefix + "/".join(parts)
+            else:
+                env_key = environment_key(request["value"])
+                fallback = text_input(request["fallback"])
+                target = prefix + env_key
+        elif op == "write-file":
+            try:
+                relative = "/".join(output_parts(request["value"]))
+                file_text = text_input(request["text"])
+            except ValueError:
+                print("Invalid file output path or text", file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = WRITE_MODULE
+            target = WRITE_TARGET_PREFIX + relative
         policy = parse_js_policy(request["policy"])
     except (ValueError, RecursionError, SafeExpr.ParseError):
-        print("Invalid governed stdout broker setup", file=stderr)
+        print("Invalid governed Node broker setup", file=stderr)
         return 1
 
     runtime = TarlRuntime(policy)
@@ -165,17 +272,60 @@ def _serve(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO) -> int:
         if op == "bind":
             return 0
         try:
-            broker.require("write", "stdout")
+            if operation_module is not None:
+                broker.require("import", operation_module)
+            broker.require(action, target)
         except CapabilityDenied as denial:
+            denied_action, denied_target = denial.action, denial.target
             print(
-                f"Governance denied: write stdout ({denial.decision.verdict.value})",
+                f"Governance denied: {denied_action} {denied_target} ({denial.decision.verdict.value})",
                 file=stderr,
             )
             return 2
         except Exception:
-            print("Governance denied: stdout policy evaluation failed", file=stderr)
+            print(f"Governance denied: {action} policy evaluation failed", file=stderr)
             return 2
-        if op == "write":
+        if expired():
+            return 124
+        if op in _JSON_OPS:
+            try:
+                output = json_response(op, request["value"])
+            except GuestOperationError as error:
+                print(f"JSON operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+            except (TypeError, ValueError, RecursionError):
+                print("Invalid governed Node JSON operation", file=stderr)
+                return 1
+        elif op in READ_TARGETS:
+            try:
+                data = (
+                    read_file(parts, limit)
+                    if op == "read-file"
+                    else os.environ.get(env_key, fallback)
+                )
+                output = json.dumps(text_input(data), ensure_ascii=True).encode("ascii")
+            except (OSError, ValueError):
+                print("Governed Node input read failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == "write-file":
+
+            def before_publish():
+                if expired():
+                    raise _OutputDeadline
+
+            try:
+                count = write_file_atomic(
+                    relative, file_text, before_publish=before_publish
+                )
+            except _OutputDeadline:
+                return 124
+            except (OSError, ValueError):
+                print("Governed Node file publication failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+            output = str(count).encode("ascii")
+        if op == "write" or private_json:
+            if expired():
+                return 124
             stdout.write(output)
             stdout.flush()
         return 0
@@ -185,7 +335,15 @@ def _serve(stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO) -> int:
 
 def main() -> int:
     try:
-        return _serve(sys.stdin.buffer, sys.stdout.buffer, sys.stderr)
+        arguments = sys.argv[1:]
+        if arguments not in ([], ["--private-json"]):
+            raise ValueError("unknown Node broker mode")
+        return _serve(
+            sys.stdin.buffer,
+            sys.stdout.buffer,
+            sys.stderr,
+            private_json=bool(arguments),
+        )
     except Exception:
         print("Governed stdout broker failed", file=sys.stderr)
         return 1

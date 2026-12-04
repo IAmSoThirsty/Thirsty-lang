@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.3] - 2026-12-04
+
+Development commits 11–20 after 0.9.1, ending at `68f32d7462ef137a798d892c858153171f2eb034`. Local release tag `pypi-v0.9.3`.
+
+- Add governed Node standard-library imports (`dff6dd354120`)
+- Add governed Node file and environment input (`0f8de0dc84e4`)
+- Bound ordinary governed Node execution (`2b81bfb5c041`)
+- Support portable slices in governed Node (`b829caad0d85`)
+- Add immutable tuple and byte sequences to governed Node (`0ad579e1a324`)
+- Add governed recovery with terminal denial and stop (`fb5b678fb8f2`)
+- Add checked structs and enums to governed Node (`04c0f914f6c9`)
+- Compile and govern local source modules on Node (`865b14acea25`)
+- Bind governed Node artifacts to verified project locks (`69ba6efbcd59`)
+- Add governed atomic UTF-8 file output on both hosts (`68f32d7462ef`)
+
 ## [0.9.2] - 2026-12-04
 
 Development commits 1–10 after 0.9.1, ending at `492ea06f3c7db9159621dc309642101ad3c7994d`. Local release tag `pypi-v0.9.2`.

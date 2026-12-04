@@ -58,6 +58,30 @@ SELECTIONS = [
 ]
 
 
+@pytest.mark.parametrize("name", ["mro", "__proto__", "_ignore_", "__init__"])
+def test_reserved_enum_metadata_cannot_silently_become_a_variant(name):
+    errors = check_ast(parse(f"enum State {{ {name} }}"))
+    assert any("invalid variant name" in error.message for error in errors)
+
+
+@pytest.mark.parametrize("annotation", ["Alias", "Reservoir[Alias]"])
+def test_mutable_constructor_alias_cannot_change_an_annotation_through_any(annotation):
+    source = (
+        "struct Row { value: Int }\n"
+        "struct Other { value: Int }\n"
+        "drink mut Alias = Row\n"
+        "drink replacement: Any = Other\n"
+        "Alias = replacement\n"
+        f"struct Batch {{ item: {annotation} }}\n"
+    )
+    errors = check_ast(parse(source))
+    assert any("immutable constructor alias" in error.message for error in errors)
+    # Constructor variables can still be called without serving as type names.
+    assert not check_ast(
+        parse("struct Row { value: Int }\ndrink mut Alias = Row\nAlias(1)")
+    )
+
+
 @pytest.mark.parametrize("declaration,name,instance", NOMINALS)
 def test_declaration_expression_and_instance_annotation_have_distinct_types(
     declaration, name, instance

@@ -212,9 +212,12 @@ static `Any`. Annotated reservoir checks inspect every source literal element
 through a slice, even when its bounds appear to exclude an invalid element;
 the checker does not execute bounds.
 
-JS/LLVM builds reject slices before artifact emission. Pyodide uses the
-interpreter semantics but still requires a distribution matching the current
-source fingerprint; published 0.9.0 is not that post-release runtime. Shadow
+At M3.1, JS and LLVM rejected slices before artifact emission. Governed Node
+now supports list, string, tuple and bytes slices, including shared nested
+elements and Unicode code points. Legacy standalone JS and LLVM still reject
+slices.
+Pyodide uses the interpreter semantics and requires a distribution matching
+the current source fingerprint. Shadow
 structural/effect traversal includes every slice operand, while symbolic and
 sampled semantic analysis abstain. Unknown AST subclasses cannot gain proof
 or compiled output by inheriting from an accepted node.
@@ -428,7 +431,7 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |
 | M2: usable data/application foundation | M1; collections, dictionary literals, enums/structs, binary/text conversion, real bounded network, practical application example | End-to-end .thirsty programs, malformed data controls, capability denial before effect, cleanup on failures |
 | M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators/comprehensions, protocols/generics, diagnostics and debugger | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
-| M4: one complete portable execution target | M3; typed/effect-aware IR, reference semantics, resource accounting, cancellation, scheduler ownership and deterministic teardown | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
+| M4: one complete portable execution target | M3; typed/effect-aware IR, reference semantics, resource accounting, cancellation, scheduler ownership and deterministic teardown. Ordinary governed Node runs now have host-selected step, call-depth and elapsed-time limits, including teardown of their policy subprocesses. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
 | M5: practical standard library and interoperability | M3-M4; paths and atomic I/O, decimal/statistics/date/time, async streams, TLS/DNS, serialization schemas, constrained Python/FFI adapter | Real integration fixtures; permission and error tests; defined ownership/encoding/cancellation across every foreign boundary |
 | M6: distribution and ecosystem | M4-M5; package identity, artifact signatures, resolver constraints, transitive lock graph, isolated dependency builds, language server and documentation tooling | Reproducible clean installation, offline locked operation, malicious package tests, upgrade/rollback compatibility corpus |
 | M7: sustained usefulness | M2 onward; CLI automation, report processing, small local services, database programs and package consumers | Maintained applications; published reproducible benchmarks with workload/hardware/version data; compatibility policy |
@@ -442,10 +445,43 @@ The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid
 mutation, static rejection and runtime rejection through an `Any` alias. The
 portable control-flow fixtures exercise conditional validation, scoped mutation,
-bounded iteration and uncaught errors. They also verify stdout denial inside a
-branch. The data-report workload still needs governed Node imports, standard
-library calls, JSON parsing and policy-controlled file reads before it can run on
-both hosts.
+bounded iteration and uncaught errors. The recovery fixtures check typed
+thrown values, cleanup after ordinary failures, and propagation of policy
+denials and execution stops across both handlers and finalizers. The flow
+fixtures also verify stdout denial inside a branch. The installed verifier runs the unchanged data-report entry point on
+both hosts with governed file and environment reads. It covers the default
+input, an alternative input with a separate read grant, and denial of file
+access and stdout. The Node reader uses held handles and refuses symlinks and
+reparse points inside the host-selected working directory. Portable slice
+checks compare both hosts for signed strides, Unicode, shallow aliases and
+policy denial during a bound. The binary-record fixture exercises immutable
+tuples, byte ranges, strict UTF-8 conversions, tuple serialization and a
+denied collections import. The Node runtime charges sequence copying and
+encoding to the same step budget as the surrounding code. The nominal
+record fixtures use module-scope structs, enums and constructor aliases
+with the same checked fields on both hosts. They exercise writes through
+`Any`, declaration identity in shared collections, and stdout denial.
+
+
+The governed Node compiler supports module-scope local source imports on
+Windows and Linux. It verifies the complete source closure at launch and
+checks each local import before initializing the module. The closure tests
+cover independent import state and nominal identities, caller and definer
+restrictions, transitive import denial, and dependency modification after
+build. Dynamic source imports, package and dependency management, and
+separate policy bindings for individual Node modules remain open.
+
+The reference and Node launchers accept the same V2 project lock. Node
+builds can bind the lock into the verified artifact. Locked launches
+refuse missing or changed source inputs and a different lock before
+execution, while each effect still requires TARL authorization. Signed
+release artifacts, remote resolution, and a pinned Node toolchain remain
+part of later distribution work.
+
+The reference and Node hosts publish bounded UTF-8 output through
+`thirst::fs.write_file_atomic`. Policy authorizes the exact output target.
+Tests cover preserving an existing file on denial, cancellation and failed
+staging, and concurrent creation without overwriting a successful publisher.
 
 ## Distinctive security features worth pursuing
 
@@ -454,9 +490,9 @@ They need concrete syntax/semantics and tests before being advertised as feature
 
 The first [stdout shield milestone](DEFENSIVE_COMPARTMENTS.md#running-the-first-milestone)
 ships in 0.9.1 on the reference and Node hosts. Local development adds a durable
-stdout grant ledger shared by both hosts across restarts. External operator
-control, run-generation invalidation, required audit under failure and OS
-isolation remain open.
+stdout grant ledger shared by both hosts across restarts and independent
+operator stop for new stdout dispatches. Run-generation invalidation,
+required audit under failure and OS isolation remain open.
 
 1. **Effect types and capability attenuation.** Build on implemented runtime
    gates and pure-call propagation. A function declares read/write/network/execute
