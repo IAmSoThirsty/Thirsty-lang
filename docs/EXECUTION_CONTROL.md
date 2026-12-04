@@ -365,9 +365,8 @@ second module header also requires a cleared session.
 
 ## Concrete boundaries still requiring work
 
-- Lexer, parser, checker, and source-loading allocations do not share a complete
-  frontend budget. Imported parsing occurs within an elapsed logical run but is
-  not individually preemptible or charged by every parser operation.
+- Frontend limits bound each source unit. They do not enforce a hard aggregate
+  time or memory budget for a full import graph or interrupt a blocking file read.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.
@@ -397,6 +396,30 @@ second module header also requires a cleared session.
   active run counter. Use public entrypoints and `close()` for the documented
   contract; this implementation is not isolation from its embedding Python host.
 - Separate host runs and independent interpreter graphs have separate budgets.
+
+## Frontend source limits
+
+The frontend admits up to 1,048,576 raw UTF-8 bytes per source file before
+decoding or normalizing newlines. This covers entry files, reference source
+imports, lock source verification, formatting and proof commands. Node retains
+its 256 KiB per-dependency and locked-read ceiling and its separate import-graph
+limits. Locked imports verify the original bytes before normalizing newlines.
+The standalone lexer applies the same UTF-8 byte ceiling to in-memory source.
+
+The lexer allows 65,536 tokens before EOF, including statement separators.
+The parser allows 48 active nested grammar frames. Before recursive downstream
+analysis, the frontend checks a maximum of 64 structural levels and 65,536 AST
+nodes. A flat operator or member chain can exceed the tree limit even if its
+grammar depth stays low. The lexer, parser and checker each stop at the first
+attempt to report more than 64 diagnostics in that pass.
+
+Applying a frontend limit produces an E902 diagnostic during analysis and
+discards an over-limit parse. Oversized files are rejected during loading. In
+either case both hosts reject the source before executing any of its statements.
+A reference importer can retain effects that completed before the import. The
+formatter and compiler reject the input before replacing their output. The REPL also
+checks its accumulated declarations against the AST limits. Use `.clear` to
+start a fresh session when the retained declarations reach those limits.
   Process-wide quotas, authenticated closure/capture provenance, rollback,
   deterministic replay, and equivalent limits for every backend remain open.
 

@@ -5,6 +5,9 @@ and "did you mean?" suggestions within edit distance 3.
 """
 
 import json
+from collections.abc import Callable
+from functools import wraps
+from typing import Concatenate, ParamSpec, TypeVar
 
 from utf.thirsty_lang.ast import (
     ArmorExpr,
@@ -77,6 +80,13 @@ from utf.thirsty_lang.ast import (
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import MAX_EFFECTS, Effect, checked_effects
+from utf.thirsty_lang.source_limits import (
+    MAX_SOURCE_TOKENS,
+    MAX_SYNTAX_DEPTH,
+    BoundedDiagnostics,
+    SourceLimitError,
+    check_ast_bounds,
+)
 from utf.thirsty_lang.token import KEYWORDS, Token, TokenType
 
 
@@ -98,7 +108,31 @@ def _edit_distance(s1: str, s2: str) -> int:
 
 def _nearest_match(name: str, candidates: list[str], max_dist: int = 3) -> list[str]:
     """Find all candidates within edit distance max_dist of name."""
-    return [c for c in candidates if _edit_distance(name, c) <= max_dist]
+    return [
+        c
+        for c in candidates
+        if abs(len(name) - len(c)) <= max_dist and _edit_distance(name, c) <= max_dist
+    ]
+
+
+P = ParamSpec("P")
+T = TypeVar("T")
+
+
+def _nested_syntax(
+    method: Callable[Concatenate["Parser", P], T],
+) -> Callable[Concatenate["Parser", P], T]:
+    @wraps(method)
+    def bounded(self: "Parser", /, *args: P.args, **kwargs: P.kwargs) -> T:
+        if self._syntax_depth == MAX_SYNTAX_DEPTH:
+            raise SourceLimitError(f"syntax exceeds {MAX_SYNTAX_DEPTH} nesting levels")
+        self._syntax_depth += 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            self._syntax_depth -= 1
+
+    return bounded
 
 
 class Parser:
@@ -109,12 +143,37 @@ class Parser:
         self.current = 0
         self._loop_depth = 0
         self._generator_body = False
-        self.errors: list[Diagnostic] = [
-            error for token in tokens for error in token.lexical_errors
-        ]
+        self._syntax_depth = 0
+        self.errors: list[Diagnostic] = BoundedDiagnostics()
 
     def parse(self) -> Program:
         """Parse the token stream into a Program AST."""
+        try:
+            if len(self.tokens) > MAX_SOURCE_TOKENS + 1:
+                raise SourceLimitError(f"source exceeds {MAX_SOURCE_TOKENS} tokens")
+            if not self.tokens or self.tokens[-1].type != TokenType.EOF:
+                span = (1, 1, 1, 1)
+                self.errors.append(
+                    make_error("E901", span=span, detail="Expected an EOF token")
+                )
+                return Program(stmts=[], span=span, parse_failed=True)
+            self.errors.extend(
+                error for token in self.tokens for error in token.lexical_errors
+            )
+            program = self._parse_program()
+            check_ast_bounds(program)
+            return program
+        except (SourceLimitError, RecursionError) as error:
+            detail = (
+                str(error)
+                if isinstance(error, SourceLimitError)
+                else "parser recursion limit"
+            )
+            span = self._current_span() if self.tokens else (1, 1, 1, 1)
+            self.errors = [make_error("E902", span=span, detail=detail)]
+            return Program(stmts=[], span=span, parse_failed=True)
+
+    def _parse_program(self) -> Program:
         header = self._parse_module_header()
         stmts = []
         while not self._is_at_end():
@@ -124,6 +183,8 @@ class Parser:
                     stmts.append(stmt)
                 else:
                     self._advance()  # Skip unrecognized
+            except (SourceLimitError, RecursionError):
+                raise
             except Exception as e:
                 self.errors.append(
                     make_error("E901", span=self._current_span(), detail=str(e))
@@ -351,6 +412,7 @@ class Parser:
         )
         return ExprStmt(expr=expr, span=self._span(start))
 
+    @_nested_syntax
     def _parse_block(
         self, *, loop_depth: int | None = None, generator: bool | None = None
     ) -> BlockStmt:
@@ -468,6 +530,7 @@ class Parser:
         self._match(TokenType.SEMICOLON)
         return SipStmt(target=target, span=self._span(start))
 
+    @_nested_syntax
     def _parse_if_stmt(self) -> IfStmt:
         start = self._advance()  # thirsty
         self._expect(TokenType.LPAREN, "E901", detail="Expected '(' after 'thirsty'")
@@ -733,6 +796,7 @@ class Parser:
             span=self._span(start),
         )
 
+    @_nested_syntax
     def _parse_type_name(self) -> str:
         token = self._expect(TokenType.IDENTIFIER, "E901", detail="Expected type name")
         name = token.lexeme
@@ -1063,12 +1127,14 @@ class Parser:
 
     # === Expression Parsing with Precedence ===
 
+    @_nested_syntax
     def _parse_expr(self, precedence: int = 0) -> Expr:
         """Parse expression with Pratt-style precedence climbing."""
         prefix = self._parse_prefix()
         if prefix is None:
             t = self._peek()
-            msg = f"Unexpected token: {t.type.name} ('{t.lexeme}')"
+            lexeme = t.lexeme if len(t.lexeme) <= 80 else t.lexeme[:80] + "..."
+            msg = f"Unexpected token: {t.type.name} ('{lexeme}')"
             # Check "did you mean?" for identifiers
             if t.type == TokenType.IDENTIFIER:
                 suggestions = _nearest_match(t.lexeme, list(KEYWORDS.keys()))

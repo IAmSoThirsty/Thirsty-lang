@@ -65,6 +65,11 @@ from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
+from utf.thirsty_lang.source_limits import (
+    check_source_text,
+    normalize_source,
+    read_source_text,
+)
 from utf.thirsty_lang.token import TokenType
 
 if TYPE_CHECKING:
@@ -590,8 +595,9 @@ def _lex_parse_check(
 ):
     """Lex, parse and check a source file."""
 
-    with open(file_path, encoding="utf-8") as f:
-        return _check_source(f.read(), mode=mode, effect_warnings=effect_warnings)
+    return _check_source(
+        read_source_text(file_path), mode=mode, effect_warnings=effect_warnings
+    )
 
 
 def _check_source(source, *, mode=None, effect_warnings=False):
@@ -600,7 +606,8 @@ def _check_source(source, *, mode=None, effect_warnings=False):
     from utf.thirsty_lang.lexer import Lexer
     from utf.thirsty_lang.parser import Parser
 
-    source = source.replace("\r\n", "\n").replace("\r", "\n")
+    check_source_text(source)
+    source = normalize_source(source)
     lexer = Lexer(source)
     tokens = lexer.lex()
 
@@ -801,8 +808,7 @@ result
             if locked_imports is not None:
                 source = locked_imports.read_source(file_path)
             else:
-                with open(file_path, encoding="utf-8") as f:
-                    source = f.read()
+                source = read_source_text(file_path)
         except (OSError, UnicodeError, ValueError, ImportError) as exc:
             print(f"Error: cannot load source: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -1209,8 +1215,7 @@ def cmd_fmt(args):
             print(f"Error: File not found: {file_path}", file=sys.stderr)
             continue
 
-        with open(file_path, encoding="utf-8") as f:
-            source = f.read()
+        source = read_source_text(file_path)
 
         lexer = Lexer(source)
         tokens = lexer.lex()
@@ -3511,8 +3516,7 @@ def _proof_report(args, require_policy: bool) -> tuple[dict, list]:
         print("Error: --policy is required", file=sys.stderr)
         sys.exit(1)
     policy_text = _read_optional_policy(policy_path)
-    with open(args.file, encoding="utf-8") as f:
-        source = f.read()
+    source = read_source_text(args.file)
     lexer = Lexer(source)
     parser = Parser(lexer.lex())
     ast = parser.parse()

@@ -294,7 +294,26 @@ class Checker:
 
     def check_all(self, ast: Program) -> list[Diagnostic]:
         """Type-check an entire Program AST."""
-        self.errors = []
+        from utf.thirsty_lang.source_limits import (
+            BoundedDiagnostics,
+            SourceLimitError,
+            check_ast_bounds,
+        )
+
+        self.errors = BoundedDiagnostics()
+        try:
+            check_ast_bounds(ast)
+            return self._check_all(ast)
+        except (SourceLimitError, RecursionError) as error:
+            detail = (
+                str(error)
+                if isinstance(error, SourceLimitError)
+                else "checker recursion limit"
+            )
+            self.errors = [make_error("E902", span=ast.span, detail=detail)]
+            return self.errors
+
+    def _check_all(self, ast: Program) -> list[Diagnostic]:
         self.scope.assumptions.clear()
         self._literal_shapes.clear()
         self._assigned.clear()

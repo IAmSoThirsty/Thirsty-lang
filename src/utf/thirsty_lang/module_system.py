@@ -23,6 +23,13 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_write,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
+from utf.thirsty_lang.source_limits import (
+    SourceLimitError,
+    normalize_source,
+    read_source_bytes,
+    read_source_stream,
+    read_source_text,
+)
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, unfold
 
 # Module cache: store resolved modules by import path
@@ -1858,11 +1865,11 @@ class LockedImports:
         expected = self.source_integrity(candidate)
         name = candidate.relative_to(self.root).as_posix()
         try:
-            content = candidate.read_bytes()
+            content = read_source_bytes(candidate)
             if content_integrity(content) != expected:
                 raise ImportError(f"Lockfile integrity check failed: '{name}' changed")
-            return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
-        except (OSError, UnicodeError) as exc:
+            return normalize_source(content.decode("utf-8"))
+        except (OSError, UnicodeError, SourceLimitError) as exc:
             raise ImportError(f"Cannot read locked source '{name}': {exc}") from exc
 
     def verify_stdlib(self, path_str: str) -> None:
@@ -1882,10 +1889,10 @@ def read_guarded_source(path: Path, expected_digest: str | None) -> str:
     from utf.thirsty_lang.package_manager import content_integrity
 
     with open_canonical_input(str(path)) as stream:
-        content = stream.read()
+        content = read_source_stream(stream)
     if expected_digest is not None and content_integrity(content) != expected_digest:
         raise ImportError(f"Lockfile integrity check failed: '{path.name}' changed")
-    return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+    return normalize_source(content.decode("utf-8"))
 
 
 def check_lock_integrity(dep_name: str, dep_version: str, lock: dict) -> bool:
@@ -1948,8 +1955,7 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
         if lock_context:
             source = lock_context.read_source(path_str)
         else:
-            with open(path_str, encoding="utf-8") as f:
-                source = f.read()
+            source = read_source_text(path_str)
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:

@@ -116,6 +116,7 @@ from utf.thirsty_lang.mutable_contracts import (
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, repeat_sequence, set_index
+from utf.thirsty_lang.source_limits import read_source_text
 from utf.thirsty_lang.stdin_input import read_stdin_line
 from utf.thirsty_lang.stdout_audit import (
     PublicationDispatch,
@@ -1665,7 +1666,7 @@ class Interpreter:
                 if any(candidate != source for candidate in checked_sources[1:]):
                     raise ImportError("active import locks disagree about source bytes")
             else:
-                source = self._invoke(source_path.read_text, encoding="utf-8")
+                source = self._invoke(read_source_text, source_path)
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:
