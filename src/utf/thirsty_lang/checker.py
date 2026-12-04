@@ -94,6 +94,7 @@ from utf.thirsty_lang.flow_facts import (
     merge_facts,
 )
 from utf.thirsty_lang.generator_support import generator_paths
+from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -1499,6 +1500,18 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == GRAPHEME_MODULE:
+            descriptor = ModuleType(
+                GRAPHEME_MODULE,
+                {
+                    "split": FunctionType(
+                        [StringType()], ReservoirType(StringType()), effects=frozenset()
+                    ),
+                    "count": FunctionType(
+                        [StringType()], IntType(), effects=frozenset()
+                    ),
+                },
+            )
         elif stmt.module_path == RANGE_MODULE:
             descriptor = ModuleType(
                 RANGE_MODULE,

@@ -1332,6 +1332,14 @@ Store the checkpoint outside the runtime host's silent rewrite authority. A
 locally re-linked truncated database cannot be detected without a trusted
 external head.
 
+### Unicode grapheme clusters
+
+On both the reference and governed Node hosts, import `thirst::grapheme`
+to split or count Unicode 17.0 extended grapheme clusters. The import
+requires TARL admission. Grapheme splitting preserves the exact input
+characters. String indices and lengths continue to use scalar values.
+[Namespace reference](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
+
 ## 13. Hardened policy operation
 
 ### 13.1 Trust roots

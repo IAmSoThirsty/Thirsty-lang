@@ -2573,6 +2573,41 @@ They refuse more than 30 consecutive nonstarters after the chosen
 decomposition to bound canonical reordering work.
 
 
+### Unicode grapheme clusters
+
+Use the `thirst::grapheme` namespace to work with Unicode extended grapheme
+clusters, including combining-letter sequences, Hangul, regional flags,
+Indic conjuncts, and emoji joined with a zero-width joiner.
+
+~~~thirsty
+import "thirst::grapheme" as grapheme
+drink total: Int = grapheme.count("é👩‍👩‍👧‍👦🇺🇸")
+drink parts: Reservoir[String] = grapheme.split("é👩‍👩‍👧‍👦🇺🇸")
+~~~
+
+The example counts three clusters. Split returns the original spelling of
+each cluster, in order. Empty input yields zero or an empty list. Both
+operations accept at most 1 MiB of well-formed UTF-8 text and charge one
+step per block of up to 256 Unicode scalars scanned. Split limits the
+result to 65,536 parts. Count processes the same boundaries without
+building a list and accepts inputs containing more clusters.
+
+The policy must allow the `thirst::grapheme` import. The namespace can be
+used in functions with an empty effect bound after import. Node invokes
+the same segmentation implementation through the import-authorized
+private broker. Existing String length, indexing and slicing retain
+their scalar semantics.
+
+Thirsty-Lang uses the Unicode 17.0 default extended boundary rules on both
+hosts. The vendored tables are regenerated from the three distribution
+files accepted by `scripts/build_grapheme_tables.py`. That script checks
+their SHA-256 hashes. The test suite checks all 766 cases from the official
+17.0.0 GraphemeBreakTest. The Unicode data license is included in the
+source and wheel.
+[Unicode 17 rule specification](https://www.unicode.org/reports/tr29/tr29-47.html) ·
+[Unicode 17 data](https://www.unicode.org/Public/17.0.0/ucd/) ·
+[Unicode data license](https://www.unicode.org/license.txt)
+
 ### Calendar dates and UTC timestamps
 
 On the reference and governed Node hosts, `thirst::time` provides

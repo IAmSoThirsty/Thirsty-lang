@@ -20,6 +20,8 @@ from utf.thirsty_lang.js_generators import (
     GENERATOR_RUNTIME,
     GENERATOR_TERMINAL_HOOKS,
 )
+from utf.thirsty_lang.js_grapheme import REPLY_OPS, REPLY_TYPES
+from utf.thirsty_lang.js_grapheme import RUNTIME as GRAPHEME_RUNTIME
 from utf.thirsty_lang.js_input import DIRECTORY_ENTRY_LIMIT, INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_sqlite_snapshot import SQLITE_SNAPSHOT_RUNTIME
@@ -218,6 +220,7 @@ def host_prelude(
     strict: bool = False,
     csv: bool = False,
     crypto: bool = False,
+    graphemes: bool = False,
     bytes_contracts: bool = False,
     tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
@@ -252,6 +255,8 @@ def host_prelude(
                 else ""
             ),
         )
+        .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
+        .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
         .replace(
             "/*__CSV_REPLY__*/",
             "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
@@ -364,6 +369,7 @@ def host_prelude(
             ),
         )
         + (CSV_RUNTIME if csv else "")
+        + (GRAPHEME_RUNTIME if graphemes else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")
@@ -694,7 +700,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -737,7 +743,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
