@@ -2069,6 +2069,25 @@ or subscript receiver so the enclosing operation stays outside the condition.
 A value evaluated on the true path still follows the ordinary call, execution
 budget, and TARL authority rules.
 
+### Awaited cascades
+
+`cascade expression` completes the expression before execution continues. It
+yields the completed value in an expression or as the last statement of a
+function with an implicit result.
+
+```thirsty
+glass double(value: Int) -> Int { return value * 2 }
+glass completed(value: Int) { cascade double(value) }
+pour (cascade completed(4))
+```
+
+On both hosts, a cascade call evaluates the callee followed by supplied
+arguments in source order, once each. The call uses the ordinary checks for
+named and default arguments, effect bounds, and policy, and shares the
+run's call-depth limit. The reference host uses an executor worker for the
+outer cascade. Governed Node completes the call on its current execution
+stack.
+
 ### Named arguments
 
 Supply a named argument as `parameter: expression`. Positional arguments
@@ -2092,11 +2111,11 @@ callable types carry their parameter names through aliases and callable
 alternatives. A call through `Any` checks the actual signature at runtime.
 
 Named arguments work on named and anonymous functions and struct
-constructors, including aliases and imports on both hosts. The reference
-host also supports named arguments for morph functions, bound fountain methods, and
-fountains with a single initializer. A bound receiver is supplied by the
-host. It takes no argument name. Reference `cascade` calls apply the same
-binding rules before submitting the call.
+constructors, including aliases and imports on both hosts. Morph functions also accept named
+arguments on both hosts. The reference host supports named arguments for bound
+fountain methods and fountains with a single initializer. A bound receiver is supplied by the
+host. It takes no argument name. Both hosts apply the same binding rules to
+`cascade` calls.
 
 Built-in and foreign functions keep positional signatures. Standalone JS
 and LLVM builds reject named calls.
@@ -2130,15 +2149,34 @@ omission. References to existing values retain their identities.
 Defaults are data expressions such as literals, reads, arithmetic, and
 collection construction. Calls and assignments are rejected inside a default.
 The host checks the assembled arguments before entering the body or contract
-predicates. Named and anonymous functions support defaults on both hosts.
-The reference host also supports defaults in morph functions and fountain
-methods. Constructor parameter defaults
+predicates. Named functions, anonymous functions, and morphs support defaults on
+both hosts. The reference host also supports defaults in fountain methods.
+Constructor parameter defaults
 are resolved before the receiver and field initializers are available.
 
 Reference and governed Node support these rules. Standalone JavaScript and
 LLVM reject parameter defaults during build validation. Governed build
 manifests list parameters that have defaults.
 
+
+### Named transforms with `morph`
+
+A `morph` declares a named transform. It can return explicitly or produce the
+value of its final statement.
+
+```thirsty
+morph adjust(value: Int, step: Int = 2) {
+    value + step
+}
+pour adjust(value: 5)
+```
+
+The reference and governed Node hosts check typed arguments before the body
+runs. Morphs can be recursive, exported from local source modules, or defined
+inside functions and returned as closures. They use the ordinary call path
+and retain the active execution restrictions of their callers and defining
+scopes. The build manifest describes each morph's parameters and defaults and
+attributes directly visible effect sites in its body.
 
 ### Nested named functions
 
@@ -2436,8 +2474,8 @@ argument batch take effect. Explicit and implicit results are checked after
 finalizers. A `Void` return type requires `none`; a bare `return` supplies it.
 An ordinary type error can be caught with `spillage`.
 
-The reference interpreter also checks typed morph arguments, fountain method
-and initializer arguments, and fountain method returns. Constructor arguments
+Both hosts check typed morph arguments. The reference interpreter also checks
+fountain method and initializer arguments and fountain method returns. Constructor arguments
 are checked as a batch before any field initializers run. Governed functions
 on the reference host check arguments before entry predicates and results
 before exit predicates. Rebuild existing governed JavaScript artifacts with
@@ -2895,6 +2933,96 @@ another nominal identity. A `Row` made by that second import cannot satisfy
 the first import's `Item` contract. The static checker rejects a known
 mismatch, and the Node runtime checks a mismatch arriving through `Any`
 at the annotated parameter.
+
+### Signed governed Node artifacts
+
+A release operator can sign the exact bytes produced by the policy-bound
+compiler. Create a dedicated Ed25519 key and give verifiers its public half
+through an independently trusted channel.
+
+```text
+tarl keygen artifact-signer --key-id local-release --out release.key.json --pub release.pub.json
+thirsty build app.thirsty --policy policy.tarl --artifact-signing-key release.key.json
+thirsty verify-js app.js --artifact-key-file release.pub.json
+thirsty run-js app.js --policy policy.tarl --authority reader --artifact-key-file release.pub.json
+```
+
+The build writes `app.js.sig.json` alongside `app.js`. Keep the private key on
+the signing host. The signature binds the exact JavaScript SHA-256 and the key
+ID. `verify-js` needs only the artifact, its sidecar and the trusted public key.
+`run-js` requires the original compilation inputs as well. It checks the
+signature over the same captured bytes it will pass to Node and rejects a
+missing or invalid signature when a public key is selected. Use the same
+`--locked` or `--context-schema` selections used at build time.
+
+Artifact signing authenticates the delivered program. TARL still authorizes
+each effect, and a shield still requires its own signed authority claim.
+Signed artifact inputs have a 64 MiB limit. Selecting a release key accepts
+any matching signed build under that key, including earlier builds. Select
+a trusted public key for each release when earlier signatures must be retired.
+
+### Operator-approved Node release channels
+
+The deployment operator can pin a signer and approve the exact build for a
+named release channel. Keep its SQLite store and companion files in an
+operator-controlled directory outside the guest launch directory. The store
+contains a public key and approval history. Protect its write access
+independently from the compiler and artifact signer.
+
+~~~text
+thirsty node-release init ../operator/releases.sqlite3 --channel stable --artifact-key-file release.pub.json
+thirsty verify-js app.js --artifact-key-file release.pub.json
+thirsty node-release approve ../operator/releases.sqlite3 app.js --channel stable --previous 0 --sha256 REVIEWED_DIGEST
+thirsty run-js app.js --policy policy.tarl --authority reader --release-store ../operator/releases.sqlite3 --release-channel stable
+~~~
+
+Substitute the SHA-256 of the verified, reviewed build for REVIEWED_DIGEST.
+Use node-release status with the same store and channel to read the active
+generation and digest. Include the active generation as --previous in the
+next approval. If a second operator advances it first, the stale approval
+fails. A valid signature alone leaves the release channel unchanged.
+
+Advance by signing and approving a new build. An older signed build remains
+ineligible while the newer approval is active. To restore earlier bytes,
+use approve with --restore and that build's recorded generation and
+reviewed digest. Restoration creates a new generation with a reference to
+the original approval. Use verify-js with --release-store and
+--release-channel to authenticate a delivery against the current approval
+without launching Node.
+
+A launch checks the protected approval after authenticating the captured
+artifact and before starting Node. Launches that already passed that check
+retain their admission. Use the separate shield stop control to stop
+shield effects. The launcher still verifies source and policy, and the
+shield requires its own authority claim. This local profile trusts the
+operator's database and directory. Replacing that store with an older
+backup replaces its approval history.
+
+#### Suspend and resume a release channel
+
+An operator can stop new launches without access to the artifact or its
+signing key, including before a channel has its first approval. A suspension
+records a reason and advances the channel
+generation. Get the new generation with node-release status.
+
+~~~text
+thirsty node-release suspend ../operator/releases.sqlite3 --channel stable --reason "Reviewing release integrity"
+thirsty node-release resume ../operator/releases.sqlite3 app.js --channel stable --previous SUSPENSION_GENERATION --sha256 REVIEWED_DIGEST
+~~~
+
+Ordinary approval leaves the suspension in force. Resume requires the
+exact suspension generation, a valid signature under the pinned key, and
+the SHA-256 of the reviewed build. Choose the last active build or a
+reviewed replacement. Use --restore GENERATION when returning to a
+different historical build. An optional --previous on suspend limits it
+to a particular generation. Leaving that option out lets the operator
+suspend the channel even while another operator is approving a release.
+
+The suspension changes future admission for ordinary and shield launches.
+Use shield-stop for effects in an already admitted shield run. Existing
+channel databases retain their history and upgrade transactionally on a
+successful write. Use a version of the launcher that supports the upgraded
+store schema.
 
 ### Locked builds and launches
 

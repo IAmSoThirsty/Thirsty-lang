@@ -456,6 +456,10 @@ Each visited collection item consumes an execution step.
 short-circuit behavior and branch-aware checking on both hosts. The formatter
 preserves the boundary between the condition and enclosing operators.
 
+[Awaited cascades](GENERAL_PURPOSE_LANGUAGE.md#awaited-cascades) yield the
+completed value on both hosts. Governed Node uses the ordinary checked call
+path and shares the run's finite execution limits.
+
 [Named arguments](GENERAL_PURPOSE_LANGUAGE.md#named-arguments) bind values by
 declared names while preserving source-order evaluation on both hosts.
 Known callable descriptors carry names and both hosts verify dynamic binding
@@ -468,6 +472,9 @@ and governance checks.
 [Nested named functions](GENERAL_PURPOSE_LANGUAGE.md#nested-named-functions)
 are portable across the reference and governed Node hosts, including live
 captures, recursion, and call-time restrictions on escaped functions.
+[Named transforms](GENERAL_PURPOSE_LANGUAGE.md#named-transforms-with-morph)
+use the checked call path on both hosts, including exported morphs, nested
+captures, typed arguments, and inherited effect restrictions.
 [Anonymous functions](GENERAL_PURPOSE_LANGUAGE.md#anonymous-functions)
 share the portable calling path and check their declared scalar and
 collection types on entry and return.
@@ -536,9 +543,17 @@ identities when emitting annotations.
 The reference and Node launchers accept the same V2 project lock. Node
 builds can bind the lock into the verified artifact. Locked launches
 refuse missing or changed source inputs and a different lock before
-execution, while each effect still requires TARL authorization. Signed
-release artifacts, remote resolution, and a pinned Node toolchain remain
-part of later distribution work.
+execution, while each effect still requires TARL authorization.
+[Signed governed Node artifacts](GENERAL_PURPOSE_LANGUAGE.md#signed-governed-node-artifacts)
+add detached Ed25519 authentication using a release key chosen outside the
+artifact. The launch checks the signature over the bytes it passes to Node.
+An [operator-approved release channel](GENERAL_PURPOSE_LANGUAGE.md#operator-approved-node-release-channels)
+now records the active signed digest, rejects superseded artifacts on
+new launches, and records explicit restoration as a new generation.
+Operators can suspend future admissions without the artifact or signing
+key and resume explicitly with a reviewed signed build.
+Remote resolution, release-store key rotation, protected backup recovery,
+and a pinned Node toolchain remain open.
 
 The reference and Node hosts publish bounded UTF-8 output through
 `thirst::fs.write_file_atomic`. Policy authorizes the exact output target.
@@ -646,7 +661,18 @@ operator stop for new stdout dispatches. Trusted operators can replace a generat
 Both hosts refuse retired-generation grants at dispatch. Trusted operators
 can require durable audit per managed run. An archive failure denies a new
 stdout dispatch and leaves independent stop available through the shield ledger.
-OS worker isolation remains open.
+The embedding shield supervisor can also release a bounded, opaque input
+through a named recipient adapter after checking the signed scope and the TARL
+release policy. Both hosts also send fixed, signed incident selectors to a
+bounded review inbox through the same durable admission boundary. An
+operator reviews reports and decides whether to intervene. A managed shield
+can capture one bounded, digest-verified UTF-8 file using held-path reads and
+obtain separate authority to deliver it to the data-report consumer. The
+[offline disclosure review](DEFENSIVE_COMPARTMENTS.md#review-widening-of-a-disclosure-policy)
+replays concrete TARL decision changes against exact sources and schemas.
+The [disposable promotion store](DEFENSIVE_COMPARTMENTS.md#qualify-promotion-in-a-disposable-source-store)
+qualifies independent review of exact source changes and atomic promotion
+under live authority. OS worker isolation remains open.
 
 1. **Effect types and capability attenuation.** Local development implements
    [exact function effect bounds](GENERAL_PURPOSE_LANGUAGE.md#function-effect-bounds)

@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.12] - 2026-12-04
+
+Development commits 101–110 after 0.9.1, ending at `b556764b23a648b29b7d12cb70676b93d14fe60c`. Local release tag `pypi-v0.9.12`.
+
+- Support awaited cascade values on governed Node (`24d5338037e6`)
+- Support portable morph declarations on governed Node (`8843496142c4`)
+- Authorize opaque shield input release to a named recipient (`430db991e91e`)
+- Enqueue authenticated shield incident reports for review (`2830a00a817c`)
+- Capture governed read-only shield files for the data report (`821147f8918d`)
+- Compare shield disclosure policy changes with replayable witnesses (`489514898040`)
+- Authorize exact draft promotion in a disposable source store (`650f299b764b`)
+- Authenticate signed governed Node build artifacts (`472085f754c4`)
+- Require operator approval for Node release channels (`e554826a045a`)
+- Suspend and explicitly resume Node release admission (`b556764b23a6`)
+
 ## [0.9.11] - 2026-12-04
 
 Development commits 91–100 after 0.9.1, ending at `69bc28d34b94240b5a92cf6b8d8936e8a8e16900`. Local release tag `pypi-v0.9.11`.

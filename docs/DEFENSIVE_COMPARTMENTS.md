@@ -110,9 +110,234 @@ The default limit, `None`, counts refusals and leaves a valid grant available. A
 
 A refusal counts when policy denies or raises during a check or dispatch and the handle is still live in that run. The counter saturates at `2**63 - 1`. Invalid records, invalid credentials, and results arriving after surrender, stop, or admission in that run add nothing. The Node host rechecks the worker and its deadline when the policy callback returns or raises. A closed channel cannot charge a sibling. The cutoff prevents a pending approval from publishing. An admitted write can finish, with its outcome reported as `published` or `unknown`.
 
+## Opaque inputs and recipient-specific release
+
+An embedding supervisor can supply a bounded UTF-8 record under a literal input
+name. Inside a sealed shield, `sealed_input` refers to that record without
+loading the bytes into the guest. An immutable alias preserves the reference.
+Use `release_to` with a literal recipient and one of those references.
+
+```thirsty
+module report_status: governed
+shield {
+    drink report = sealed_input("status")
+    drink alias = report
+    release_to("reviewer", alias)
+}
+```
+
+The compiler resolves these references before execution. The reference and
+Node guest receive no record bytes. The Node request contains only the two
+public selectors, and the host returns an acknowledgement. Protected
+references cannot be printed, used in arithmetic or conditions, placed in a
+collection, returned, or passed to a general callable. A shield input name or
+recipient is 1 to 64 lowercase ASCII characters, begins with a letter, and
+can contain digits, hyphens and underscores. Treat names as public metadata.
+`stdout` is reserved for literal public records.
+
+### Configure a release
+
+In the trusted supervisor, create a `ShieldInput` for each record and register
+a run and generation with `renew_shield_run`. `ShieldInput` generates a private
+random nonce. Retain the same immutable bytes and nonce in trusted storage if
+you need to recover the same grant after restart. Issue the claim using
+`release_grant(source, site, "status", "reviewer", value, run_id=run_id,
+generation=generation)`. The exact scope binds source, block, run, generation,
+input name, recipient and the privately salted record commitment. The scope
+contains neither the plaintext nor the nonce. Use the usual independently
+trusted Ed25519 verifier.
+
+Supply `inputs={"status": value}` and `recipients={"reviewer": reviewer_sink}`
+to `ShieldRun`, alongside the same run ID, generation and trusted state
+directory. The supervisor selects and is responsible for binding each name to
+the intended recipient's binary sink. The guest cannot open or select a
+filesystem or network destination. Release writes the original bounded UTF-8
+record with its trailing line feed. The host does not pass the contents to TARL.
+For this example, the policy is:
+
+```tarl
+when authority_authenticated == true and action == "release" and target == "shield-recipient:reviewer" => ALLOW
+when true => DENY
+```
+
+On reference, attach that policy and verified claim to the interpreter as for
+stdout, then use `interpret_shield`. On Node, build the source with the policy
+and use `js_host.run_shield` with the configured handle. The command-line
+launchers provide a stdout sink. Recipient routing is configured through the
+embedding API. The build manifest lists the input and recipient selectors and
+the required TARL capability.
+
+The release uses the same single publication slot per live supervisor,
+surrender, operator stop, generation checks, required audit, and durable
+one-use admission as stdout. A rejected policy or unavailable required archive
+leaves the grant unspent. If the sink cannot confirm the whole record and its
+flush, the grant stays spent with an unknown outcome. Keep the nonce, record
+and recipient adapter under the supervisor's control. The profile provides no
+general-purpose label propagation or OS isolation.
+
+## Read-only shield file input
+
+A managed shield can capture one approved UTF-8 file as an opaque value.
+The compiler keeps the path and bytes in the supervisor. A local alias
+retains the opaque reference. The entry point can then release the captured
+bytes to a receiver with a separate grant.
+
+```thirsty
+module input_report: governed
+shield {
+    drink orders = sealed_file("orders")
+    release_to("report-worker", orders)
+}
+```
+
+Configure `ShieldFile(root, relative_path, expected_sha256, max_bytes=...)`
+from `utf.thirsty_lang.shield_files` in the trusted embedding supervisor.
+Pass `files={"orders": spec}` and the desired recipient mapping to
+`ShieldRun`. Choose an absolute filesystem root and a confined relative
+path. The existing held-file adapter opens the exact path read-only from its
+filesystem anchor and refuses links, non-regular files and spelling
+changes. The maximum byte ceiling is 1 MiB. The expected digest is the
+SHA-256 of the exact original bytes, including any line endings. The
+supervisor accepts only correctly decoded UTF-8, and release preserves those
+original bytes. The guest sees only the alias, not the path, bytes or nonce.
+
+An issuer approves the reviewed configuration and source with
+`file_read_grant(source, site, "orders", spec, run_id=run_id,
+generation=generation)`. To permit delivery, also issue
+`file_release_grant(source, site, "orders", "report-worker", spec,
+run_id=run_id, generation=generation)`. The signed scopes bind the capture
+bounds and expected contents through the specification's private nonce.
+Retain the same nonce for recovery of unspent grants. TARL must allow
+`read` on the exact host-computed `spec.read_target`, then independently
+allow `release` on `shield-recipient:report-worker`. An additional
+reference-host PathGuard uses its usual canonical path context.
+
+The shield commits the read spend before opening the file. A capture has
+its own live slot, distinct from the single publication slot. Policy or
+required-audit refusal preserves the relevant grant. A failed read or digest
+check leaves the read spent and records `withheld`. A successful capture
+records `captured`. The operator's audit report provides
+`last_audited_file_read` and `unconfirmed_file_reads` alongside publication
+observations. A crash before a confirmed outcome can leave it `unknown`.
+Stop closes new admissions, including release after a capture. An admitted
+native read can finish while stop is in effect.
+
+The recipient's binary sink can forward the approved snapshot into the
+packaged data-report application. That downstream program continues to use
+its ordinary policy for JSON input and report output. The build manifest
+lists the symbolic file name and exact recipient. Operator path
+configuration and credentials remain in the embedding API.
+
+## Bounded peer-report inbox
+
+A sealed shield can submit a suspected incident to a designated supervisor.
+The supervisor receives a review item. The report gives its sender no control
+over the named peer or the peer's run. A decision to contain a peer requires
+its own operator action or corroborated host policy.
+
+```thirsty
+module reporter: governed
+shield {
+    report_peer("reviewer", "worker-b", "resource-pressure", "0123456789abcdef0123456789abcdef")
+}
+```
+
+The arguments are literal supervisor, peer and incident-code names followed
+by an opaque reference of exactly 32 lowercase hexadecimal digits. Names use
+the same bounded ASCII format as release selectors. The host attaches the
+verified issuer and reporter subject. The worker cannot supply those fields,
+include free-form details, or attach evidence bytes. An evidence reference is
+a lookup ID for the reviewer's own trusted store. The shield never opens or
+resolves it.
+
+Register a managed generation and sign the exact selectors using
+`report_grant(source, site, ReportSelectors(supervisor, peer, code,
+evidence_ref), run_id=run_id, generation=generation)`. Import
+`ReportSelectors` from `utf.thirsty_lang.shield_reports` and `report_grant`
+from `utf.thirsty_lang.shield`. The scope binds the source, block, run,
+generation and all four selectors. The supervisor also selects the single
+destination when starting the host. Pass `report_supervisor="reviewer"` to
+`ShieldRun` when embedding, or `--shield-supervisor reviewer` alongside
+`--shield-run-id`, `--shield-generation`, the authority token and trusted key
+when running from the command line. Both hosts require a TARL report policy.
+For example:
+
+```tarl
+when authority_authenticated == true and action == "report" and target == "shield-supervisor:reviewer" => ALLOW
+when true => DENY
+```
+
+From the trusted operator environment, using the same shield state directory:
+
+```sh
+thirsty shield-inbox reviewer
+thirsty shield-ack reviewer REPORT_ID
+```
+
+The inbox lists unacknowledged rows in admission order, up to 32. Acknowledging
+the same retained report again succeeds. Reports expire after 24 hours, and
+inbox activity removes expired rows. Acknowledged rows still count toward
+the rate and retention limits. The ledger admits at most four reports per
+verified issuer key ID and subject in 60 seconds, 32 pending reports per
+supervisor, 256 pending reports across the ledger and 1,024 retained rows.
+The directory permissions protect reading and acknowledging reports.
+
+Report insertion and one-use spending commit in the same transaction. Both
+hosts check stop, surrender, generation, and required audit before that
+commit. A full inbox or unconfirmed required audit prevents insertion and
+preserves the grant. A report uses the run's publication slot. It is never
+sent to stdout. A successful queue admission makes the record available for
+review. It does not certify the allegation, its evidence, or follow-up.
+
+## Review widening of a disclosure policy
+
+Compare the previous and proposed shield policies before approving a change
+to a release recipient or a report supervisor. The comparison considers
+both shield disclosure actions, `release` and `report`. It uses the
+authenticated host context shape, with the same value for `authority`
+and `authority_subject`, and the exact recipient name grammar.
+
+```sh
+tarl disclosure compare previous.tarl proposed.tarl --json > review.json
+tarl disclosure replay previous.tarl proposed.tarl review.json --json
+```
+
+For example, suppose the original rule allows the target
+`shield-recipient:reviewer`. If the proposed rule adds
+`shield-recipient:auditor`, the comparison can capture a concrete
+authenticated context for which TARL changes from `DENY` to `ALLOW`.
+`ESCALATE` to `ALLOW` is also a widening. The witness records the target,
+synthetic policy context, both verdicts and rule indexes, and the
+hashes of the exact policy sources and effective schemas. Replay
+re-checks those bindings and recomputes the two decisions through the
+TARL runtime.
+
+The supported profile covers Boolean expressions, string equality and
+inequality, literal membership, `IS_TRUE`, and `VALUE_OR` on the
+modeled host fields. It also recognizes literal grant-name membership.
+The comparison evaluates one representative of each distinguishable
+class under these rules. It includes a valid alternate recipient and
+representatives of possible relationships among the subject, action,
+and target. Pass `--baseline-schema FILE` and `--candidate-schema FILE`
+if the corresponding hosts use explicit schemas. Replay takes the
+same options. Rules that need an unsupported expression, policy
+composition, temporal behavior, or more cases than the review budget
+produce an unverified result.
+
+`compare` exits 0 when it finds no added `ALLOW` in the supported
+profile, 2 for a reproduced widening witness, and 3 when it cannot
+verify the profile. `replay` exits 0 when the recorded widening
+reproduces and 1 for invalid, stale, or mismatched evidence. Invalid
+input files also return 1.
+
+This reviews one policy decision boundary. The context carries
+synthetic identities and grants for offline evaluation. Actual shield
+delivery still depends on signed credentials, the configured recipient,
+and live shield admission. Replay performs only policy evaluation.
+
 ## Design for later milestones
 
-The following design extends the implemented stdout profile to other workers, effects and recovery paths.
+The following design extends the implemented shield profile to other workers, effects and recovery paths.
 
 ### Authority follows the work
 
@@ -138,6 +363,56 @@ An agent that observes a possible fault in a peer can use a separately granted r
 ### Protecting the code the agents run
 
 A maintenance agent can prepare a patch in a private draft. Updating the protected codebase requires a separate promotion grant held by a reviewer or release operator independent of that worker. Bind approval and test evidence to the exact base revision and candidate bytes. At promotion, recheck both digests and the live grant before changing the protected revision atomically. A stale review or a failed update leaves the last approved revision available. The draft worker has no write authority over the supervisor, its policy or its signing keys.
+
+### Qualify promotion in a disposable source store
+
+`tarl source-store` qualifies the draft and promotion authority boundary in
+a local database managed by a trusted operator. A source snapshot is a bounded
+JSON map from portable relative paths to UTF-8 text. The canonical snapshot
+digest binds the names and exact file text, including line endings. The
+store starts with one approved revision.
+
+```sh
+tarl source-store init disposable.sqlite3 --snapshot initial.json --policy store.tarl --draft-issuer draft.pub.json --review-issuer review.pub.json
+tarl source-store head disposable.sqlite3 > base.json
+tarl source-store draft-grant base.json
+tarl source-store stage disposable.sqlite3 --base base.json --snapshot draft.json --claim worker.json
+tarl source-store inspect-draft disposable.sqlite3 DRAFT_ID
+tarl source-store promotion-grant review.json
+tarl source-store promote disposable.sqlite3 --review review.json --claim reviewer.json
+tarl source-store head disposable.sqlite3 --include-source
+```
+
+The operator selects two independent Ed25519 authority issuer keys and a
+TARL policy at initialization. Keep the private keys outside the store.
+The draft issuer signs the scope printed by `draft-grant` for the worker
+with a finite expiry. `stage` stores an immutable copy and returns its draft
+receipt. The existing head still serves the previous bytes.
+
+The reviewer checks the stored candidate and records a review document with
+the exact draft receipt in the `draft` field. Its `checks` field lists
+distinct entries with a `name`, `passed` set to `true`, and
+`receipt_sha256` for the corresponding test evidence. The promotion issuer
+signs the scope printed by `promotion-grant` for the independent reviewer
+or release operator. Use the usual `AuthorityIssuer.issue` API for both
+claims. The reviewer is responsible for running or verifying the tests and
+retaining the check receipts.
+
+TARL admits the `draft` and `promote` actions separately on
+`shield-source:STORE_ID`. Its context includes `base_revision`,
+`base_digest`, `candidate_digest`, `draft_author`, and `review_digest`.
+The store pins the policy and public keys. The final transaction verifies
+the live credential, receipt, candidate bytes, and the exact current base,
+then records the one-use spend, approved revision, and reviewer decision
+before advancing the head. A previous revision ID stays stale even if its
+bytes are restored in a later revision. `source-store halt` closes both
+admission lanes from the operator process.
+
+The fixture is limited to 64 files and 1 MiB per snapshot, 64 drafts, and 64
+revisions. Directory permissions protect configuration and storage. Use a
+trusted process to receive worker requests and hold the database. Promotion
+in this profile updates only the disposable store's revision pointer. Work
+trees, checkout, deployment, and execution require separate integration.
 
 ## Human stop and recovery
 
@@ -166,5 +441,5 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
 2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation, invalidate its unspent grants, and require durable audit before dispatch. Operator stop remains available during an audit archive outage when the shield ledger is available. OS worker isolation is a later milestone.
-3. Add labeled inputs and recipient-specific release, then the bounded peer-report channel and one read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
-4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.
+3. **Local development.** The managed shield supervisor supports opaque release, a bounded peer-report inbox and a held read-only file adapter for the packaged data-report workload on both hosts. The offline disclosure comparison emits a runnable witness when a supported rule change widens access. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
+4. **Local development.** The disposable source store qualifies draft and promotion grants with separate issuer keys, exact reviewed content, and atomic revision and spend updates.

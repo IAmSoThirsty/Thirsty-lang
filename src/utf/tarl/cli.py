@@ -422,6 +422,33 @@ def main():
         "--json", "-j", action="store_true", help="Output as JSON"
     )
 
+    disclosure = subparsers.add_parser(
+        "disclosure", help="Compare or replay authenticated shield disclosure policies"
+    )
+    disclosure_actions = disclosure.add_subparsers(dest="mode", required=True)
+    compare = disclosure_actions.add_parser(
+        "compare", help="Check for added disclosure ALLOWs"
+    )
+    replay = disclosure_actions.add_parser(
+        "replay", help="Re-evaluate a saved widening witness"
+    )
+    for operation in (compare, replay):
+        operation.add_argument("baseline", help="Previous TARL policy file")
+        operation.add_argument("candidate", help="Proposed TARL policy file")
+        operation.add_argument("--baseline-schema", metavar="FILE")
+        operation.add_argument("--candidate-schema", metavar="FILE")
+        operation.add_argument("--json", "-j", action="store_true")
+    replay.add_argument("review", help="JSON output from disclosure compare")
+
+    from utf.tarl.source_promotion_cli import register as register_source_store
+
+    register_source_store(
+        subparsers.add_parser(
+            "source-store",
+            help="Qualify exact draft promotion in a disposable local store",
+        )
+    )
+
     args = parser.parse_args()
 
     if args.command is None:
@@ -448,6 +475,12 @@ def main():
         _cmd_test(args)
     elif args.command == "analyze":
         _cmd_analyze(args)
+    elif args.command == "disclosure":
+        _cmd_disclosure(args)
+    elif args.command == "source-store":
+        from utf.tarl.source_promotion_cli import run as run_source_store
+
+        run_source_store(args)
 
 
 # ── eval ──────────────────────────────────────────────────────────────────────
@@ -1049,6 +1082,63 @@ def _cmd_test(args):
 
 
 # ── analyze ───────────────────────────────────────────────────────────────────
+
+
+def _cmd_disclosure(args):
+    from utf.tarl.core import SafeExpr
+    from utf.tarl.disclosure import (
+        MAX_POLICY_BYTES,
+        MAX_REVIEW_BYTES,
+        compare_disclosure,
+        replay_disclosure,
+    )
+    from utf.tarl.schema import ContextSchema
+
+    def read(path: str, limit: int) -> str:
+        with Path(path).open("rb") as stream:
+            data = stream.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError(f"input exceeds the {limit}-byte limit: {path}")
+        return data.decode("utf-8")
+
+    def schema(path: str | None):
+        if path is None:
+            return None
+        return ContextSchema.from_dict(load_context_json(read(path, MAX_REVIEW_BYTES)))
+
+    try:
+        baseline = read(args.baseline, MAX_POLICY_BYTES)
+        candidate = read(args.candidate, MAX_POLICY_BYTES)
+        schemas = {
+            "baseline_schema": schema(args.baseline_schema),
+            "candidate_schema": schema(args.candidate_schema),
+        }
+        if args.mode == "compare":
+            result = compare_disclosure(baseline, candidate, **schemas)
+        else:
+            report = load_context_json(read(args.review, MAX_REVIEW_BYTES))
+            result = replay_disclosure(baseline, candidate, report, **schemas)
+    except (
+        OSError,
+        ValueError,
+        ContextResolutionError,
+        RecursionError,
+        SafeExpr.ParseError,
+    ) as exc:
+        print(f"Disclosure review failed: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    if args.json:
+        print(json.dumps(dataclasses.asdict(result), indent=2))
+    else:
+        print(result.message)
+        if result.witness is not None:
+            print(json.dumps(result.witness, indent=2))
+    sys.exit(
+        {"no_widening": 0, "reproduced": 0, "widened": 2, "unverified": 3}[
+            result.status
+        ]
+    )
 
 
 def _cmd_analyze(args):

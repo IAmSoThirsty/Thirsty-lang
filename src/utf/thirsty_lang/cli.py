@@ -8,6 +8,7 @@ import os
 import sys
 import traceback
 from contextlib import ExitStack
+from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,6 +21,7 @@ from utf.thirsty_lang.ast import (
     BlockStmt,
     BoolLiteral,
     CallExpr,
+    CascadeCall,
     CleanupStmt,
     CombineExpr,
     ComprehensionClause,
@@ -43,6 +45,7 @@ from utf.thirsty_lang.ast import (
     LambdaExpr,
     LoopControlStmt,
     MemberAccess,
+    MorphDef,
     NewExpr,
     NoneLiteral,
     PipeExpr,
@@ -70,7 +73,12 @@ from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
-from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
+from utf.thirsty_lang.shield_profile import (
+    ShieldBody,
+    checked_body,
+    module_shield,
+    public_record,
+)
 from utf.thirsty_lang.source_limits import (
     check_source_text,
     normalize_source,
@@ -80,6 +88,26 @@ from utf.thirsty_lang.token import TokenType
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.proof_obligations import DerivedContextSchema
+    from utf.thirsty_lang.release_channel import ReleaseChannel
+
+
+def _add_node_release_options(parser, *, required=False):
+    trust = parser.add_mutually_exclusive_group(required=required)
+    trust.add_argument(
+        "--artifact-key-file",
+        type=Path,
+        metavar="FILE",
+        help="Trusted artifact-signer public key",
+    )
+    trust.add_argument(
+        "--release-store",
+        type=Path,
+        metavar="FILE",
+        help="Operator-held store binding the active signed Node release",
+    )
+    parser.add_argument(
+        "--release-channel", metavar="NAME", help="Expected channel name"
+    )
 
 
 def _add_execution_limit_options(parser, *, node=False):
@@ -344,7 +372,52 @@ def main():
     build_parser.add_argument(
         "--locked", action="store_true", help="Bind the Node build to the project lock"
     )
+    build_parser.add_argument(
+        "--artifact-signing-key",
+        type=Path,
+        metavar="FILE",
+        help="Sign the governed Node output with a private artifact-signer key",
+    )
     build_parser.add_argument("file", nargs="?", help="Entry point .thirsty file")
+
+    js_verify = subparsers.add_parser(
+        "verify-js", help="Authenticate a signed Node artifact without executing it"
+    )
+    js_verify.add_argument("file", type=Path, help="Compiled .js artifact")
+    _add_node_release_options(js_verify, required=True)
+
+    node_release = subparsers.add_parser(
+        "node-release", help="Manage the operator's active signed Node release"
+    )
+    release_actions = node_release.add_subparsers(dest="release_action", required=True)
+    initialize = release_actions.add_parser("init", help="Create a release channel")
+    inspect_release = release_actions.add_parser(
+        "status", help="Inspect active approval"
+    )
+    approve = release_actions.add_parser(
+        "approve", help="Activate a signed Node release"
+    )
+    suspend = release_actions.add_parser(
+        "suspend", help="Stop new launches through the release channel"
+    )
+    resume = release_actions.add_parser(
+        "resume", help="Explicitly reenable the channel with a reviewed signed release"
+    )
+    for action in (initialize, inspect_release, approve, suspend, resume):
+        action.add_argument("store", type=Path, metavar="FILE")
+        action.add_argument("--channel", required=True, metavar="NAME")
+    initialize.add_argument(
+        "--artifact-key-file", required=True, type=Path, metavar="FILE"
+    )
+    suspend.add_argument("--reason", required=True)
+    suspend.add_argument("--previous", type=int, metavar="GENERATION")
+    for activation in (approve, resume):
+        activation.add_argument("artifact", type=Path)
+        activation.add_argument(
+            "--previous", required=True, type=int, metavar="GENERATION"
+        )
+        activation.add_argument("--sha256", required=True, metavar="DIGEST")
+        activation.add_argument("--restore", type=int, metavar="GENERATION")
 
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
     js_runner.add_argument(
@@ -396,7 +469,14 @@ def main():
         action="store_true",
         help="Require the build's verified project lock",
     )
+    _add_node_release_options(js_runner)
     _add_execution_limit_options(js_runner, node=True)
+    for launcher in (run_parser, js_runner):
+        launcher.add_argument(
+            "--shield-supervisor",
+            metavar="NAME",
+            help="Host-selected shield report supervisor",
+        )
 
     shield_stop = subparsers.add_parser(
         "shield-stop", help="Stop new dispatches for a shield run"
@@ -422,6 +502,17 @@ def main():
         "shield-report", help="Report durable shield audit and stop status"
     )
     shield_report.add_argument("run_id", metavar="RUN_ID")
+
+    shield_inbox = subparsers.add_parser(
+        "shield-inbox", help="Read a supervisor's shield review inbox"
+    )
+    shield_inbox.add_argument("supervisor")
+    shield_inbox.add_argument("--limit", type=int, default=32)
+    shield_ack = subparsers.add_parser(
+        "shield-ack", help="Acknowledge a shield incident report"
+    )
+    shield_ack.add_argument("supervisor")
+    shield_ack.add_argument("report_id")
 
     # prove
     prove_parser = subparsers.add_parser(
@@ -576,12 +667,18 @@ def main():
             cmd_build(args)
         elif args.command == "run-js":
             cmd_run_js(args)
+        elif args.command == "verify-js":
+            cmd_verify_js(args)
+        elif args.command == "node-release":
+            cmd_node_release(args)
         elif args.command == "shield-stop":
             cmd_shield_stop(args)
         elif args.command == "shield-renew":
             cmd_shield_renew(args)
         elif args.command == "shield-report":
             cmd_shield_report(args)
+        elif args.command in {"shield-inbox", "shield-ack"}:
+            cmd_shield_inbox(args)
         elif args.command == "prove":
             cmd_prove(args)
         elif args.command == "explain-denial":
@@ -806,6 +903,7 @@ def _cmd_run(args, resources):
             file=sys.stderr,
         )
         sys.exit(2)
+    report_supervisor = _shield_report_supervisor(args, generation)
     execution_limits = _execution_limits(args)
     security_options = (
         "locked",
@@ -822,6 +920,7 @@ def _cmd_run(args, resources):
         "require_audit",
         "shield_run_id",
         "shield_generation",
+        "shield_supervisor",
         "path_guard_root",
     )
     if unsafe_core and (
@@ -889,6 +988,7 @@ result
                 "require_audit",
                 "shield_run_id",
                 "shield_generation",
+                "shield_supervisor",
                 "path_guard_root",
             )
             if (
@@ -1110,6 +1210,7 @@ result
                 sys.stdout.buffer,
                 run_id=run_id,
                 generation=generation,
+                report_supervisor=report_supervisor,
             ) as run:
                 interpreter.interpret_shield(source, run, mode=args.thirst_level)
             return
@@ -1420,6 +1521,9 @@ def cmd_build(args):
 
     opt_out = getattr(args, "allow_governance_loss", False)
     locked = getattr(args, "locked", False)
+    signing_key = getattr(args, "artifact_signing_key", None)
+    if signing_key is not None and (target != "js" or opt_out):
+        raise ValueError("--artifact-signing-key requires the policy-bound Node target")
     if locked and (target != "js" or opt_out):
         raise ValueError("--locked build requires the policy-bound Node target")
     lock = _node_project_lock(locked)
@@ -1471,6 +1575,25 @@ def cmd_build(args):
             compiled_code = _transpile_to_js(ast)
     elif target != "wasm-pyodide":
         raise ValueError(f"Unsupported build target: {target}")
+    artifact = Path(base + ".js")
+    code = compiled_code.encode("utf-8") if target == "js" else b""
+    signature = None
+    if signing_key is not None:
+        from utf.thirsty_lang.artifact_signature import (
+            prepare_signature,
+            signature_path,
+        )
+
+        for output in (
+            artifact,
+            signature_path(artifact),
+            Path(base + ".manifest.json"),
+        ):
+            if output.resolve() == signing_key.resolve() or (
+                output.is_file() and output.samefile(signing_key)
+            ):
+                raise ValueError("A signed build output cannot replace its signing key")
+        signature = prepare_signature(code, signing_key)
     _emit_manifest(
         ast,
         args.file,
@@ -1493,14 +1616,69 @@ def cmd_build(args):
         print(f"Built: {output_path}")
 
     elif target == "js":
-        # Simple JavaScript transpilation
-        output_path = base + ".js"
-        Path(output_path).write_bytes(compiled_code.encode("utf-8"))
-        print(f"Built: {output_path}")
+        artifact.write_bytes(code)
+        if signature is not None:
+            from utf.thirsty_lang.artifact_signature import publish_signature
+
+            receipt = publish_signature(artifact, signature)
+            print(f"Signature: {receipt}")
+        print(f"Built: {artifact}")
 
     elif target == "wasm-pyodide":
         output_path = _build_pyodide(source, base, allow_ungoverned=governance_loss)
         print(f"Built: {output_path}")
+
+
+def _selected_release(args) -> "ReleaseChannel | None":
+    from utf.thirsty_lang.release_channel import ReleaseChannel
+
+    store = getattr(args, "release_store", None)
+    channel = getattr(args, "release_channel", None)
+    if (store is None) != (channel is None):
+        raise ValueError("--release-store and --release-channel must be used together")
+    if store is not None and channel is not None:
+        return ReleaseChannel(store, channel)
+    return None
+
+
+def cmd_node_release(args):
+    from utf.thirsty_lang.release_channel import ReleaseChannel
+
+    if args.release_action == "init":
+        store = ReleaseChannel.initialize(
+            args.store, args.channel, args.artifact_key_file
+        )
+        state = store.status()
+    else:
+        store = ReleaseChannel(args.store, args.channel)
+        if args.release_action == "suspend":
+            state = store.suspend(reason=args.reason, previous=args.previous)
+        elif args.release_action in {"approve", "resume"}:
+            state = store.approve(
+                args.artifact,
+                previous=args.previous,
+                sha256=args.sha256,
+                restore=args.restore,
+                resume=args.release_action == "resume",
+            )
+        else:
+            state = store.status()
+    print(json.dumps(asdict(state), sort_keys=True))
+
+
+def cmd_verify_js(args):
+    """Authenticate a delivered artifact without rebuilding or starting Node."""
+    from utf.thirsty_lang.artifact_signature import verify_signature
+
+    if args.file.suffix != ".js":
+        raise ValueError("verify-js requires a compiled .js artifact")
+    release = _selected_release(args)
+    result = (
+        asdict(release.verify(args.file))
+        if release is not None
+        else verify_signature(args.file, args.artifact_key_file)
+    )
+    print(json.dumps(result, sort_keys=True))
 
 
 def cmd_run_js(args):
@@ -1528,6 +1706,8 @@ def cmd_run_js(args):
         context_schema=context_schema,
     )
     block = module_shield(ast)
+    artifact_key_file = getattr(args, "artifact_key_file", None)
+    release = _selected_release(args)
     run_id = getattr(args, "shield_run_id", None)
     generation = getattr(args, "shield_generation", None)
     audit_db = getattr(args, "audit_db", None)
@@ -1538,6 +1718,7 @@ def cmd_run_js(args):
             file=sys.stderr,
         )
         sys.exit(2)
+    report_supervisor = _shield_report_supervisor(args, generation)
     if block is not None:
         if audit_db is not None or require_audit:
             raise ValueError(
@@ -1565,6 +1746,7 @@ def cmd_run_js(args):
                 sys.stdout.buffer,
                 run_id=run_id,
                 generation=generation,
+                report_supervisor=report_supervisor,
             ) as run:
                 status = _launch_shield(
                     artifact,
@@ -1574,6 +1756,8 @@ def cmd_run_js(args):
                     policy,
                     run,
                     context_schema=context_schema,
+                    artifact_key_file=artifact_key_file,
+                    release=release,
                 )
         except ShieldDenied as error:
             print(f"Governance denied: {error}", file=sys.stderr)
@@ -1606,9 +1790,47 @@ def cmd_run_js(args):
             lock_integrity=lock.fingerprint if lock is not None else None,
             context_schema=context_schema,
             require_audit=require_audit,
+            artifact_key_file=artifact_key_file,
+            release=release,
         )
     if status:
         sys.exit(status)
+
+
+def _shield_report_supervisor(args, generation):
+    from utf.thirsty_lang.shield_reports import valid_selector_name
+
+    supervisor = getattr(args, "shield_supervisor", None)
+    if supervisor is not None and (
+        generation is None or not valid_selector_name(supervisor)
+    ):
+        print(
+            "Governance denied: --shield-supervisor requires a valid name and --shield-generation",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    return supervisor
+
+
+def cmd_shield_inbox(args):
+    from utf.thirsty_lang.shield import (
+        ShieldDenied,
+        acknowledge_shield_report,
+        shield_inbox,
+    )
+
+    try:
+        if args.command == "shield-ack":
+            acknowledge_shield_report(args.supervisor, args.report_id)
+        else:
+            print(
+                json.dumps(
+                    shield_inbox(args.supervisor, limit=args.limit), sort_keys=True
+                )
+            )
+    except ShieldDenied as error:
+        print(f"Governance denied: {error}", file=sys.stderr)
+        sys.exit(2)
 
 
 def cmd_shield_stop(args):
@@ -1991,6 +2213,7 @@ def _emit_js_module(
         modeled_nodes.update(
             {
                 CStyleForStmt,
+                CascadeCall,
                 CleanupStmt,
                 CombineExpr,
                 CondenseExpr,
@@ -2008,6 +2231,7 @@ def _emit_js_module(
                 LambdaExpr,
                 LoopControlStmt,
                 MemberAccess,
+                MorphDef,
                 NewExpr,
                 PipeExpr,
                 PipelineExpr,
@@ -2064,7 +2288,7 @@ def _emit_js_module(
                 "Governed JS requires module-scope enum and struct declarations"
             )
         if (
-            isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr))
+            isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr, MorphDef))
             and node.defaults
         ):
             if not guarded:
@@ -2108,6 +2332,7 @@ def _emit_js_module(
                     GovernedFunctionDecl,
                     ImportStmt,
                     EnumDecl,
+                    MorphDef,
                     StructDecl,
                 ),
             ):
@@ -2119,7 +2344,7 @@ def _emit_js_module(
                 if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
                 seen.add(name)
-            if type(stmt) in (FunctionDecl, GovernedFunctionDecl):
+            if type(stmt) in (FunctionDecl, GovernedFunctionDecl, MorphDef):
                 body = (
                     stmt.body.statements
                     if isinstance(stmt.body, BlockStmt)
@@ -2218,7 +2443,14 @@ def _emit_js_exports(ast, lines):
             name = stmt.alias or stmt.module_path
         elif isinstance(
             stmt,
-            (VariableDecl, FunctionDecl, GovernedFunctionDecl, EnumDecl, StructDecl),
+            (
+                VariableDecl,
+                FunctionDecl,
+                GovernedFunctionDecl,
+                MorphDef,
+                EnumDecl,
+                StructDecl,
+            ),
         ):
             name = stmt.name
         else:
@@ -2413,30 +2645,47 @@ function __binary(op, a, b) {
 
 
 def _shield_javascript(
-    body: BlockStmt, policy: str, *, context_schema: ContextSchema | None = None
+    body: ShieldBody, policy: str, *, context_schema: ContextSchema | None = None
 ) -> str:
     import hashlib
 
     from utf.thirsty_lang.js_policy import validate_js_policy
-    from utf.thirsty_lang.shield_node import JS_CHANNEL
+    from utf.thirsty_lang.shield_node import shield_channel
 
     validate_js_policy(policy, context_schema=context_schema)
     digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
         _JS_PRIMITIVES,
-        JS_CHANNEL,
+        shield_channel(
+            release=bool(body.releases),
+            report=bool(body.reports),
+            file=bool(body.file_reads),
+        ),
     ]
     if context_schema is not None:
         lines.insert(
             1, f"// Shield stdout v1 context schema {context_schema.fingerprint()}"
         )
     for stmt in body.statements:
-        if isinstance(stmt, VariableDecl):
+        if id(stmt) in body.file_reads:
+            lines.append(
+                f"__shield('capture-file', {json.dumps(body.file_reads[id(stmt)])});"
+            )
+        elif isinstance(stmt, VariableDecl):
             _js_stmt(stmt, lines)
         elif isinstance(stmt, PourStmt):
             text = json.dumps(public_record(stmt))
             lines.extend([f"__shield('check', {text});", f"__shield('write', {text});"])
+        elif id(stmt) in body.releases:
+            selectors = json.dumps("\0".join(body.releases[id(stmt)]))
+            lines.append(f"__shield('release', {selectors});")
+        elif id(stmt) in body.file_releases:
+            selectors = json.dumps("\0".join(body.file_releases[id(stmt)]))
+            lines.append(f"__shield('release-file', {selectors});")
+        elif id(stmt) in body.reports:
+            selectors = json.dumps(body.reports[id(stmt)].wire_payload())
+            lines.append(f"__shield('report', {selectors});")
         else:
             lines.append("__shield('surrender');")
     return "\n".join(lines)
@@ -2473,7 +2722,7 @@ def _js_expression(
 def _js_expression_value(
     expr, names: dict[str, str] | None, *, guarded, contracts, contract_for, pure
 ) -> str:
-    def emit(child):
+    def emit(child) -> str:
         return _js_expression(
             child,
             names,
@@ -2594,6 +2843,8 @@ def _js_expression_value(
             raise ValueError("Invalid combine operator")
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
+    elif guarded and isinstance(expr, CascadeCall):
+        return emit(expr.expr)
     elif guarded and isinstance(expr, GuardExpr):
         return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
@@ -2715,7 +2966,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         if arguments:
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
             lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
-        if stmt.return_type:
+        if not isinstance(stmt, MorphDef) and stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
     def predicates(phase, names_at_boundary, types_at_boundary):
@@ -2904,11 +3155,16 @@ def _js_stmt(
     ):
         # These statements can finish without producing a value.
         lines.append(f"{prefix}{remember}null;")
-    if isinstance(stmt, ExprStmt):
-        lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
-    elif type(stmt) in (FunctionDecl, GovernedFunctionDecl, GeneratorDecl) and (
-        contracts is not None or not in_function
+    if isinstance(stmt, ExprStmt) or (
+        contracts is not None and isinstance(stmt, CascadeCall)
     ):
+        lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
+    elif type(stmt) in (
+        FunctionDecl,
+        GovernedFunctionDecl,
+        GeneratorDecl,
+        MorphDef,
+    ) and (contracts is not None or not in_function):
         # Initialize in source order and expose the declaration to its own body.
         binding = _js_name(stmt.name)
         if names is not None:
@@ -3658,13 +3914,14 @@ def _emit_manifest(
         )
         block = module_shield(ast)
         if block is not None:
-            from utf.thirsty_lang.shield import stdout_grant
+            from utf.thirsty_lang.shield import release_target, stdout_grant
 
+            body = checked_body(block)
             site = block.span[:2]
             grants = sorted(
                 {
                     stdout_grant(source, site, public_record(stmt))
-                    for stmt in checked_body(block).statements
+                    for stmt in body.statements
                     if isinstance(stmt, PourStmt)
                 }
             )
@@ -3680,6 +3937,48 @@ def _emit_manifest(
                     "max_publications_per_run": 1,
                 },
             )
+            if body.releases:
+                selectors = sorted(set(body.releases.values()))
+                manifest["build"]["shield"]["releases"] = [
+                    {"input": binding, "recipient": recipient}
+                    for binding, recipient in selectors
+                ]
+                manifest["build"]["supported_effects"].extend(
+                    {"action": "release", "target": release_target(recipient)}
+                    for recipient in sorted({recipient for _, recipient in selectors})
+                )
+            if body.reports:
+                profiles = sorted(
+                    set(body.reports.values()), key=lambda item: item.wire_payload()
+                )
+                manifest["build"]["shield"]["reports"] = [
+                    item.to_dict() for item in profiles
+                ]
+                manifest["build"]["supported_effects"].extend(
+                    {"action": "report", "target": target}
+                    for target in sorted({item.target for item in profiles})
+                )
+            if body.file_reads:
+                manifest["build"]["shield"]["file_reads"] = list(
+                    body.file_reads.values()
+                )
+                manifest["build"]["supported_effects"].append(
+                    {"action": "read", "target_prefix": "thirst::fs.read_file:"}
+                )
+            if body.file_releases:
+                routes = sorted(set(body.file_releases.values()))
+                manifest["build"]["shield"]["file_releases"] = [
+                    {"file": name, "recipient": recipient} for name, recipient in routes
+                ]
+                declared_recipients = {
+                    recipient for _, recipient in body.releases.values()
+                }
+                manifest["build"]["supported_effects"].extend(
+                    {"action": "release", "target": release_target(recipient)}
+                    for recipient in sorted(
+                        {recipient for _, recipient in routes} - declared_recipients
+                    )
+                )
     # Backward-compatible policy envelope retained for existing consumers.
     manifest["governance_policy"] = {
         "tarl": {

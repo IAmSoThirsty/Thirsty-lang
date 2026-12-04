@@ -6,6 +6,7 @@ import shutil
 import sqlite3
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
@@ -60,6 +61,9 @@ from utf.thirsty_lang.typesys import (
     UnknownTypeName,
     type_from_name,
 )
+
+if TYPE_CHECKING:
+    from utf.thirsty_lang.release_channel import ReleaseChannel
 
 _TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
       const tuple = __immutableSequences.get(value);
@@ -382,13 +386,21 @@ def launch_verified(
     entry_source: str | None = None,
     lock_integrity: str | None = None,
     context_schema: ContextSchema | None = None,
+    artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
         raise ValueError("Governance denied: a nonempty host authority is required")
     if require_audit and audit_db is None:
         raise ValueError("--require-audit requires --audit-db")
-    node, code, env = _verified_node(artifact, expected, previous_projection=True)
+    node, code, env = _verified_node(
+        artifact,
+        expected,
+        previous_projection=True,
+        artifact_key_file=artifact_key_file,
+        release=release,
+    )
     if audit_db is not None:
         # The guest filesystem adapters can access names under the launch directory.
         path = audit_db.resolve()
@@ -435,11 +447,28 @@ def launch_verified(
 
 
 def _verified_node(
-    artifact: Path, expected: str, *, previous_projection: bool = False
+    artifact: Path,
+    expected: str,
+    *,
+    previous_projection: bool = False,
+    artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> tuple[str, bytes, dict[str, str]]:
+    if release is not None:
+        if artifact_key_file is not None:
+            raise ValueError("Select the release channel or a standalone artifact key")
+        if release.path.resolve().is_relative_to(Path.cwd().resolve()):
+            raise ValueError(
+                "The Node release store must be outside the launch directory"
+            )
     code = expected.encode("utf-8")
-    with artifact.open("rb") as stream:
-        actual = stream.read(len(code) + 1)
+    if artifact_key_file is None and release is None:
+        with artifact.open("rb") as stream:
+            actual = stream.read(len(code) + 1)
+    else:
+        from utf.thirsty_lang.artifact_signature import read_signed_artifact
+
+        actual = read_signed_artifact(artifact)
     if actual != code:
         from utf.thirsty_lang.js_governed import previous_governed_projections
 
@@ -450,7 +479,12 @@ def _verified_node(
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
-        code = actual
+    if release is not None:
+        release.verify(artifact, captured_code=actual)
+    elif artifact_key_file is not None:
+        from utf.thirsty_lang.artifact_signature import verify_signature
+
+        verify_signature(artifact, artifact_key_file, captured_code=actual)
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
     node = None
@@ -476,7 +510,7 @@ def _verified_node(
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected
     }
-    return node, code, env
+    return node, actual, env
 
 
 def run_shield(
@@ -486,6 +520,8 @@ def run_shield(
     *,
     locked: bool = False,
     context_schema: ContextSchema | None = None,
+    artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> int:
     """Verify an installed Node artifact and use the embedding host's live grant."""
     from utf.thirsty_lang.cli import (
@@ -509,7 +545,7 @@ def run_shield(
         ast, errors, source = _check_source(read_locked_source(entry, lock))
     block = module_shield(ast)
     if errors or block is None:
-        raise ValueError("expected a checked governed stdout shield module")
+        raise ValueError("expected a checked governed shield module")
     if context_schema is not None:
         context_schema = ContextSchema.from_dict(context_schema.to_dict())
     expected = _compile_governed_js(
@@ -528,6 +564,8 @@ def run_shield(
             policy_text,
             run,
             context_schema=context_schema,
+            artifact_key_file=artifact_key_file,
+            release=release,
         )
     except ShieldTransportError:
         return 1
@@ -542,6 +580,8 @@ def _launch_shield(
     run,
     *,
     context_schema: ContextSchema | None = None,
+    artifact_key_file: Path | None = None,
+    release: "ReleaseChannel | None" = None,
 ) -> int:
     from utf.tarl.broker import CapabilityBroker, CapabilityDenied
     from utf.tarl.runtime import TarlRuntime
@@ -551,7 +591,9 @@ def _launch_shield(
 
     if not run.matches(source, site):
         raise ShieldDenied("shield source or site does not match the run")
-    node, code, env = _verified_node(artifact, expected)
+    node, code, env = _verified_node(
+        artifact, expected, artifact_key_file=artifact_key_file, release=release
+    )
     runtime = TarlRuntime(parse_js_policy(policy, context_schema=context_schema))
     try:
         if context_schema is not None:
@@ -562,15 +604,24 @@ def _launch_shield(
             runtime, authority=run.authority, require_authenticated=True
         )
 
-        def authorize():
+        def authorize(action="write", target="stdout"):
             try:
-                broker.require("write", "stdout")
+                broker.require(action, target)
             except CapabilityDenied as denial:
                 raise ShieldDenied(
-                    f"write stdout ({denial.decision.verdict.value})"
+                    f"{action} {target} ({denial.decision.verdict.value})"
                 ) from denial
 
-        return invoke_node(node, code, run, authorize, env)
+        return invoke_node(
+            node,
+            code,
+            run,
+            authorize,
+            env,
+            authorize_release=lambda target: authorize("release", target),
+            authorize_report=lambda target: authorize("report", target),
+            authorize_file=lambda target, path: authorize("read", target),
+        )
     finally:
         runtime.shutdown()
 

@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.11**
+- **Canonical bridge manual for Thirsty-Lang 0.9.12**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.11 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.12 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.11 wheel configuration packages these namespaces:
+The 0.9.12 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.11 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.12 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.11 Python package build and are not part of its
+are not included in the 0.9.12 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.11 installation.
+Use an isolated environment for the pinned 0.9.12 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.11-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.12-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.11-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.12-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -481,6 +481,11 @@ callables remain gradual; there is no new source function-type annotation.
 
 Runtime calls require the exact positional argument count for functions,
 lambdas, morphs, governed functions, methods, and fountain initializers.
+Both hosts support `morph` as a named transform with typed, named, and default
+arguments, lexical capture, and an explicit or final-statement result. Morphs
+can be imported from local source modules and run under the ordinary call
+limits and effect restrictions.
+
 A fountain without an initializer accepts zero arguments. A leading `self`
 receiver does not count as a caller argument. Wrong arity rejects entry before
 the body, contracts, policy admission, or fountain field defaults execute.
@@ -688,9 +693,11 @@ callee and argument expressions evaluate once; they are not evaluated again on
 the error path. Errors and caller/definer governance restrictions still
 propagate. Explicit/host `Task` descriptors remain gradual where a runtime
 task-value contract is not defined. No new async protocol or scheduler guarantee
-is supplied by the M3.5 correction. M4.1 adds explicit single-run ownership and
-thread transfer: the first cascade uses a worker, nested cascades execute there,
-and all share the caller's finite limits. Cancellation and execution stops bypass
+is supplied by the M3.5 correction. The reference host's M4.1 execution layer
+transfers ownership to a worker for the first cascade and runs nested
+cascades on that worker. Governed Node completes the same call on its
+current execution stack. Both hosts share the caller's finite limits across
+nested calls. Cancellation and execution stops bypass
 guest spillage and prohibit further guest finalizers. Host cleanup must occur
 after the run unwinds. See [EXECUTION_CONTROL.md](EXECUTION_CONTROL.md).
 
@@ -778,7 +785,7 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.11 standard library registers 17 namespaces:
+The 0.9.12 standard library registers 17 namespaces:
 
 ```text
 thirst::time          thirst::crypto       thirst::reservoir
@@ -838,7 +845,7 @@ verification of externally fetched code.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.11 command family. Use each command's `--help` for
+The following is the 0.9.12 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -1483,7 +1490,17 @@ containing a single `shield` block has a signed, one-use stdout profile on both
 hosts. Build it with a policy and run it with `--authority-token` and
 `--authority-key-file`. Its manifest lists the source, block and record grant
 scopes. The holder can call `surrender()` and the embedding host can stop
-further dispatch. Use the reference interpreter for durable proofs or imports.
+further dispatch. In local development, the embedding supervisor can bind
+an opaque input and route it to a named recipient with a signed release grant
+and a TARL release policy. A managed shield can also send a one-use incident
+report to its designated supervisor for review. See [opaque shield inputs](DEFENSIVE_COMPARTMENTS.md#opaque-inputs-and-recipient-specific-release)
+and [bounded peer-report inbox](DEFENSIVE_COMPARTMENTS.md#bounded-peer-report-inbox).
+The [read-only shield file adapter](DEFENSIVE_COMPARTMENTS.md#read-only-shield-file-input)
+can pass approved UTF-8 snapshots to the data-report program under separate
+read and release grants. Use the [disclosure policy review](DEFENSIVE_COMPARTMENTS.md#review-widening-of-a-disclosure-policy)
+to compare the old and proposed authorization rules and replay a wider
+decision. The [disposable source store](DEFENSIVE_COMPARTMENTS.md#qualify-promotion-in-a-disposable-source-store)
+qualifies exact draft promotion with separate worker and reviewer grants.
 Compatibility builds require explicit `--allow-governance-loss` and reject shields.
 
 The manifest is mandatory and is persisted before executable output or
@@ -1492,6 +1509,24 @@ disclosure prevents emission. A later build failure can leave a disclosure,
 which is not evidence of successful compilation. `--allow-governance-loss` is not a
 production-preservation feature; it is an explicit statement that the target
 does not provide the source runtime's governed-execution guarantee.
+
+A release operator can sign a governed Node build with a dedicated Ed25519
+artifact-signer key. The adjacent `app.js.sig.json` authenticates the exact
+JavaScript. Supply an independently trusted public key to `verify-js` to check
+a delivery, or to `run-js` to require the signature before launching Node.
+The launch still checks the source and policy and enforces TARL authority.
+See [signed governed Node artifacts](GENERAL_PURPOSE_LANGUAGE.md#signed-governed-node-artifacts).
+
+A deployment operator can also require an exact release approval with
+the Node release channel. Activate a reviewed signed build with its digest
+and expected previous generation. The channel refuses other builds, and
+restoring an earlier approval creates a new recorded generation. See
+[operator-approved Node release channels](GENERAL_PURPOSE_LANGUAGE.md#operator-approved-node-release-channels).
+
+The deployment operator can suspend future launches through a release
+channel and later resume with an exact reviewed signed build. A suspension
+records its reason and generation. See
+[suspension and recovery](GENERAL_PURPOSE_LANGUAGE.md#suspend-and-resume-a-release-channel).
 
 Additional target limits:
 
@@ -1883,7 +1918,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.11-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.12-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -1922,7 +1957,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.11 |
+| Term | Meaning in Thirsty-Lang 0.9.12 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -2038,7 +2073,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.11 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.12 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

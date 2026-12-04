@@ -50,7 +50,7 @@ def test_version_fallback(monkeypatch):
 
     monkeypatch.setattr(md, "version", boom)
     importlib.reload(tl)
-    assert tl.__version__ == "0.9.11"
+    assert tl.__version__ == "0.9.12"
     monkeypatch.undo()
     importlib.reload(tl)  # restore real metadata version
 
