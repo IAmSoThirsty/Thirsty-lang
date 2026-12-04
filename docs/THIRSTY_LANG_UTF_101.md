@@ -440,7 +440,10 @@ See [type-check a local module graph](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-l
 for a three-file example and the locked option. Governed Node builds and
 artifact verification use the same dependency-aware check. See
 [imported types in governed Node builds](GENERAL_PURPOSE_LANGUAGE.md#imported-types-in-governed-node-builds)
-for an imported nominal annotation.
+for an imported nominal annotation. Both execution hosts provide read-only
+local source module exports, including through `Any`. Exported containers
+retain their own mutation contracts. Rebuild Node artifacts that include a
+local source import when adopting this behavior.
 
 ### 7.2 Bindings and mutation
 

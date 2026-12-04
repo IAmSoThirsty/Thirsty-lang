@@ -159,6 +159,24 @@ def bind_expression(
     return f"__bindCollection({value}, {json.dumps(contract)}, '{span[0]}:{span[1]}')"
 
 
+# Local module bindings have their own identity and never enter the ordinary Map
+# mutation or collection-contract paths. Imported data values keep their identity.
+_SOURCE_NAMESPACES = """\
+const __sourceExports = new WeakMap();
+function __sourceNamespace(entries) {
+  const namespace = Object.freeze({
+    __proto__: null,
+    [Symbol.toPrimitive](hint) {
+      if (hint !== 'string') throw new TypeError('Cannot coerce a source module');
+      return '<module>';
+    },
+  });
+  __sourceExports.set(namespace, new Map(entries));
+  return namespace;
+}
+"""
+
+
 def host_prelude(
     policy: str,
     *,
@@ -264,7 +282,24 @@ def host_prelude(
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
-        + host.replace("/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else "")
+        + (_SOURCE_NAMESPACES if local_sources else "")
+        + host.replace(
+            "/*__SOURCE_GET__*/",
+            (
+                "  sequence = __sourceExports.get(sequence) ?? sequence;\n"
+                if local_sources
+                else ""
+            ),
+        )
+        .replace(
+            "/*__SOURCE_WRITE__*/",
+            (
+                "  if (__sourceExports.has(target)) throw new TypeError(loc + ': Module exports are read-only');\n"
+                if local_sources
+                else ""
+            ),
+        )
+        .replace("/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else "")
         .replace("/*__UNFOLD_ITERATION__*/", UNFOLD_ITERATION if unfolds else "")
         .replace("/*__UNFOLD_DISPLAY__*/", UNFOLD_DISPLAY if unfolds else "")
         .replace(
@@ -283,7 +318,15 @@ def host_prelude(
             "/*__UNFOLD_REFINEMENT__*/", UNFOLD_REFINEMENT if typed_unfolds else ""
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
-        + NODE_STDLIB
+        + NODE_STDLIB.replace(
+            "/*__SOURCE_MEMBER_READ__*/",
+            (
+                "  const exports = __sourceExports.get(value);\n"
+                "  if (exports) return exports.get(name) ?? null;\n"
+                if local_sources
+                else ""
+            ),
+        )
         + (CSV_RUNTIME if csv else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
@@ -779,7 +822,7 @@ function __defineStruct(name, tag, fields, loc) {
   return construct;
 }
 function __setMember(value, target, name, loc) {
-  if (target instanceof Map) return __set(value, target, name, loc);
+/*__SOURCE_WRITE__*/  if (target instanceof Map) return __set(value, target, name, loc);
   const nominal = __nominalValues.get(target);
   if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
   if (!nominal.schema.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
@@ -926,7 +969,7 @@ function __position(index, length, loc) {
   return Number(index);
 }
 function __get(sequence, index, loc) {
-  if (sequence instanceof Map) {
+/*__SOURCE_GET__*/  if (sequence instanceof Map) {
     const key = __stringKey(index, loc);
     if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found: ' + JSON.stringify(key));
     return sequence.get(key);
@@ -987,7 +1030,7 @@ function __slice(sequence, start, stop, step, loc) {
   return immutable ? __immutable(immutable.kind, result) : result;
 }
 function __set(value, target, index, loc) {
-  const dictionary = target instanceof Map;
+/*__SOURCE_WRITE__*/  const dictionary = target instanceof Map;
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
   const slot = dictionary ? __stringKey(index, loc) : __position(index, target.length, loc);
   const assign = () => {

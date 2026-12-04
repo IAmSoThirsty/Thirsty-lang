@@ -2762,6 +2762,19 @@ default arguments and re-exported members remain visible across imports.
 Two separate imports have separate nominal types. Explicitly dynamic values
 retain the existing `Any` behavior.
 
+Both execution hosts expose each local source module as a read-only snapshot
+of its exports. A module is truthy even with zero exports. Importing the same
+file twice creates two distinct modules. Printing a module shows `<module>`.
+Read exports with member access. Through `Any`, a string
+index can also read a named export. Assignments through either form and
+attempts to use the namespace as writable dictionary data fail at runtime.
+Exported lists, dictionaries, and structs keep their own identity and mutation
+contracts. To publish an updatable value, export a mutable object or a
+function that owns the update.
+
+Rebuild governed Node artifacts that include local source imports when
+upgrading to the read-only namespace implementation.
+
 The command checks source and exits. Initializers and guest effects run
 during `thirsty run` or `thirsty run-js` with the chosen runtime policy.
 The portable graph requires local imports at module scope.

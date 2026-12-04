@@ -15,6 +15,7 @@ from functools import partial, wraps
 from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
+from types import MappingProxyType
 from typing import Any
 
 from utf.tarl.broker import CapabilityBroker
@@ -222,6 +223,21 @@ class StructInstance:
     fields: dict[str, Any]
     type_environment: "Environment"
     native_identity: Any = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class _SourceNamespace:
+    """A local module's export snapshot, with identity per import instance."""
+
+    exports: MappingProxyType[str, object]
+
+    def __getitem__(self, name: object) -> object:
+        if type(name) is not str:
+            raise TypeError("Module export name must be a String")
+        return self.exports[name]
+
+    def __repr__(self) -> str:
+        return "<module>"
 
 
 class _LoopTransfer(Exception):
@@ -960,6 +976,8 @@ class Interpreter:
                 obj.set_field(stmt.target.member, value)
             elif isinstance(obj, StructInstance):
                 self._set_struct_field(obj, stmt.target.member, value)
+            elif isinstance(obj, _SourceNamespace):
+                raise TypeError("Module exports are read-only")
             elif isinstance(obj, dict):
                 checked_setitem(obj, stmt.target.member, value)
             else:
@@ -970,6 +988,8 @@ class Interpreter:
         elif isinstance(stmt.target, Subscript):
             obj = self._evaluate(stmt.target.obj)
             index = self._evaluate(stmt.target.index)
+            if isinstance(obj, _SourceNamespace):
+                raise TypeError("Module exports are read-only")
             set_index(obj, index, value)
         else:
             raise TypeError(f"invalid assignment target: {type(stmt.target).__name__}")
@@ -1618,7 +1638,7 @@ class Interpreter:
             wrapped[name] = self._bind_callable(guarded)
         return wrapped
 
-    def _import_thirsty_file(self, path: str) -> dict:
+    def _import_thirsty_file(self, path: str) -> _SourceNamespace:
         """Import a ``.thirsty`` source file under the caller's governance.
 
         Run source on a child interpreter sharing live caller restrictions and
@@ -1636,7 +1656,9 @@ class Interpreter:
         with self._execution_domain.importing_source() as budget:
             return self._load_thirsty_file(path, budget)
 
-    def _load_thirsty_file(self, path: str, budget: SourceImportBudget) -> dict:
+    def _load_thirsty_file(
+        self, path: str, budget: SourceImportBudget
+    ) -> _SourceNamespace:
         from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.module_system import read_guarded_source
@@ -1741,11 +1763,12 @@ class Interpreter:
         # The active caller frame retains its restrictions while the child's
         # declared pure/strict semantics can strengthen them.
         child.interpret(ast, mode=self.mode)
-        return {
+        exports = {
             name: value
             for name, value in child.env.vars.items()
             if name not in baseline
         }
+        return _SourceNamespace(MappingProxyType(exports))
 
     def _execute_import(self, stmt: ImportStmt) -> object:
         try:
@@ -3127,7 +3150,9 @@ class Interpreter:
         """obj[index] — index a reservoir (list), dict, or string."""
         obj = self._evaluate_impl(expr.obj)
         index = self._evaluate_impl(expr.index)
-        return get_index(obj, index)
+        return (
+            obj[index] if isinstance(obj, _SourceNamespace) else get_index(obj, index)
+        )
 
     def _evaluate_slice(self, expr: SliceExpr) -> object:
         """Evaluate receiver and provided bounds once, then validate and slice."""
@@ -3309,6 +3334,8 @@ class Interpreter:
                     required=len(parameters) - len(method.defaults),
                 )
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
+        if isinstance(obj, _SourceNamespace):
+            return obj.exports.get(name)
         if isinstance(obj, dict):
             return obj.get(name)
         raise TypeError(f"Cannot access member '{name}' on {type(obj).__name__}")

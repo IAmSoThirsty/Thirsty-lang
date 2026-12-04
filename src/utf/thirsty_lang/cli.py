@@ -2217,7 +2217,7 @@ def _emit_js_exports(ast, lines):
         if name not in BUILTINS and name not in {"print", "pour"}:
             names.append(name)
     entries = ", ".join(f"[{json.dumps(name)}, {_js_name(name)}]" for name in names)
-    lines.append(f"return new Map([{entries}]);")
+    lines.append(f"return __sourceNamespace([{entries}]);")
 
 
 _JS_PRIMITIVES = (
