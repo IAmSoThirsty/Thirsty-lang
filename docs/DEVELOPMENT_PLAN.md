@@ -543,9 +543,11 @@ identities when emitting annotations.
 The reference and Node launchers accept the same V2 project lock. Node
 builds can bind the lock into the verified artifact. Locked launches
 refuse missing or changed source inputs and a different lock before
-execution, while each effect still requires TARL authorization. Signed
-release artifacts, remote resolution, and a pinned Node toolchain remain
-part of later distribution work.
+execution, while each effect still requires TARL authorization.
+[Signed governed Node artifacts](GENERAL_PURPOSE_LANGUAGE.md#signed-governed-node-artifacts)
+add detached Ed25519 authentication using a release key chosen outside the
+artifact. The launch checks the signature over the bytes it passes to Node.
+Remote resolution, rollback policy, and a pinned Node toolchain remain open.
 
 The reference and Node hosts publish bounded UTF-8 output through
 `thirst::fs.write_file_atomic`. Policy authorizes the exact output target.

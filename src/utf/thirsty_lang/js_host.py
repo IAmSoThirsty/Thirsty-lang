@@ -382,13 +382,19 @@ def launch_verified(
     entry_source: str | None = None,
     lock_integrity: str | None = None,
     context_schema: ContextSchema | None = None,
+    artifact_key_file: Path | None = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
         raise ValueError("Governance denied: a nonempty host authority is required")
     if require_audit and audit_db is None:
         raise ValueError("--require-audit requires --audit-db")
-    node, code, env = _verified_node(artifact, expected, previous_projection=True)
+    node, code, env = _verified_node(
+        artifact,
+        expected,
+        previous_projection=True,
+        artifact_key_file=artifact_key_file,
+    )
     if audit_db is not None:
         # The guest filesystem adapters can access names under the launch directory.
         path = audit_db.resolve()
@@ -435,11 +441,20 @@ def launch_verified(
 
 
 def _verified_node(
-    artifact: Path, expected: str, *, previous_projection: bool = False
+    artifact: Path,
+    expected: str,
+    *,
+    previous_projection: bool = False,
+    artifact_key_file: Path | None = None,
 ) -> tuple[str, bytes, dict[str, str]]:
     code = expected.encode("utf-8")
-    with artifact.open("rb") as stream:
-        actual = stream.read(len(code) + 1)
+    if artifact_key_file is None:
+        with artifact.open("rb") as stream:
+            actual = stream.read(len(code) + 1)
+    else:
+        from utf.thirsty_lang.artifact_signature import read_signed_artifact
+
+        actual = read_signed_artifact(artifact)
     if actual != code:
         from utf.thirsty_lang.js_governed import previous_governed_projections
 
@@ -450,7 +465,10 @@ def _verified_node(
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
-        code = actual
+    if artifact_key_file is not None:
+        from utf.thirsty_lang.artifact_signature import verify_signature
+
+        verify_signature(artifact, artifact_key_file, captured_code=actual)
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
     node = None
@@ -476,7 +494,7 @@ def _verified_node(
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected
     }
-    return node, code, env
+    return node, actual, env
 
 
 def run_shield(
@@ -486,6 +504,7 @@ def run_shield(
     *,
     locked: bool = False,
     context_schema: ContextSchema | None = None,
+    artifact_key_file: Path | None = None,
 ) -> int:
     """Verify an installed Node artifact and use the embedding host's live grant."""
     from utf.thirsty_lang.cli import (
@@ -528,6 +547,7 @@ def run_shield(
             policy_text,
             run,
             context_schema=context_schema,
+            artifact_key_file=artifact_key_file,
         )
     except ShieldTransportError:
         return 1
@@ -542,6 +562,7 @@ def _launch_shield(
     run,
     *,
     context_schema: ContextSchema | None = None,
+    artifact_key_file: Path | None = None,
 ) -> int:
     from utf.tarl.broker import CapabilityBroker, CapabilityDenied
     from utf.tarl.runtime import TarlRuntime
@@ -551,7 +572,9 @@ def _launch_shield(
 
     if not run.matches(source, site):
         raise ShieldDenied("shield source or site does not match the run")
-    node, code, env = _verified_node(artifact, expected)
+    node, code, env = _verified_node(
+        artifact, expected, artifact_key_file=artifact_key_file
+    )
     runtime = TarlRuntime(parse_js_policy(policy, context_schema=context_schema))
     try:
         if context_schema is not None:

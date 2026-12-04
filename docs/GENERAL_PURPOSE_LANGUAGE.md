@@ -2934,6 +2934,33 @@ the first import's `Item` contract. The static checker rejects a known
 mismatch, and the Node runtime checks a mismatch arriving through `Any`
 at the annotated parameter.
 
+### Signed governed Node artifacts
+
+A release operator can sign the exact bytes produced by the policy-bound
+compiler. Create a dedicated Ed25519 key and give verifiers its public half
+through an independently trusted channel.
+
+```text
+tarl keygen artifact-signer --key-id local-release --out release.key.json --pub release.pub.json
+thirsty build app.thirsty --policy policy.tarl --artifact-signing-key release.key.json
+thirsty verify-js app.js --artifact-key-file release.pub.json
+thirsty run-js app.js --policy policy.tarl --authority reader --artifact-key-file release.pub.json
+```
+
+The build writes `app.js.sig.json` alongside `app.js`. Keep the private key on
+the signing host. The signature binds the exact JavaScript SHA-256 and the key
+ID. `verify-js` needs only the artifact, its sidecar and the trusted public key.
+`run-js` requires the original compilation inputs as well. It checks the
+signature over the same captured bytes it will pass to Node and rejects a
+missing or invalid signature when a public key is selected. Use the same
+`--locked` or `--context-schema` selections used at build time.
+
+Artifact signing authenticates the delivered program. TARL still authorizes
+each effect, and a shield still requires its own signed authority claim.
+Signed artifact inputs have a 64 MiB limit. Selecting a release key accepts
+any matching signed build under that key, including earlier builds. Select
+a trusted public key for each release when earlier signatures must be retired.
+
 ### Locked builds and launches
 
 From the project directory containing `thirsty.lock`, use `thirsty lock` to

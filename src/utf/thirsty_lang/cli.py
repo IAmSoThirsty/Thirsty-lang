@@ -351,7 +351,25 @@ def main():
     build_parser.add_argument(
         "--locked", action="store_true", help="Bind the Node build to the project lock"
     )
+    build_parser.add_argument(
+        "--artifact-signing-key",
+        type=Path,
+        metavar="FILE",
+        help="Sign the governed Node output with a private artifact-signer key",
+    )
     build_parser.add_argument("file", nargs="?", help="Entry point .thirsty file")
+
+    js_verify = subparsers.add_parser(
+        "verify-js", help="Authenticate a signed Node artifact without executing it"
+    )
+    js_verify.add_argument("file", type=Path, help="Compiled .js artifact")
+    js_verify.add_argument(
+        "--artifact-key-file",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help="Independently trusted artifact-signer public key",
+    )
 
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
     js_runner.add_argument(
@@ -402,6 +420,12 @@ def main():
         "--locked",
         action="store_true",
         help="Require the build's verified project lock",
+    )
+    js_runner.add_argument(
+        "--artifact-key-file",
+        type=Path,
+        metavar="FILE",
+        help="Require a valid artifact signature from this trusted release key",
     )
     _add_execution_limit_options(js_runner, node=True)
     for launcher in (run_parser, js_runner):
@@ -600,6 +624,8 @@ def main():
             cmd_build(args)
         elif args.command == "run-js":
             cmd_run_js(args)
+        elif args.command == "verify-js":
+            cmd_verify_js(args)
         elif args.command == "shield-stop":
             cmd_shield_stop(args)
         elif args.command == "shield-renew":
@@ -1450,6 +1476,9 @@ def cmd_build(args):
 
     opt_out = getattr(args, "allow_governance_loss", False)
     locked = getattr(args, "locked", False)
+    signing_key = getattr(args, "artifact_signing_key", None)
+    if signing_key is not None and (target != "js" or opt_out):
+        raise ValueError("--artifact-signing-key requires the policy-bound Node target")
     if locked and (target != "js" or opt_out):
         raise ValueError("--locked build requires the policy-bound Node target")
     lock = _node_project_lock(locked)
@@ -1501,6 +1530,25 @@ def cmd_build(args):
             compiled_code = _transpile_to_js(ast)
     elif target != "wasm-pyodide":
         raise ValueError(f"Unsupported build target: {target}")
+    artifact = Path(base + ".js")
+    code = compiled_code.encode("utf-8") if target == "js" else b""
+    signature = None
+    if signing_key is not None:
+        from utf.thirsty_lang.artifact_signature import (
+            prepare_signature,
+            signature_path,
+        )
+
+        for output in (
+            artifact,
+            signature_path(artifact),
+            Path(base + ".manifest.json"),
+        ):
+            if output.resolve() == signing_key.resolve() or (
+                output.is_file() and output.samefile(signing_key)
+            ):
+                raise ValueError("A signed build output cannot replace its signing key")
+        signature = prepare_signature(code, signing_key)
     _emit_manifest(
         ast,
         args.file,
@@ -1523,14 +1571,28 @@ def cmd_build(args):
         print(f"Built: {output_path}")
 
     elif target == "js":
-        # Simple JavaScript transpilation
-        output_path = base + ".js"
-        Path(output_path).write_bytes(compiled_code.encode("utf-8"))
-        print(f"Built: {output_path}")
+        artifact.write_bytes(code)
+        if signature is not None:
+            from utf.thirsty_lang.artifact_signature import publish_signature
+
+            receipt = publish_signature(artifact, signature)
+            print(f"Signature: {receipt}")
+        print(f"Built: {artifact}")
 
     elif target == "wasm-pyodide":
         output_path = _build_pyodide(source, base, allow_ungoverned=governance_loss)
         print(f"Built: {output_path}")
+
+
+def cmd_verify_js(args):
+    """Authenticate a delivered artifact without rebuilding or starting Node."""
+    from utf.thirsty_lang.artifact_signature import verify_signature
+
+    if args.file.suffix != ".js":
+        raise ValueError("verify-js requires a compiled .js artifact")
+    print(
+        json.dumps(verify_signature(args.file, args.artifact_key_file), sort_keys=True)
+    )
 
 
 def cmd_run_js(args):
@@ -1558,6 +1620,7 @@ def cmd_run_js(args):
         context_schema=context_schema,
     )
     block = module_shield(ast)
+    artifact_key_file = getattr(args, "artifact_key_file", None)
     run_id = getattr(args, "shield_run_id", None)
     generation = getattr(args, "shield_generation", None)
     audit_db = getattr(args, "audit_db", None)
@@ -1606,6 +1669,7 @@ def cmd_run_js(args):
                     policy,
                     run,
                     context_schema=context_schema,
+                    artifact_key_file=artifact_key_file,
                 )
         except ShieldDenied as error:
             print(f"Governance denied: {error}", file=sys.stderr)
@@ -1638,6 +1702,7 @@ def cmd_run_js(args):
             lock_integrity=lock.fingerprint if lock is not None else None,
             context_schema=context_schema,
             require_audit=require_audit,
+            artifact_key_file=artifact_key_file,
         )
     if status:
         sys.exit(status)

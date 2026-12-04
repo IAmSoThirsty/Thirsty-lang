@@ -4,7 +4,8 @@ Deployment key management for the T.A.R.L. trust roots.
 A hardened deployment depends on three Ed25519 trust roots — the **authority
 issuer** (signs authority claims), the **proof signer** (signs decision proofs),
 and the **time authority** (signs trusted time). The optional audit-checkpoint
-role signs decision archive checkpoints for handoff. Before this module those keys
+role signs decision archive checkpoints for handoff. An independent artifact
+signer authenticates compiled Node releases. Before this module those keys
 existed only as raw 32-byte seeds passed as hex on the command line: there was
 no generation tool, no on-disk format, and no rotation story, and a hex seed on
 an argv line is exposed to anything that can read the process table.
@@ -45,11 +46,13 @@ ROLE_AUTHORITY_ISSUER = "authority-issuer"
 ROLE_PROOF_SIGNER = "proof-signer"
 ROLE_TIME_AUTHORITY = "time-authority"
 ROLE_AUDIT_CHECKPOINT = "audit-checkpoint"
+ROLE_ARTIFACT_SIGNER = "artifact-signer"
 ROLES = (
     ROLE_AUTHORITY_ISSUER,
     ROLE_PROOF_SIGNER,
     ROLE_TIME_AUTHORITY,
     ROLE_AUDIT_CHECKPOINT,
+    ROLE_ARTIFACT_SIGNER,
 )
 
 
@@ -184,6 +187,7 @@ __all__ = [
     "ROLE_PROOF_SIGNER",
     "ROLE_TIME_AUTHORITY",
     "ROLE_AUDIT_CHECKPOINT",
+    "ROLE_ARTIFACT_SIGNER",
     "ROLES",
     "KeyFile",
     "generate",

@@ -1510,6 +1510,13 @@ which is not evidence of successful compilation. `--allow-governance-loss` is no
 production-preservation feature; it is an explicit statement that the target
 does not provide the source runtime's governed-execution guarantee.
 
+A release operator can sign a governed Node build with a dedicated Ed25519
+artifact-signer key. The adjacent `app.js.sig.json` authenticates the exact
+JavaScript. Supply an independently trusted public key to `verify-js` to check
+a delivery, or to `run-js` to require the signature before launching Node.
+The launch still checks the source and policy and enforces TARL authority.
+See [signed governed Node artifacts](GENERAL_PURPOSE_LANGUAGE.md#signed-governed-node-artifacts).
+
 Additional target limits:
 
 - `llvm-ir` emits a constant entrypoint for the `closed-scalar-i32/v1` profile.
