@@ -456,6 +456,10 @@ Each visited collection item consumes an execution step.
 short-circuit behavior and branch-aware checking on both hosts. The formatter
 preserves the boundary between the condition and enclosing operators.
 
+[Awaited cascades](GENERAL_PURPOSE_LANGUAGE.md#awaited-cascades) yield the
+completed value on both hosts. Governed Node uses the ordinary checked call
+path and shares the run's finite execution limits.
+
 [Named arguments](GENERAL_PURPOSE_LANGUAGE.md#named-arguments) bind values by
 declared names while preserving source-order evaluation on both hosts.
 Known callable descriptors carry names and both hosts verify dynamic binding

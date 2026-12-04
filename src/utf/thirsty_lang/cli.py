@@ -20,6 +20,7 @@ from utf.thirsty_lang.ast import (
     BlockStmt,
     BoolLiteral,
     CallExpr,
+    CascadeCall,
     CleanupStmt,
     CombineExpr,
     ComprehensionClause,
@@ -1991,6 +1992,7 @@ def _emit_js_module(
         modeled_nodes.update(
             {
                 CStyleForStmt,
+                CascadeCall,
                 CleanupStmt,
                 CombineExpr,
                 CondenseExpr,
@@ -2473,7 +2475,7 @@ def _js_expression(
 def _js_expression_value(
     expr, names: dict[str, str] | None, *, guarded, contracts, contract_for, pure
 ) -> str:
-    def emit(child):
+    def emit(child) -> str:
         return _js_expression(
             child,
             names,
@@ -2594,6 +2596,8 @@ def _js_expression_value(
             raise ValueError("Invalid combine operator")
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
+    elif guarded and isinstance(expr, CascadeCall):
+        return emit(expr.expr)
     elif guarded and isinstance(expr, GuardExpr):
         return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
@@ -2904,7 +2908,9 @@ def _js_stmt(
     ):
         # These statements can finish without producing a value.
         lines.append(f"{prefix}{remember}null;")
-    if isinstance(stmt, ExprStmt):
+    if isinstance(stmt, ExprStmt) or (
+        contracts is not None and isinstance(stmt, CascadeCall)
+    ):
         lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
     elif type(stmt) in (FunctionDecl, GovernedFunctionDecl, GeneratorDecl) and (
         contracts is not None or not in_function

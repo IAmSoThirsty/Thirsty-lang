@@ -2069,6 +2069,25 @@ or subscript receiver so the enclosing operation stays outside the condition.
 A value evaluated on the true path still follows the ordinary call, execution
 budget, and TARL authority rules.
 
+### Awaited cascades
+
+`cascade expression` completes the expression before execution continues. It
+yields the completed value in an expression or as the last statement of a
+function with an implicit result.
+
+```thirsty
+glass double(value: Int) -> Int { return value * 2 }
+glass completed(value: Int) { cascade double(value) }
+pour (cascade completed(4))
+```
+
+On both hosts, a cascade call evaluates the callee followed by supplied
+arguments in source order, once each. The call uses the ordinary checks for
+named and default arguments, effect bounds, and policy, and shares the
+run's call-depth limit. The reference host uses an executor worker for the
+outer cascade. Governed Node completes the call on its current execution
+stack.
+
 ### Named arguments
 
 Supply a named argument as `parameter: expression`. Positional arguments
@@ -2095,8 +2114,8 @@ Named arguments work on named and anonymous functions and struct
 constructors, including aliases and imports on both hosts. The reference
 host also supports named arguments for morph functions, bound fountain methods, and
 fountains with a single initializer. A bound receiver is supplied by the
-host. It takes no argument name. Reference `cascade` calls apply the same
-binding rules before submitting the call.
+host. It takes no argument name. Both hosts apply the same binding rules to
+`cascade` calls.
 
 Built-in and foreign functions keep positional signatures. Standalone JS
 and LLVM builds reject named calls.

@@ -225,14 +225,16 @@ interpreter lock. Nested `interpret` on an already active interpreter restores
 the caller's semantic mode and governance-floor state on return or failure. A
 top-level call retains the existing behavior of selecting its program's mode.
 
-`cascade call(...)` continues to return the awaited result. At the outer cascade,
-the runtime explicitly hands the run's thread ownership to its executor worker
-and waits for that worker. A cascade encountered by the active worker executes
+`cascade call(...)` returns the completed result on both hosts. At the outer
+cascade, the reference host explicitly hands the run's thread ownership to
+its executor worker and waits for that worker. A cascade encountered by the active worker executes
 its nested work on that worker before returning. It does not occupy every pool
 worker with tasks that wait for another task in the same pool. Nested calls still
-consume the shared call-depth and step budgets.
+consume the shared call-depth and step budgets. Governed Node completes the
+call on its current execution stack with the ordinary call and governance
+checks and the same run's limits.
 
-The explicit handoff preserves context and restores ownership when the worker
+The reference host's explicit handoff preserves context and restores ownership when the worker
 finishes or submission fails. Cancellation does not release the state while a
 worker is still running. If the waiting caller is interrupted, the execution
 layer signals a stop and awaits that same worker before releasing ownership. A

@@ -688,9 +688,11 @@ callee and argument expressions evaluate once; they are not evaluated again on
 the error path. Errors and caller/definer governance restrictions still
 propagate. Explicit/host `Task` descriptors remain gradual where a runtime
 task-value contract is not defined. No new async protocol or scheduler guarantee
-is supplied by the M3.5 correction. M4.1 adds explicit single-run ownership and
-thread transfer: the first cascade uses a worker, nested cascades execute there,
-and all share the caller's finite limits. Cancellation and execution stops bypass
+is supplied by the M3.5 correction. The reference host's M4.1 execution layer
+transfers ownership to a worker for the first cascade and runs nested
+cascades on that worker. Governed Node completes the same call on its
+current execution stack. Both hosts share the caller's finite limits across
+nested calls. Cancellation and execution stops bypass
 guest spillage and prohibit further guest finalizers. Host cleanup must occur
 after the run unwinds. See [EXECUTION_CONTROL.md](EXECUTION_CONTROL.md).
 
