@@ -26,6 +26,7 @@ from utf.thirsty_lang.ast import (
     ClassDecl,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
     GovernedFunctionDecl,
     Identifier,
     ImportStmt,
@@ -847,14 +848,17 @@ def _function_info(
         "return_type": stmt.return_type,
         "governed": isinstance(stmt, GovernedFunctionDecl),
     }
-    if isinstance(stmt, GeneratorDecl):
+    if isinstance(stmt, (GeneratorDecl, GeneratorExpr)):
         info["generator"] = True
         info["return_type"] = stmt.return_type or "Unfold"
     if stmt.defaults:
         info["defaulted_parameters"] = [
             name for name, _ in stmt.params[-len(stmt.defaults) :]
         ]
-    if not isinstance(stmt, LambdaExpr) and stmt.effects is not None:
+    if (
+        isinstance(stmt, (FunctionDecl, GovernedFunctionDecl, GeneratorExpr))
+        and stmt.effects is not None
+    ):
         info["effect_bound"] = [
             {"action": action, "target": target}
             for action, target in sorted(stmt.effects)

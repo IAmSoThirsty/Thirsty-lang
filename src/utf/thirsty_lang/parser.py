@@ -33,6 +33,7 @@ from utf.thirsty_lang.ast import (
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -296,6 +297,11 @@ class Parser:
         elif t == TokenType.LBRACE:
             return self._parse_block()
         elif t == TokenType.GLASS:
+            after_glass = self._peek_next().type
+            if after_glass == TokenType.STAR:
+                after_glass = self._peek_next(2).type
+            if after_glass == TokenType.LPAREN:
+                return self._parse_expr_statement()
             return self._parse_function_decl()
         elif t == TokenType.FOUNTAIN:
             return self._parse_class_decl()
@@ -355,6 +361,8 @@ class Parser:
         if generator is not None:
             self._generator_body = generator
         try:
+            if generator and not self._check(TokenType.LBRACE):
+                self._expect(TokenType.LBRACE)
             start = self._advance()  # consume {
             stmts = []
             while not self._check(TokenType.RBRACE) and not self._is_at_end():
@@ -1302,12 +1310,24 @@ class Parser:
         return None
 
     def _parse_lambda_expr(self) -> LambdaExpr:
-        """glass(params) [-> type] { body } — anonymous function expression."""
+        """Parse a plain or suspended anonymous function expression."""
         start = self._advance()  # glass
+        generator = self._match(TokenType.STAR)
         params, defaults = self._parse_params(allow_defaults=True)
         return_type = None
         if self._match(TokenType.ARROW):
             return_type = self._parse_type_name()
+        if generator:
+            effects = self._parse_effects()
+            body = self._parse_block(loop_depth=0, generator=True)
+            return GeneratorExpr(
+                params=params,
+                body=body,
+                return_type=return_type,
+                defaults=defaults,
+                effects=effects,
+                span=self._span(start),
+            )
         body = self._parse_block(loop_depth=0, generator=False)
         return LambdaExpr(
             params=params,

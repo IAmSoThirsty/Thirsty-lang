@@ -670,9 +670,31 @@ A policy denial or execution stop ends the traversal and skips remaining
 guest finalizers. A terminal failure during close also takes precedence over
 an ordinary error that was already being handled. A finalizer cannot yield.
 A finalizer entered across suspension can use its own loops and cannot
-transfer control to an enclosing loop. Generator declarations support
-named functions, regular parameters and defaults, and effect bounds.
-Anonymous generators and fountain generator methods remain future work.
+transfer control to an enclosing loop.
+
+Use `glass*(...)` without a declaration name to make a generator value.
+Both forms support default and named arguments, `Unfold[T]` return types,
+and `effects` bounds. An anonymous generator captures its defining scope
+and can be passed as a callback or returned by a function.
+
+```thirsty
+glass make_range(start: Int) {
+    return glass*(count: Int = 3) -> Unfold[Int] effects [] {
+        drink mut i = 0
+        refill (i < count) {
+            yield start + i
+            i = i + 1
+        }
+    }
+}
+
+drink values = make_range(10)
+pour [item for item in values(count: 2)]
+```
+
+With `write stdout` allowed, this prints `[10, 11]` on both hosts. The producer
+body starts when the comprehension asks for its first item. Fountain
+generator methods remain future work.
 
 ## Leaving or skipping a loop
 

@@ -46,6 +46,7 @@ from utf.thirsty_lang.ast import (
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -2931,6 +2932,17 @@ class Interpreter:
             return self._evaluate_binary(expr)
         elif isinstance(expr, UnaryOp):
             return self._evaluate_unary(expr)
+        elif isinstance(expr, GeneratorExpr):
+            from utf.thirsty_lang.generator_support import generator_paths
+
+            return self._make_closure(
+                expr.params,
+                expr.body,
+                return_type=expr.return_type,
+                effects=expr.effects,
+                defaults=expr.defaults,
+                suspensions=generator_paths(expr.body),
+            )
         elif isinstance(expr, LambdaExpr):
             return self._make_closure(
                 expr.params,

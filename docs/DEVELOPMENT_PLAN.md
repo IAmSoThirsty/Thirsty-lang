@@ -554,13 +554,13 @@ creator, definer, and consumer restrictions, including `sip` admission and
 the execution budget. `Unfold[T]` checks yielded items before delivery
 and provides the item type to loops and comprehensions. The contract follows
 aliases without prefetching or weakening pre-existing mutable constraints.
-Named [generator functions](GENERAL_PURPOSE_LANGUAGE.md#suspended-generator-functions)
-now supply suspended bodies with `glass*` and `yield` on both hosts. They
+Named and anonymous [generator functions](GENERAL_PURPOSE_LANGUAGE.md#suspended-generator-functions)
+supply suspended bodies with `glass*` and `yield` on both hosts. They
 reuse `Unfold[T]` delivery checks and run each resumption under the active
 limits and effect restrictions. Both hosts close entered generator cleanup
 frames on ordinary traversal exit. A terminal denial or stop prevents the
 remaining guest finalizers from running. A general iterator protocol and
-anonymous and fountain generator forms remain open.
+fountain generator methods remain open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause

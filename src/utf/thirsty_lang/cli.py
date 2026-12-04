@@ -29,6 +29,7 @@ from utf.thirsty_lang.ast import (
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
     Identifier,
     IfStmt,
     ImportStmt,
@@ -1750,6 +1751,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 EnumDecl,
                 ForStmt,
                 GeneratorDecl,
+                GeneratorExpr,
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
@@ -1787,7 +1789,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         visited += 1
         if isinstance(node, (SipStmt, TimesStmt)):
             runtime_features.add(type(node))
-        if isinstance(node, GeneratorDecl):
+        if isinstance(node, (GeneratorDecl, GeneratorExpr)):
             if not guarded:
                 raise ValueError("A generator requires a policy-bound JavaScript host")
             generator_paths(node.body)
@@ -1815,7 +1817,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                     "Standalone JavaScript does not support parameter defaults"
                 )
             validate_defaults(node.defaults, len(node.params))
-        if isinstance(node, FunctionDecl) and node.effects is not None:
+        if isinstance(node, (FunctionDecl, GeneratorExpr)) and node.effects is not None:
             if not guarded:
                 raise ValueError(
                     "An effects clause requires a policy-bound JavaScript host"
@@ -2396,7 +2398,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         if stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
-    generator = isinstance(stmt, GeneratorDecl)
+    generator = isinstance(stmt, (GeneratorDecl, GeneratorExpr))
     body_indent = indent + 1
     if generator:
         lines.append(
@@ -2432,7 +2434,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         lines.append(f"{prefix}  }})();")
         checked = bind_expression("__returned", result_contract, stmt.span)
         lines.append(f"{prefix}  return {checked};")
-    effects = stmt.effects if isinstance(stmt, FunctionDecl) else None
+    effects = stmt.effects if isinstance(stmt, (FunctionDecl, GeneratorExpr)) else None
     if effects is not None:
         bounds = json.dumps(sorted(checked_effects(effects) or ()))
         lines.append(f"{prefix}}}, {bounds});")

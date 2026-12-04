@@ -36,6 +36,7 @@ from utf.thirsty_lang.ast import (
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -773,15 +774,22 @@ class Checker:
             )
             for _, annotation in expr.params
         ]
+        generator = isinstance(expr, GeneratorExpr)
         return_type = (
             self._resolve_type(expr.return_type, expr, deferred=True)
             if expr.return_type
-            else AnyType()
+            else (UnfoldType() if generator else AnyType())
         )
+        item_type = None
+        bound = None
+        if isinstance(expr, GeneratorExpr):
+            item_type = self._check_generator_item_type(expr, return_type)
+            bound = checked_effects(expr.effects)
         first_default = len(expr.params) - len(expr.defaults)
         signature = FunctionType(
             param_types,
             return_type,
+            effects=bound,
             param_names=tuple(name for name, _ in expr.params),
             required=first_default if expr.defaults else None,
         )
@@ -789,6 +797,7 @@ class Checker:
             binding["type"] = signature
         previous_return = self.current_function_return_type
         previous_item = self._generator_item_type
+        previous_bound = self._effect_bound
         self._generator_item_type = None
         self.enter_scope(deferred=True)
         try:
@@ -803,13 +812,28 @@ class Checker:
                     name, {"type": parameter_type, "is_mut": False, "kind": "param"}
                 ):
                     self.errors.append(make_error("E010", span=expr.span, name=name))
-            self.current_function_return_type = return_type
+            self.current_function_return_type = VoidType() if generator else return_type
+            self._generator_item_type = item_type
+            self._effect_bound = intersect_effects(previous_bound, bound)
             self._check_block(expr.body)
         finally:
             self.current_function_return_type = previous_return
             self._generator_item_type = previous_item
+            self._effect_bound = previous_bound
             self.exit_scope()
         return signature
+
+    def _check_generator_item_type(
+        self, node: GeneratorDecl | GeneratorExpr, return_type: Type
+    ) -> Type:
+        try:
+            generator_paths(node.body)
+        except ValueError as error:
+            self._unsupported(node, str(error))
+        if isinstance(return_type, UnfoldType):
+            return return_type.item_type
+        self._unsupported(node, "A generator return type must be Unfold[T]")
+        return AnyType()
 
     def _check_function_decl(
         self,
@@ -849,17 +873,11 @@ class Checker:
             if stmt.return_type
             else (UnfoldType() if generator else AnyType())
         )
-        item_type = None
-        if generator:
-            try:
-                generator_paths(stmt.body)
-            except ValueError as error:
-                self._unsupported(stmt, str(error))
-            if isinstance(ret_type, UnfoldType):
-                item_type = ret_type.item_type
-            else:
-                self._unsupported(stmt, "A generator return type must be Unfold[T]")
-                item_type = AnyType()
+        item_type = (
+            self._check_generator_item_type(stmt, ret_type)
+            if isinstance(stmt, GeneratorDecl)
+            else None
+        )
         bound = checked_effects(stmt.effects)
         # Recursive calls use the complete signature, including optional arguments.
         binding_scope.bindings[stmt.name] = {
