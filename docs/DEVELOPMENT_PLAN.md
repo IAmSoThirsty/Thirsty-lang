@@ -655,7 +655,9 @@ can require durable audit per managed run. An archive failure denies a new
 stdout dispatch and leaves independent stop available through the shield ledger.
 The embedding shield supervisor can also release a bounded, opaque input
 through a named recipient adapter after checking the signed scope and the TARL
-release policy. Reference and Node share durable admission for this path.
+release policy. Both hosts also send fixed, signed incident selectors to a
+bounded review inbox through the same durable admission boundary. An
+operator reviews reports and decides whether to intervene.
 OS worker isolation remains open.
 
 1. **Effect types and capability attenuation.** Local development implements

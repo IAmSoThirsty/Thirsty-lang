@@ -590,14 +590,21 @@ def extract_proof_obligations(
         shield = module_shield(ast)
         if shield is not None:
             try:
-                releases = tuple(checked_body(shield).releases.values())
+                body = checked_body(shield)
             except ShieldProfileError:
                 # Invalid shields cannot dispatch any operation.
-                releases = ()
-            capabilities.extend(
-                CapabilityObligation("release", release_target(recipient), "release_to")
-                for _, recipient in releases
-            )
+                pass
+            else:
+                capabilities.extend(
+                    CapabilityObligation(
+                        "release", release_target(recipient), "release_to"
+                    )
+                    for _, recipient in body.releases.values()
+                )
+                capabilities.extend(
+                    CapabilityObligation("report", selectors.target, "report_peer")
+                    for selectors in body.reports.values()
+                )
 
     contract_obligations = _contract_obligations(ast)
     required_actions = sorted(

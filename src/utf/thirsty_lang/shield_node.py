@@ -14,6 +14,7 @@ from utf.thirsty_lang.shield import (
     ShieldRun,
     _valid_release_name,
 )
+from utf.thirsty_lang.shield_reports import ReportSelectors
 
 _MAX_CODE_BYTES = 8 * 1024 * 1024
 _MAX_REQUESTS = 1024
@@ -56,7 +57,7 @@ function __shield(op, text) {
   if (typeof exchange !== 'function') {
     throw Object.assign(new Error('Governance denied: private shield channel required'), {status: 2});
   }
-  const id = op === 'check' ? 1 : op === 'write' ? 2 : op === 'surrender' ? 3 : /*__RELEASE_OPCODE__*/0;
+  const id = op === 'check' ? 1 : op === 'write' ? 2 : op === 'surrender' ? 3 : /*__RELEASE_OPCODE__*//*__REPORT_OPCODE__*/0;
   if (!id || (id === 3 ? text !== undefined : typeof text !== 'string')) {
     throw Error('invalid shield operation');
   }
@@ -78,10 +79,12 @@ function __shield(op, text) {
 }
 """
 _CHANNEL_TEMPLATE = f"const __shieldLimit = {MAX_RECORD_BYTES};\n" + _CHANNEL_TEMPLATE
-JS_CHANNEL = _CHANNEL_TEMPLATE.replace("/*__RELEASE_OPCODE__*/", "")
-JS_RELEASE_CHANNEL = _CHANNEL_TEMPLATE.replace(
-    "/*__RELEASE_OPCODE__*/", "op === 'release' ? 4 : "
-)
+
+
+def shield_channel(*, release: bool, report: bool) -> str:
+    return _CHANNEL_TEMPLATE.replace(
+        "/*__RELEASE_OPCODE__*/", "op === 'release' ? 4 : " if release else ""
+    ).replace("/*__REPORT_OPCODE__*/", "op === 'report' ? 5 : " if report else "")
 
 
 class ShieldTransportError(Exception):
@@ -96,6 +99,7 @@ def invoke_node(
     env: Mapping[str, str],
     *,
     authorize_release: Callable[[str], object] | None = None,
+    authorize_report: Callable[[str], object] | None = None,
 ) -> int:
     """Execute caller-verified bytes with private child stdio and bounded frames."""
     if type(code) is not bytes or len(code) > _MAX_CODE_BYTES:
@@ -170,7 +174,7 @@ def invoke_node(
                 op = header[0]
                 size = int.from_bytes(header[1:], "big")
                 if (
-                    op not in (1, 2, 3, 4)
+                    op not in (1, 2, 3, 4, 5)
                     or size >= MAX_RECORD_BYTES
                     or (op == 3 and size)
                 ):
@@ -196,6 +200,21 @@ def invoke_node(
                         names[0],
                         names[1],
                         lambda target: authorize_live(authorize_release, target),
+                    )
+                elif op == 5:
+                    if authorize_report is None:
+                        raise ShieldTransportError("shield report channel unavailable")
+                    try:
+                        selectors = ReportSelectors.from_fields(
+                            payload.decode("ascii").split("\0")
+                        )
+                    except ValueError as exc:
+                        raise ShieldTransportError(
+                            "invalid Node shield report selectors"
+                        ) from exc
+                    channel.report(
+                        selectors,
+                        lambda target: authorize_live(authorize_report, target),
                     )
                 else:
                     text = payload.decode("utf-8")

@@ -1492,7 +1492,9 @@ hosts. Build it with a policy and run it with `--authority-token` and
 scopes. The holder can call `surrender()` and the embedding host can stop
 further dispatch. In local development, the embedding supervisor can bind
 an opaque input and route it to a named recipient with a signed release grant
-and a TARL release policy. See [opaque shield inputs](DEFENSIVE_COMPARTMENTS.md#opaque-inputs-and-recipient-specific-release).
+and a TARL release policy. A managed shield can also send a one-use incident
+report to its designated supervisor for review. See [opaque shield inputs](DEFENSIVE_COMPARTMENTS.md#opaque-inputs-and-recipient-specific-release)
+and [bounded peer-report inbox](DEFENSIVE_COMPARTMENTS.md#bounded-peer-report-inbox).
 Compatibility builds require explicit `--allow-governance-loss` and reject shields.
 
 The manifest is mandatory and is persisted before executable output or

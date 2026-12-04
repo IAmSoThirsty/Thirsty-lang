@@ -2224,6 +2224,13 @@ class Interpreter:
                     run.release(
                         binding, recipient, lambda target: authorize("release", target)
                     )
+                elif id(stmt) in body.reports:
+                    if run is None:
+                        raise ShieldDenied("shield report requires a supervised run")
+                    run.report(
+                        body.reports[id(stmt)],
+                        lambda target: authorize("report", target),
+                    )
                 elif run is not None:
                     # The shared profile admits only the holder's surrender() here.
                     run.surrender()

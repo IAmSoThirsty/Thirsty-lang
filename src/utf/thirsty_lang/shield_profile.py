@@ -20,6 +20,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
 )
 from utf.thirsty_lang.shield import _valid_release_name
+from utf.thirsty_lang.shield_reports import ReportSelectors
 from utf.thirsty_lang.token import TokenType
 
 
@@ -85,6 +86,7 @@ def public_record(stmt: PourStmt) -> str:
 class ShieldBody:
     statements: tuple[Stmt, ...]
     releases: dict[int, tuple[str, str]]
+    reports: dict[int, ReportSelectors]
 
 
 def _call_named(expr: Expr | None, name: str, arity: int) -> TypeGuard[CallExpr]:
@@ -113,6 +115,7 @@ def checked_body(block: SecurityBlock) -> ShieldBody:
     protected: dict[str, str] = {}
     statements: list[Stmt] = []
     releases: dict[int, tuple[str, str]] = {}
+    reports: dict[int, ReportSelectors] = {}
     for stmt in block.body.statements:
         if type(stmt) is VariableDecl:
             if (
@@ -164,6 +167,15 @@ def checked_body(block: SecurityBlock) -> ShieldBody:
                     "release_to requires a literal recipient and an opaque shield input",
                 )
             releases[id(stmt)] = (binding, recipient)
+        elif type(stmt) is ExprStmt and _call_named(stmt.expr, "report_peer", 4):
+            fields = [
+                arg.value if type(arg) is StringLiteral else None
+                for arg in stmt.expr.args
+            ]
+            try:
+                reports[id(stmt)] = ReportSelectors.from_fields(fields)
+            except ValueError as exc:
+                raise ShieldProfileError(stmt, str(exc)) from exc
         elif type(stmt) is ExprStmt and _call_named(stmt.expr, "surrender", 0):
             pass
         else:
@@ -171,4 +183,4 @@ def checked_body(block: SecurityBlock) -> ShieldBody:
                 stmt, "operation outside the stdout shield effect bound"
             )
         statements.append(stmt)
-    return ShieldBody(tuple(statements), releases)
+    return ShieldBody(tuple(statements), releases, reports)

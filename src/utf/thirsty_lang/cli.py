@@ -404,6 +404,12 @@ def main():
         help="Require the build's verified project lock",
     )
     _add_execution_limit_options(js_runner, node=True)
+    for launcher in (run_parser, js_runner):
+        launcher.add_argument(
+            "--shield-supervisor",
+            metavar="NAME",
+            help="Host-selected shield report supervisor",
+        )
 
     shield_stop = subparsers.add_parser(
         "shield-stop", help="Stop new dispatches for a shield run"
@@ -429,6 +435,17 @@ def main():
         "shield-report", help="Report durable shield audit and stop status"
     )
     shield_report.add_argument("run_id", metavar="RUN_ID")
+
+    shield_inbox = subparsers.add_parser(
+        "shield-inbox", help="Read a supervisor's shield review inbox"
+    )
+    shield_inbox.add_argument("supervisor")
+    shield_inbox.add_argument("--limit", type=int, default=32)
+    shield_ack = subparsers.add_parser(
+        "shield-ack", help="Acknowledge a shield incident report"
+    )
+    shield_ack.add_argument("supervisor")
+    shield_ack.add_argument("report_id")
 
     # prove
     prove_parser = subparsers.add_parser(
@@ -589,6 +606,8 @@ def main():
             cmd_shield_renew(args)
         elif args.command == "shield-report":
             cmd_shield_report(args)
+        elif args.command in {"shield-inbox", "shield-ack"}:
+            cmd_shield_inbox(args)
         elif args.command == "prove":
             cmd_prove(args)
         elif args.command == "explain-denial":
@@ -813,6 +832,7 @@ def _cmd_run(args, resources):
             file=sys.stderr,
         )
         sys.exit(2)
+    report_supervisor = _shield_report_supervisor(args, generation)
     execution_limits = _execution_limits(args)
     security_options = (
         "locked",
@@ -829,6 +849,7 @@ def _cmd_run(args, resources):
         "require_audit",
         "shield_run_id",
         "shield_generation",
+        "shield_supervisor",
         "path_guard_root",
     )
     if unsafe_core and (
@@ -896,6 +917,7 @@ result
                 "require_audit",
                 "shield_run_id",
                 "shield_generation",
+                "shield_supervisor",
                 "path_guard_root",
             )
             if (
@@ -1117,6 +1139,7 @@ result
                 sys.stdout.buffer,
                 run_id=run_id,
                 generation=generation,
+                report_supervisor=report_supervisor,
             ) as run:
                 interpreter.interpret_shield(source, run, mode=args.thirst_level)
             return
@@ -1545,6 +1568,7 @@ def cmd_run_js(args):
             file=sys.stderr,
         )
         sys.exit(2)
+    report_supervisor = _shield_report_supervisor(args, generation)
     if block is not None:
         if audit_db is not None or require_audit:
             raise ValueError(
@@ -1572,6 +1596,7 @@ def cmd_run_js(args):
                 sys.stdout.buffer,
                 run_id=run_id,
                 generation=generation,
+                report_supervisor=report_supervisor,
             ) as run:
                 status = _launch_shield(
                     artifact,
@@ -1616,6 +1641,42 @@ def cmd_run_js(args):
         )
     if status:
         sys.exit(status)
+
+
+def _shield_report_supervisor(args, generation):
+    from utf.thirsty_lang.shield_reports import valid_selector_name
+
+    supervisor = getattr(args, "shield_supervisor", None)
+    if supervisor is not None and (
+        generation is None or not valid_selector_name(supervisor)
+    ):
+        print(
+            "Governance denied: --shield-supervisor requires a valid name and --shield-generation",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    return supervisor
+
+
+def cmd_shield_inbox(args):
+    from utf.thirsty_lang.shield import (
+        ShieldDenied,
+        acknowledge_shield_report,
+        shield_inbox,
+    )
+
+    try:
+        if args.command == "shield-ack":
+            acknowledge_shield_report(args.supervisor, args.report_id)
+        else:
+            print(
+                json.dumps(
+                    shield_inbox(args.supervisor, limit=args.limit), sort_keys=True
+                )
+            )
+    except ShieldDenied as error:
+        print(f"Governance denied: {error}", file=sys.stderr)
+        sys.exit(2)
 
 
 def cmd_shield_stop(args):
@@ -2435,14 +2496,14 @@ def _shield_javascript(
     import hashlib
 
     from utf.thirsty_lang.js_policy import validate_js_policy
-    from utf.thirsty_lang.shield_node import JS_CHANNEL, JS_RELEASE_CHANNEL
+    from utf.thirsty_lang.shield_node import shield_channel
 
     validate_js_policy(policy, context_schema=context_schema)
     digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
         _JS_PRIMITIVES,
-        JS_RELEASE_CHANNEL if body.releases else JS_CHANNEL,
+        shield_channel(release=bool(body.releases), report=bool(body.reports)),
     ]
     if context_schema is not None:
         lines.insert(
@@ -2457,6 +2518,9 @@ def _shield_javascript(
         elif id(stmt) in body.releases:
             selectors = json.dumps("\0".join(body.releases[id(stmt)]))
             lines.append(f"__shield('release', {selectors});")
+        elif id(stmt) in body.reports:
+            selectors = json.dumps(body.reports[id(stmt)].wire_payload())
+            lines.append(f"__shield('report', {selectors});")
         else:
             lines.append("__shield('surrender');")
     return "\n".join(lines)
@@ -3717,6 +3781,17 @@ def _emit_manifest(
                 manifest["build"]["supported_effects"].extend(
                     {"action": "release", "target": release_target(recipient)}
                     for recipient in sorted({recipient for _, recipient in selectors})
+                )
+            if body.reports:
+                profiles = sorted(
+                    set(body.reports.values()), key=lambda item: item.wire_payload()
+                )
+                manifest["build"]["shield"]["reports"] = [
+                    item.to_dict() for item in profiles
+                ]
+                manifest["build"]["supported_effects"].extend(
+                    {"action": "report", "target": target}
+                    for target in sorted({item.target for item in profiles})
                 )
     # Backward-compatible policy envelope retained for existing consumers.
     manifest["governance_policy"] = {

@@ -175,6 +175,67 @@ flush, the grant stays spent with an unknown outcome. Keep the nonce, record
 and recipient adapter under the supervisor's control. The profile provides no
 general-purpose label propagation or OS isolation.
 
+## Bounded peer-report inbox
+
+A sealed shield can submit a suspected incident to a designated supervisor.
+The supervisor receives a review item. The report gives its sender no control
+over the named peer or the peer's run. A decision to contain a peer requires
+its own operator action or corroborated host policy.
+
+```thirsty
+module reporter: governed
+shield {
+    report_peer("reviewer", "worker-b", "resource-pressure", "0123456789abcdef0123456789abcdef")
+}
+```
+
+The arguments are literal supervisor, peer and incident-code names followed
+by an opaque reference of exactly 32 lowercase hexadecimal digits. Names use
+the same bounded ASCII format as release selectors. The host attaches the
+verified issuer and reporter subject. The worker cannot supply those fields,
+include free-form details, or attach evidence bytes. An evidence reference is
+a lookup ID for the reviewer's own trusted store. The shield never opens or
+resolves it.
+
+Register a managed generation and sign the exact selectors using
+`report_grant(source, site, ReportSelectors(supervisor, peer, code,
+evidence_ref), run_id=run_id, generation=generation)`. Import
+`ReportSelectors` from `utf.thirsty_lang.shield_reports` and `report_grant`
+from `utf.thirsty_lang.shield`. The scope binds the source, block, run,
+generation and all four selectors. The supervisor also selects the single
+destination when starting the host. Pass `report_supervisor="reviewer"` to
+`ShieldRun` when embedding, or `--shield-supervisor reviewer` alongside
+`--shield-run-id`, `--shield-generation`, the authority token and trusted key
+when running from the command line. Both hosts require a TARL report policy.
+For example:
+
+```tarl
+when authority_authenticated == true and action == "report" and target == "shield-supervisor:reviewer" => ALLOW
+when true => DENY
+```
+
+From the trusted operator environment, using the same shield state directory:
+
+```sh
+thirsty shield-inbox reviewer
+thirsty shield-ack reviewer REPORT_ID
+```
+
+The inbox lists unacknowledged rows in admission order, up to 32. Acknowledging
+the same retained report again succeeds. Reports expire after 24 hours, and
+inbox activity removes expired rows. Acknowledged rows still count toward
+the rate and retention limits. The ledger admits at most four reports per
+verified issuer key ID and subject in 60 seconds, 32 pending reports per
+supervisor, 256 pending reports across the ledger and 1,024 retained rows.
+The directory permissions protect reading and acknowledging reports.
+
+Report insertion and one-use spending commit in the same transaction. Both
+hosts check stop, surrender, generation, and required audit before that
+commit. A full inbox or unconfirmed required audit prevents insertion and
+preserves the grant. A report uses the run's publication slot. It is never
+sent to stdout. A successful queue admission makes the record available for
+review. It does not certify the allegation, its evidence, or follow-up.
+
 ## Design for later milestones
 
 The following design extends the implemented shield profile to other workers, effects and recovery paths.
@@ -231,5 +292,5 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
 2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation, invalidate its unspent grants, and require durable audit before dispatch. Operator stop remains available during an audit archive outage when the shield ledger is available. OS worker isolation is a later milestone.
-3. **Local development.** Opaque reference labels and recipient-specific release are available through a managed shield supervisor. Next, add the bounded peer-report channel and one read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
+3. **Local development.** The managed shield supervisor supports opaque releases and a bounded peer-report inbox on both hosts. Next, add a read-only file adapter for the existing data-report workload. Use policy comparison to produce a runnable witness if changing a rule widens who can receive data. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
 4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.
