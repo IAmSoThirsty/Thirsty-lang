@@ -3187,6 +3187,7 @@ def _emit_manifest(
     """Emit governance manifest."""
     from utf.thirsty_lang.file_output import (
         MKDIR_TARGET_PREFIX,
+        WRITE_BYTES_TARGET_PREFIX,
         WRITE_MODULE,
         WRITE_TARGET_PREFIX,
     )
@@ -3258,7 +3259,11 @@ def _emit_manifest(
                 ),
                 *(
                     {"action": "write", "target_prefix": prefix}
-                    for prefix in (WRITE_TARGET_PREFIX, MKDIR_TARGET_PREFIX)
+                    for prefix in (
+                        WRITE_TARGET_PREFIX,
+                        WRITE_BYTES_TARGET_PREFIX,
+                        MKDIR_TARGET_PREFIX,
+                    )
                     if WRITE_MODULE in modules
                 ),
                 *([{"action": "read", "target": "stdin"}] if governed_stdin else []),

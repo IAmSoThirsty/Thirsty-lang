@@ -1,4 +1,4 @@
-"""Bounded atomic UTF-8 publication under the host's working directory."""
+"""Bounded atomic file publication under the host's working directory."""
 
 from __future__ import annotations
 
@@ -21,6 +21,7 @@ from utf.thirsty_lang import js_input
 WRITE_MODULE = "thirst::fs"
 WRITE_FUNCTION = "write_file_atomic"
 WRITE_TARGET_PREFIX = f"{WRITE_MODULE}.{WRITE_FUNCTION}:"
+WRITE_BYTES_TARGET_PREFIX = f"{WRITE_MODULE}.write_bytes_atomic:"
 MKDIR_TARGET_PREFIX = f"{WRITE_MODULE}.mkdir:"
 _STAGE_PREFIX = ".thirsty-stage-"
 PublicationBoundary = Callable[
@@ -267,14 +268,61 @@ def write_file_atomic(
     authorize_path: Callable[[str], None] | None = None,
     publication: PublicationBoundary | None = None,
 ) -> int:
-    """Publish staged UTF-8 through an optional host-owned final boundary."""
+    """Publish staged UTF-8 and report its character count."""
+    return _write_atomic(
+        path,
+        data,
+        binary=False,
+        root=None,
+        before_publish=before_publish,
+        authorize_path=authorize_path,
+        publication=publication,
+    )
+
+
+def write_bytes_atomic(
+    path: str,
+    data: bytes,
+    *,
+    root: Path | None = None,
+    before_publish: Callable[[], None] | None = None,
+    authorize_path: Callable[[str], None] | None = None,
+    publication: PublicationBoundary | None = None,
+) -> int:
+    """Publish bounded native Bytes and report their byte count."""
+    return _write_atomic(
+        path,
+        data,
+        binary=True,
+        root=root,
+        before_publish=before_publish,
+        authorize_path=authorize_path,
+        publication=publication,
+    )
+
+
+def _write_atomic(
+    path: str,
+    data: str | bytes,
+    *,
+    binary: bool,
+    root: Path | None,
+    before_publish: Callable[[], None] | None,
+    authorize_path: Callable[[str], None] | None,
+    publication: PublicationBoundary | None,
+) -> int:
     parts = output_parts(path)
-    root = Path.cwd()
+    root = Path.cwd() if root is None else root
     expected = root.joinpath(*parts)
     if authorize_path is not None:
         authorize_path(str(expected))
-    data = js_input.text_input(data)
-    payload = data.encode("utf-8")
+    if binary:
+        payload = js_input.bytes_input(data)
+        count = len(payload)
+    else:
+        text = js_input.text_input(data)
+        payload = text.encode("utf-8")
+        count = len(text)
     with _parent(root, parts[:-1]) as (directory, dir_fd):
         target = directory / parts[-1]
         exists = _existing_file(target, expected, dir_fd)
@@ -319,4 +367,4 @@ def write_file_atomic(
             # cleanup. The private temporary name is never the published name.
             with suppress(OSError):
                 os.unlink(staged, dir_fd=dir_fd)
-    return len(data)
+    return count

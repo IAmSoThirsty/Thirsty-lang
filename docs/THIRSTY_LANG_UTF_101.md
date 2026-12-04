@@ -1557,6 +1557,11 @@ SHA-256             32 bytes
 
 Guest programs on the reference and governed Node hosts can import `thirst::tscgb` for the v1 text profile. Its `encode` accepts up to 65,535 UTF-8 bytes. Its `decode` requires precisely one zero-flag frame as native bytes or a list of integer octets and preserves the exact text. The import uses the ordinary TARL import gate. Encoding and decoding work inside `effects []` after the import. See the portable example in [General Purpose Language](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames).
 
+Use `thirst::fs.write_bytes_atomic` to save a frame and `thirst::fs.read_bytes`
+to reopen it on either host. Each file operation requires its own TARL effect
+grant. See [Binary files](GENERAL_PURPOSE_LANGUAGE.md#binary-files) for the
+permissions and a complete example.
+
 The minimum frame is 44 bytes. The decoder verifies magic, version, declared
 length, CRC32, and SHA-256. `StreamDecoder` buffers partial input and can
 resynchronize on frame magic.

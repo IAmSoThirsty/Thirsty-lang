@@ -1437,7 +1437,18 @@ class Interpreter:
                         )
                     return __fn(*args, confined_path=selected)
 
-                if __is_fs and __name == "write_file_atomic":
+                if __is_fs and __name == "read_bytes":
+
+                    def authorize_input(filename: str) -> None:
+                        self._gate_capability(
+                            __action, target, expected_canonical=filename
+                        )
+
+                    payload = __fn(*args, authorize_path=authorize_input)
+                    self._execution_domain.checkpoint()
+                    return payload
+
+                if __is_fs and __name in {"write_file_atomic", "write_bytes_atomic"}:
 
                     def authorize_output(destination: str) -> None:
                         self._gate_capability(

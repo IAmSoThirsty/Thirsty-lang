@@ -27,20 +27,24 @@ from utf.tarl.spec import TarlPolicy
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
+    WRITE_BYTES_TARGET_PREFIX,
     WRITE_MODULE,
     WRITE_TARGET_PREFIX,
     create_canonical_directories,
     missing_directories,
     output_parts,
+    write_bytes_atomic,
     write_file_atomic,
 )
 from utf.thirsty_lang.js_input import (
     READ_TARGETS,
     canonical_exists,
+    decode_file_hex,
     environment_key,
     file_parts,
     list_canonical_directory,
     read_file,
+    read_file_bytes,
     read_limit,
     text_input,
 )
@@ -96,6 +100,7 @@ _DATA_IMPORTS = {
 }
 _FILE_WRITES = {
     "write-file": WRITE_TARGET_PREFIX,
+    "write-bytes": WRITE_BYTES_TARGET_PREFIX,
     "make-directory": MKDIR_TARGET_PREFIX,
 }
 _PRIVATE_OPS = (
@@ -246,12 +251,14 @@ def _serve(
                 keys.add("source_integrity")
         elif private_json and op not in CLOCK_TARGETS:
             keys.add("value")
-            if op == "read-file":
+            if op in {"read-file", "read-bytes"}:
                 keys.add("limit")
             elif op == "read-env":
                 keys.add("fallback")
             elif op == "write-file":
                 keys.add("text")
+            elif op == "write-bytes":
+                keys.add("hex")
             elif op == "normalize-text":
                 keys.add("form")
             elif op == "json-parse-checked":
@@ -281,7 +288,9 @@ def _serve(
         parts: tuple[str, ...] = ()
         metadata_path = ""
         limit = 0
-        env_key = fallback = ""
+        input_root: Path | None = None
+        env_key = fallback = file_text = ""
+        file_bytes = b""
         if op == "write":
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
@@ -328,10 +337,16 @@ def _serve(
         elif op in READ_TARGETS:
             operation_module, prefix = READ_TARGETS[op]
             action = "read"
-            if op == "read-file":
+            if op in {"read-file", "read-bytes"}:
                 parts = file_parts(request["value"])
                 limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
+                if op == "read-bytes":
+                    try:
+                        input_root = Path.cwd()
+                    except OSError:
+                        print("Governed Node input read failed", file=stderr)
+                        return GUEST_OPERATION_FAILED
             elif op == "read-env":
                 env_key = environment_key(request["value"])
                 fallback = text_input(request["fallback"])
@@ -349,9 +364,13 @@ def _serve(
                     file_text = text_input(request["text"])
                 else:
                     workdir = Path.cwd()
-                    destination = str(workdir.joinpath(*parts))
+                    if op == "write-bytes":
+                        file_bytes = decode_file_hex(request["hex"])
+                    else:
+                        destination = str(workdir.joinpath(*parts))
             except (OSError, ValueError):
-                print("Invalid file output path or text", file=stderr)
+                payload = "data" if op == "write-bytes" else "text"
+                print(f"Invalid file output path or {payload}", file=stderr)
                 return GUEST_OPERATION_FAILED
             operation_module = WRITE_MODULE
             target = _FILE_WRITES[op] + relative
@@ -487,6 +506,8 @@ def _serve(
                 data: str | bool | list[str]
                 if op == "read-file":
                     data = text_input(read_file(parts, limit))
+                elif op == "read-bytes":
+                    data = read_file_bytes(parts, limit, root=input_root).hex()
                 elif op == "read-env":
                     data = text_input(os.environ.get(env_key, fallback))
                 elif op == "file-exists":
@@ -504,7 +525,7 @@ def _serve(
                     raise _OutputDeadline
 
             try:
-                if op == "write-file":
+                if op in {"write-file", "write-bytes"}:
 
                     @contextmanager
                     def publish_output(destination: str):
@@ -519,12 +540,21 @@ def _serve(
 
                             yield apply_publication
 
-                    count = write_file_atomic(
-                        relative,
-                        file_text,
-                        before_publish=before_mutation,
-                        publication=publish_output,
-                    )
+                    if op == "write-file":
+                        count = write_file_atomic(
+                            relative,
+                            file_text,
+                            before_publish=before_mutation,
+                            publication=publish_output,
+                        )
+                    else:
+                        count = write_bytes_atomic(
+                            relative,
+                            file_bytes,
+                            root=workdir,
+                            before_publish=before_mutation,
+                            publication=publish_output,
+                        )
                     output = str(count).encode("ascii")
                 else:
                     created = create_canonical_directories(
@@ -541,7 +571,9 @@ def _serve(
                 return 1
             except (OSError, ValueError):
                 verb = (
-                    "file publication" if op == "write-file" else "directory creation"
+                    "directory creation"
+                    if op == "make-directory"
+                    else "file publication"
                 )
                 print(f"Governed Node {verb} failed", file=stderr)
                 return GUEST_OPERATION_FAILED

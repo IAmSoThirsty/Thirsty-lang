@@ -420,9 +420,10 @@ function __broker(op, fields = {}) {
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = op === 'json-parse' || op === 'json-parse-checked' ||
-    op === 'json-stringify' || op === 'read-file' ||
+    op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
-    op === 'write-file' || op === 'make-directory' || op === 'clock-now' || op === 'clock-epoch-ms' ||
+    op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
+    op === 'clock-now' || op === 'clock-epoch-ms' ||
     op === 'normalize-text' || op.startsWith('path-');
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
@@ -473,7 +474,14 @@ function __brokerResult(op, reply, result) {
         }
         return value;
       }
-      if (op === 'write-file') {
+      if (op === 'read-bytes') {
+        if (typeof value !== 'string' || value.length % 2 !== 0 ||
+            value.length > 2 * __inputLimit || /[^0-9a-f]/.test(value)) {
+          throw new Error('Invalid binary file reply');
+        }
+        return value;
+      }
+      if (op === 'write-file' || op === 'write-bytes') {
         if (!Number.isInteger(value) || value < 0 || value > __inputLimit) {
           throw new Error('Invalid file output count');
         }

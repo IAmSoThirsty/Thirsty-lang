@@ -2010,6 +2010,34 @@ readers. Directory durability after power loss depends on the filesystem.
 A process terminated before acknowledgement may have published already or
 left a staging file. Inspect the output before retrying an interrupted run.
 
+### Binary files
+
+The reference and governed Node hosts provide two operations for raw octets.
+
+- `thirst::fs.read_bytes(path, max_bytes=1048576)` returns immutable `Bytes` from a regular file. An optional integer limit from zero through 1 MiB controls the largest permitted input. A file above that limit fails without returning a prefix.
+- `thirst::fs.write_bytes_atomic(path, data)` accepts immutable `Bytes` of up to 1 MiB and returns the number of bytes published. It uses the atomic publication and audit receipts described above.
+
+Both operations preserve every byte, including NUL and invalid UTF-8. Use
+forward-slash relative paths with the exact spelling and an existing parent
+directory under the working directory. Links, reparse points, special files
+and reserved names are rejected.
+
+The TARL policy needs the `thirst::fs` import grant and a separate rule for
+each effect. For the example below, use
+`thirst::fs.write_bytes_atomic:report.tscgb` as the `write` target and
+`thirst::fs.read_bytes:report.tscgb` as the `read` target. The example also
+requires the `thirst::tscgb` import and a `write` grant for `stdout`. On the
+reference host with `--path-guard-root`, authorize the canonical absolute
+file target for each action.
+
+```thirsty
+import "thirst::fs" as fs
+import "thirst::tscgb" as frames
+drink report = frames.encode("water λ")
+fs.write_bytes_atomic("report.tscgb", report)
+pour frames.decode(fs.read_bytes("report.tscgb"))
+```
+
 Governed Node supports module-scope `struct` and `enum` declarations.
 Constructors can be called directly, through a callable alias, or with
 `new`. An enum variant belongs to its declaration even if another enum

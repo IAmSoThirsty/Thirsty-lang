@@ -493,13 +493,26 @@ function __inputPath(path) {
   }
   return path;
 }
+function __readInputFile(op, path, limit) {
+  __inputPath(path);
+  if (typeof limit !== 'bigint' || limit < 0n || limit > BigInt(__inputLimit)) {
+    throw new RangeError('File read limit must be an integer from 0 to 1048576');
+  }
+  return __readInput(op, {value: path, limit: Number(limit)});
+}
 function __files() {
-  return new Map([['read_file', __stdlibFunction((path, limit = BigInt(__inputLimit)) => {
-    __inputPath(path);
-    if (typeof limit !== 'bigint' || limit < 0n || limit > BigInt(__inputLimit)) {
-      throw new RangeError('File read limit must be an integer from 0 to 1048576');
+  return new Map([['read_file', __stdlibFunction((path, limit = BigInt(__inputLimit)) =>
+    __readInputFile('read-file', path, limit), 1, 2)],
+  ['read_bytes', __stdlibFunction((path, limit = BigInt(__inputLimit)) => {
+    const hex = __readInputFile('read-bytes', path, limit);
+    if (hex.length > 2 * Number(limit)) __failTerminal('Binary file exceeds its requested read limit');
+    const buffer = Buffer.from(hex, 'hex');
+    const bytes = new Array(buffer.length);
+    for (let index = 0; index < buffer.length; index++) {
+      if ((index & 255) === 0) __step('binary file input');
+      bytes[index] = BigInt(buffer[index]);
     }
-    return __readInput('read-file', {value: path, limit: Number(limit)});
+    return __immutable('bytes', bytes);
   }, 1, 2)],
   ['exists', __stdlibFunction(path => __readInput('file-exists', {value: __inputPath(path)}), 1)],
   ['list_dir', __stdlibFunction(path => __readInput('list-directory', {value: __inputPath(path)}), 1)],
@@ -514,6 +527,20 @@ function __files() {
       throw new TypeError('File output requires a relative path and bounded text');
     }
     return __broker('write-file', {value: path, text});
+  }, 2)],
+  ['write_bytes_atomic', __stdlibFunction((path, data) => {
+    if (__pure) throw new Error('Output effects are not allowed in a pure module');
+    __inputPath(path);
+    const record = __immutableSequences.get(data);
+    if (record?.kind !== 'bytes' || record.items.length > __inputLimit) {
+      throw new TypeError('Expected Bytes of at most 1 MiB');
+    }
+    const buffer = Buffer.alloc(record.items.length);
+    for (let index = 0; index < buffer.length; index++) {
+      if ((index & 255) === 0) __step('binary file output');
+      buffer[index] = Number(record.items[index]);
+    }
+    return __broker('write-bytes', {value: path, hex: buffer.toString('hex')});
   }, 2)]]);
 }
 function __environment() {

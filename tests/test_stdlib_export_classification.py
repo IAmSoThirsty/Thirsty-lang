@@ -46,7 +46,10 @@ def test_reviewed_inventory_covers_the_shipped_registry():
     assert "parse_checked" in NO_AMBIENT_STDLIB_EXPORTS["thirst::json"]
     assert {"sum", "mean", "median"} <= NO_AMBIENT_STDLIB_EXPORTS["thirst::decimal"]
     assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 85
-    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 44
+    file_effects = SENSITIVE_STDLIB_CAPABILITIES["thirst::fs"]
+    assert file_effects["read_bytes"] == "read"
+    assert file_effects["write_bytes_atomic"] == "write"
+    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 46
     assert all(
         isinstance(names, frozenset) for names in NO_AMBIENT_STDLIB_EXPORTS.values()
     )

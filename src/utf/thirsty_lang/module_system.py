@@ -45,10 +45,12 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
     "thirst::path": {"absolute": "read", "relative": "read"},
     "thirst::fs": {
         "read_file": "read",
+        "read_bytes": "read",
         "exists": "read",
         "list_dir": "read",
         "write_file": "write",
         "write_file_atomic": "write",
+        "write_bytes_atomic": "write",
         "mkdir": "write",
         "remove": "write",
     },
@@ -383,6 +385,7 @@ def _make_fs_module() -> dict:
     from utf.thirsty_lang.file_output import (
         create_canonical_directories,
         remove_canonical_entry,
+        write_bytes_atomic,
         write_canonical_file,
         write_file_atomic,
     )
@@ -391,6 +394,7 @@ def _make_fs_module() -> dict:
         file_path_string,
         list_canonical_directory,
         open_canonical_input,
+        read_bytes,
     )
 
     def read_file(
@@ -481,8 +485,10 @@ def _make_fs_module() -> dict:
 
     return {
         "read_file": read_file,
+        "read_bytes": read_bytes,
         "write_file": write_file,
         "write_file_atomic": write_file_atomic,
+        "write_bytes_atomic": write_bytes_atomic,
         "exists": exists,
         "list_dir": list_dir,
         "mkdir": mkdir,
