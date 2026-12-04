@@ -628,16 +628,7 @@ class Checker:
             self._check_expr(stmt.value)
             return None
         elif isinstance(stmt, MorphDef):
-            self._check_function_decl(
-                FunctionDecl(
-                    span=stmt.span,
-                    name=stmt.name,
-                    params=stmt.params,
-                    return_type=None,
-                    body=stmt.body,
-                    defaults=stmt.defaults,
-                )
-            )
+            self._check_function_decl(stmt)
         elif isinstance(stmt, DefendStrat):
             self._unsupported(
                 stmt, "defend strategies have no enforcement implementation"
@@ -874,7 +865,7 @@ class Checker:
 
     def _check_function_decl(
         self,
-        stmt: FunctionDecl | GovernedFunctionDecl,
+        stmt: FunctionDecl | GovernedFunctionDecl | MorphDef,
         *,
         member_scope: Scope | None = None,
     ):
@@ -883,6 +874,7 @@ class Checker:
         binding_scope = member_scope if member_scope is not None else self.scope
         already_hoisted = (
             member_scope is None
+            and not isinstance(stmt, MorphDef)
             and binding_scope.parent is None
             and stmt.name in self._hoisted
             and stmt.name in binding_scope.bindings
@@ -905,9 +897,10 @@ class Checker:
             for _, ptype in stmt.params
         ]
         generator = isinstance(stmt, GeneratorDecl)
+        annotation = None if isinstance(stmt, MorphDef) else stmt.return_type
         ret_type = (
-            self._resolve_type(stmt.return_type, stmt, deferred=True)
-            if stmt.return_type
+            self._resolve_type(annotation, stmt, deferred=True)
+            if annotation
             else (UnfoldType() if generator else AnyType())
         )
         item_type = (
@@ -915,7 +908,7 @@ class Checker:
             if isinstance(stmt, GeneratorDecl)
             else None
         )
-        bound = checked_effects(stmt.effects)
+        bound = None if isinstance(stmt, MorphDef) else checked_effects(stmt.effects)
         # Recursive calls use the complete signature, including optional arguments.
         binding_scope.bindings[stmt.name] = {
             "type": FunctionType(

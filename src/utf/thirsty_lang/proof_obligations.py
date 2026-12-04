@@ -32,6 +32,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     LambdaExpr,
     MemberAccess,
+    MorphDef,
     PourStmt,
     Program,
     SipStmt,
@@ -824,7 +825,7 @@ def _functions(ast: Program) -> list[dict[str, Any]]:
     result = []
     direct = set()
     for stmt in ast.stmts:
-        if isinstance(stmt, (FunctionDecl, GovernedFunctionDecl)):
+        if isinstance(stmt, (FunctionDecl, GovernedFunctionDecl, MorphDef)):
             result.append(_function_info(stmt))
             direct.add(id(stmt))
         elif isinstance(stmt, ClassDecl):
@@ -836,7 +837,10 @@ def _functions(ast: Program) -> list[dict[str, Any]]:
     pending = list(reversed(ast.stmts))
     while pending:
         node = pending.pop()
-        if isinstance(node, (FunctionDecl, LambdaExpr)) and id(node) not in direct:
+        if (
+            isinstance(node, (FunctionDecl, LambdaExpr, MorphDef))
+            and id(node) not in direct
+        ):
             info = _function_info(node)
             info["span"] = list(node.span)
             result.append(info)
@@ -845,14 +849,14 @@ def _functions(ast: Program) -> list[dict[str, Any]]:
 
 
 def _function_info(
-    stmt: FunctionDecl | GovernedFunctionDecl | LambdaExpr,
+    stmt: FunctionDecl | GovernedFunctionDecl | LambdaExpr | MorphDef,
 ) -> dict[str, Any]:
     info: dict[str, Any] = {
         "name": "<lambda>" if isinstance(stmt, LambdaExpr) else stmt.name,
         "params": [
             {"name": name, "type": ptype} for name, ptype in getattr(stmt, "params", [])
         ],
-        "return_type": stmt.return_type,
+        "return_type": None if isinstance(stmt, MorphDef) else stmt.return_type,
         "governed": isinstance(stmt, GovernedFunctionDecl),
     }
     if isinstance(stmt, (GeneratorDecl, GeneratorExpr)):
@@ -903,7 +907,7 @@ def _collect_effects(
     current_function: str | None,
     governed_module: bool,
 ) -> None:
-    if isinstance(node, (FunctionDecl, GovernedFunctionDecl)):
+    if isinstance(node, (FunctionDecl, GovernedFunctionDecl, MorphDef)):
         current_function = node.name
     elif isinstance(node, LambdaExpr):
         current_function = "<lambda>"

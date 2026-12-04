@@ -472,6 +472,9 @@ and governance checks.
 [Nested named functions](GENERAL_PURPOSE_LANGUAGE.md#nested-named-functions)
 are portable across the reference and governed Node hosts, including live
 captures, recursion, and call-time restrictions on escaped functions.
+[Named transforms](GENERAL_PURPOSE_LANGUAGE.md#named-transforms-with-morph)
+use the checked call path on both hosts, including exported morphs, nested
+captures, typed arguments, and inherited effect restrictions.
 [Anonymous functions](GENERAL_PURPOSE_LANGUAGE.md#anonymous-functions)
 share the portable calling path and check their declared scalar and
 collection types on entry and return.

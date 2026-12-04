@@ -44,6 +44,7 @@ from utf.thirsty_lang.ast import (
     LambdaExpr,
     LoopControlStmt,
     MemberAccess,
+    MorphDef,
     NewExpr,
     NoneLiteral,
     PipeExpr,
@@ -2010,6 +2011,7 @@ def _emit_js_module(
                 LambdaExpr,
                 LoopControlStmt,
                 MemberAccess,
+                MorphDef,
                 NewExpr,
                 PipeExpr,
                 PipelineExpr,
@@ -2066,7 +2068,7 @@ def _emit_js_module(
                 "Governed JS requires module-scope enum and struct declarations"
             )
         if (
-            isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr))
+            isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr, MorphDef))
             and node.defaults
         ):
             if not guarded:
@@ -2110,6 +2112,7 @@ def _emit_js_module(
                     GovernedFunctionDecl,
                     ImportStmt,
                     EnumDecl,
+                    MorphDef,
                     StructDecl,
                 ),
             ):
@@ -2121,7 +2124,7 @@ def _emit_js_module(
                 if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
                 seen.add(name)
-            if type(stmt) in (FunctionDecl, GovernedFunctionDecl):
+            if type(stmt) in (FunctionDecl, GovernedFunctionDecl, MorphDef):
                 body = (
                     stmt.body.statements
                     if isinstance(stmt.body, BlockStmt)
@@ -2220,7 +2223,14 @@ def _emit_js_exports(ast, lines):
             name = stmt.alias or stmt.module_path
         elif isinstance(
             stmt,
-            (VariableDecl, FunctionDecl, GovernedFunctionDecl, EnumDecl, StructDecl),
+            (
+                VariableDecl,
+                FunctionDecl,
+                GovernedFunctionDecl,
+                MorphDef,
+                EnumDecl,
+                StructDecl,
+            ),
         ):
             name = stmt.name
         else:
@@ -2719,7 +2729,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         if arguments:
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
             lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
-        if stmt.return_type:
+        if not isinstance(stmt, MorphDef) and stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
     def predicates(phase, names_at_boundary, types_at_boundary):
@@ -2912,9 +2922,12 @@ def _js_stmt(
         contracts is not None and isinstance(stmt, CascadeCall)
     ):
         lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
-    elif type(stmt) in (FunctionDecl, GovernedFunctionDecl, GeneratorDecl) and (
-        contracts is not None or not in_function
-    ):
+    elif type(stmt) in (
+        FunctionDecl,
+        GovernedFunctionDecl,
+        GeneratorDecl,
+        MorphDef,
+    ) and (contracts is not None or not in_function):
         # Initialize in source order and expose the declaration to its own body.
         binding = _js_name(stmt.name)
         if names is not None:

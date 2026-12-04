@@ -481,6 +481,11 @@ callables remain gradual; there is no new source function-type annotation.
 
 Runtime calls require the exact positional argument count for functions,
 lambdas, morphs, governed functions, methods, and fountain initializers.
+Both hosts support `morph` as a named transform with typed, named, and default
+arguments, lexical capture, and an explicit or final-statement result. Morphs
+can be imported from local source modules and run under the ordinary call
+limits and effect restrictions.
+
 A fountain without an initializer accepts zero arguments. A leading `self`
 receiver does not count as a caller argument. Wrong arity rejects entry before
 the body, contracts, policy admission, or fountain field defaults execute.

@@ -2111,9 +2111,9 @@ callable types carry their parameter names through aliases and callable
 alternatives. A call through `Any` checks the actual signature at runtime.
 
 Named arguments work on named and anonymous functions and struct
-constructors, including aliases and imports on both hosts. The reference
-host also supports named arguments for morph functions, bound fountain methods, and
-fountains with a single initializer. A bound receiver is supplied by the
+constructors, including aliases and imports on both hosts. Morph functions also accept named
+arguments on both hosts. The reference host supports named arguments for bound
+fountain methods and fountains with a single initializer. A bound receiver is supplied by the
 host. It takes no argument name. Both hosts apply the same binding rules to
 `cascade` calls.
 
@@ -2149,15 +2149,34 @@ omission. References to existing values retain their identities.
 Defaults are data expressions such as literals, reads, arithmetic, and
 collection construction. Calls and assignments are rejected inside a default.
 The host checks the assembled arguments before entering the body or contract
-predicates. Named and anonymous functions support defaults on both hosts.
-The reference host also supports defaults in morph functions and fountain
-methods. Constructor parameter defaults
+predicates. Named functions, anonymous functions, and morphs support defaults on
+both hosts. The reference host also supports defaults in fountain methods.
+Constructor parameter defaults
 are resolved before the receiver and field initializers are available.
 
 Reference and governed Node support these rules. Standalone JavaScript and
 LLVM reject parameter defaults during build validation. Governed build
 manifests list parameters that have defaults.
 
+
+### Named transforms with `morph`
+
+A `morph` declares a named transform. It can return explicitly or produce the
+value of its final statement.
+
+```thirsty
+morph adjust(value: Int, step: Int = 2) {
+    value + step
+}
+pour adjust(value: 5)
+```
+
+The reference and governed Node hosts check typed arguments before the body
+runs. Morphs can be recursive, exported from local source modules, or defined
+inside functions and returned as closures. They use the ordinary call path
+and retain the active execution restrictions of their callers and defining
+scopes. The build manifest describes each morph's parameters and defaults and
+attributes directly visible effect sites in its body.
 
 ### Nested named functions
 
@@ -2455,8 +2474,8 @@ argument batch take effect. Explicit and implicit results are checked after
 finalizers. A `Void` return type requires `none`; a bare `return` supplies it.
 An ordinary type error can be caught with `spillage`.
 
-The reference interpreter also checks typed morph arguments, fountain method
-and initializer arguments, and fountain method returns. Constructor arguments
+Both hosts check typed morph arguments. The reference interpreter also checks
+fountain method and initializer arguments and fountain method returns. Constructor arguments
 are checked as a batch before any field initializers run. Governed functions
 on the reference host check arguments before entry predicates and results
 before exit predicates. Rebuild existing governed JavaScript artifacts with
