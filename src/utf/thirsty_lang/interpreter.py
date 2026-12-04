@@ -4,6 +4,7 @@ Evaluates Thirsty-Lang AST programs with full environment scoping,
 governance enforcement, tail-call optimization, and async support.
 """
 
+import os
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
@@ -17,6 +18,7 @@ from types import FunctionType as PythonFunction
 from typing import Any
 
 from utf.tarl.broker import CapabilityBroker
+from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlProof
 from utf.thirsty_lang.ast import (
     ArmorExpr,
@@ -118,6 +120,7 @@ from utf.thirsty_lang.stdin_input import read_stdin_line
 from utf.thirsty_lang.stdout_audit import (
     PublicationDispatch,
     PublicationIntentDenied,
+    require_unprotected_audit_destination,
 )
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
@@ -1148,13 +1151,15 @@ class Interpreter:
         prepare_guarded_path: Callable[[str], None] | None = None,
         source_integrity: str | None = None,
         publication_dispatch: PublicationDispatch | None = None,
+        removal_audit: ExitStack | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
         A held-path adapter can supply the name it needs authorized exactly.
         Reads can request selection of one canonical name. When a guard
         applies, prepare its input before final live validation and return
-        the selected name.
+        the selected name. For removal, keep the caller's audit stack open
+        until the filesystem operation finishes.
         """
         self._execution_domain.checkpoint()
         frames = _merge_execution_frames(
@@ -1211,7 +1216,25 @@ class Interpreter:
             from utf.tarl.pathguard import canonical_path
 
             selected_path = canonical_path(path)
+        removal_revisions: dict[TarlRuntime, int] = {}
+        audited_removal = False
         try:
+            if removal_audit is not None and selected_path is not None:
+                for owner in owners:
+                    runtime = owner.tarl_runtime
+                    if (
+                        not isinstance(runtime, TarlRuntime)
+                        or runtime in removal_revisions
+                    ):
+                        continue
+                    with runtime.hold_audit_configuration() as (revision, archive):
+                        removal_revisions[runtime] = revision
+                    require_unprotected_audit_destination(
+                        archive,
+                        selected_path,
+                        denial="file removal would remove audit storage",
+                    )
+
             publication_decisions = []
             for owner in owners:
                 runtime = owner.tarl_runtime
@@ -1255,11 +1278,34 @@ class Interpreter:
                 violation = owner._changed_authorization(snapshot, action, target)
                 if violation is not None:
                     raise violation
+            if removal_audit is not None and selected_path is not None:
+                # Acquire shared runtime locks in a consistent order, after
+                # callback-capable authorization has finished.
+                for runtime in sorted(removal_revisions, key=id):
+                    revision, archive = removal_audit.enter_context(
+                        runtime.hold_audit_configuration()
+                    )
+                    if revision != removal_revisions[runtime]:
+                        raise GovernanceViolation(
+                            f"{action} {target}",
+                            "audit configuration changed before file removal",
+                        )
+                    require_unprotected_audit_destination(
+                        archive,
+                        selected_path,
+                        denial="file removal would remove audit storage",
+                    )
+                    audited_removal = audited_removal or archive is not None
+        except PublicationIntentDenied as error:
+            if removal_audit is None:
+                raise
+            self._last_proof = None
+            raise GovernanceViolation(f"{action} {target}", str(error)) from error
         except GovernanceViolation as denied:
             self._last_proof = denied.proof
             raise
         self._execution_domain.checkpoint()
-        return selected_path if guarded_path else None
+        return selected_path if guarded_path or audited_removal else None
 
     def _gate_capability_local(
         self,
@@ -1512,20 +1558,32 @@ class Interpreter:
                     return __fn(*args)
                 if __is_fs and __name == "remove":
                     # Removal addresses the directory entry itself. Authorize
-                    # this absolute spelling without following an alias.
-                    destination = Path(target_detail)
-                    if not destination.is_absolute():
-                        destination = Path.cwd() / destination
-                    selected = self._gate_capability(
-                        __action, target, expected_canonical=str(destination)
-                    )
-                    if selected is not None:
-                        return __fn(
-                            *args,
-                            confined_path=selected,
-                            checkpoint=self._execution_domain.checkpoint,
+                    # this absolute spelling without following an alias. Preserve
+                    # a trailing slash for callers using the legacy adapter.
+                    drive, relative_name = os.path.splitdrive(target_detail)
+                    if Path(target_detail).is_absolute():
+                        fixed_name = target_detail
+                    elif drive and not relative_name.startswith(("/", "\\")):
+                        fixed_name = os.path.join(
+                            os.path.abspath(drive + "."), relative_name
                         )
-                    return __fn(*args)
+                    else:
+                        fixed_name = os.path.join(os.getcwd(), target_detail)
+                    destination = str(Path(fixed_name))
+                    with ExitStack() as audit:
+                        selected = self._gate_capability(
+                            __action,
+                            target,
+                            expected_canonical=destination,
+                            removal_audit=audit,
+                        )
+                        if selected is not None:
+                            return __fn(
+                                *args,
+                                confined_path=selected,
+                                checkpoint=self._execution_domain.checkpoint,
+                            )
+                        return __fn(fixed_name, *args[1:])
                 self._gate_capability(__action, target, path=path)
                 if module_path in {"thirst::log", "thirst::test"}:
                     return __fn(

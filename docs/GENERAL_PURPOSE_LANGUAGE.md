@@ -1010,12 +1010,29 @@ import "thirst::fs" as fs
 fs.remove("outputs/temporary.txt")
 ```
 
-Run it with `thirsty run remove.thirsty --policy remove.tarl --path-guard-root outputs`.
-In `remove.tarl`, allow the `thirst::fs` import and allow `write` on the
-canonical absolute path of `outputs/temporary.txt`. Guarded removal accepts
-a regular file or an empty directory and returns false for an absent
-name. The guard refuses symlink aliases, nonempty directories, and a
-destination ending in `.` or `..`. A trailing slash requires a directory.
+On the reference host, run
+`thirsty run remove.thirsty --policy remove.tarl --path-guard-root outputs`.
+Allow the `thirst::fs` import and allow `write` on the canonical absolute
+path of `outputs/temporary.txt`.
+
+For governed Node, build with `thirsty build remove.thirsty --policy remove.tarl`
+and launch with
+`thirsty run-js remove.js --policy remove.tarl --authority cleanup-operator`.
+Allow the same import and grant `write` on the exact target
+`thirst::fs.remove:outputs/temporary.txt`. Use exact, forward-slash relative
+names under the launch directory. A trailing slash is part of the Node
+policy target and any declared function effect bound.
+
+Guarded removal accepts a regular file or an empty directory and returns
+`False` for an absent name. A trailing slash requires a directory. A regular
+file with that qualifier remains intact and the call returns `False`.
+Links, nonempty directories, and operator audit storage are refused.
+Node also refuses reserved staging names and `.` or `..` path components.
+The reference host also uses held names when an audit archive is active,
+even without a root guard. It denies removal if the audit configuration
+changes during admission, then holds the accepted configuration through
+dispatch. With required audit enabled, the TARL decision must be saved
+before removal.
 
 On Windows, removal uses the verified entry handle and requires OS list
 access on the parent chain. On Linux, the host checks the held entry and

@@ -520,6 +520,10 @@ function __files() {
     if (__pure) throw new Error('Output effects are not allowed in a pure module');
     return __broker('make-directory', {value: __inputPath(path)});
   }, 1)],
+  ['remove', __stdlibFunction(path => {
+    if (__pure) throw new Error('Output effects are not allowed in a pure module');
+    return __broker('remove-entry', {value: __inputPath(path)});
+  }, 1)],
   ['write_file_atomic', __stdlibFunction((path, text) => {
     if (__pure) throw new Error('Output effects are not allowed in a pure module');
     if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096 ||

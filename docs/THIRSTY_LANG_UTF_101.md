@@ -735,7 +735,7 @@ Governed mode wraps the functions currently declared in
 
 | Namespace | Mapped actions |
 |---|---|
-| `thirst::fs` | `read_file`, `exists`, `list_dir` as `read`; `write_file`, `mkdir`, `remove` as `write` |
+| `thirst::fs` | `read_file`, `read_bytes`, `exists`, `list_dir` as `read`. `write_file`, `write_file_atomic`, `write_bytes_atomic`, `mkdir`, `remove` as `write`. |
 | `thirst::http` | `get`, `post`, `put`, `delete` as `network` |
 | `thirst::net` | TCP/UDP connect, listen/bind, accept, send, receive, and close as `network` |
 | `thirst::env` | `get`, `all` as `read`; `set` as `write` |
@@ -748,6 +748,12 @@ This table is a boundary, not a claim that every callable in all 17 namespaces
 is mediated. The interpreter additionally wraps time reads/sleep and crypto
 randomness/UUID for effect checks. A production embedding must inspect every
 additional host adapter it exposes and route external effects through the broker.
+
+Guarded removal on the reference and Node hosts opens exactly one named file
+or empty directory under the applicable host rules. The Node policy grants
+`write` on `thirst::fs.remove:<relative path>`. The active operator audit
+archive remains protected. See [Guarded removal](GENERAL_PURPOSE_LANGUAGE.md#guarded-removal)
+for runnable commands and platform behavior.
 
 ### 8.3 Package manager scope
 

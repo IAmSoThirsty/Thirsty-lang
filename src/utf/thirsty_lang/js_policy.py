@@ -27,12 +27,14 @@ from utf.tarl.spec import TarlPolicy
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
+    REMOVE_TARGET_PREFIX,
     WRITE_BYTES_TARGET_PREFIX,
     WRITE_MODULE,
     WRITE_TARGET_PREFIX,
     create_canonical_directories,
     missing_directories,
     output_parts,
+    remove_canonical_entry,
     write_bytes_atomic,
     write_file_atomic,
 )
@@ -69,6 +71,7 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationDispatch,
     PublicationIntentDenied,
     PublicationOutcomeUnavailable,
+    require_unprotected_audit_destination,
 )
 from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
@@ -102,6 +105,7 @@ _FILE_WRITES = {
     "write-file": WRITE_TARGET_PREFIX,
     "write-bytes": WRITE_BYTES_TARGET_PREFIX,
     "make-directory": MKDIR_TARGET_PREFIX,
+    "remove-entry": REMOVE_TARGET_PREFIX,
 }
 _PRIVATE_OPS = (
     *_DATA_IMPORTS,
@@ -291,6 +295,7 @@ def _serve(
         input_root: Path | None = None
         env_key = fallback = file_text = ""
         file_bytes = b""
+        directory_only = False
         if op == "write":
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
@@ -358,7 +363,13 @@ def _serve(
                 target = prefix + name
         elif op in _FILE_WRITES:
             try:
-                parts = output_parts(request["value"])
+                spelling = request["value"]
+                if type(spelling) is not str:
+                    raise ValueError("Expected a relative file path")
+                directory_only = op == "remove-entry" and spelling.endswith("/")
+                if directory_only and len(spelling.encode("utf-8")) > 4096:
+                    raise ValueError("Expected a bounded removal path")
+                parts = output_parts(spelling[:-1] if directory_only else spelling)
                 relative = "/".join(parts)
                 if op == "write-file":
                     file_text = text_input(request["text"])
@@ -369,11 +380,14 @@ def _serve(
                     else:
                         destination = str(workdir.joinpath(*parts))
             except (OSError, ValueError):
-                payload = "data" if op == "write-bytes" else "text"
-                print(f"Invalid file output path or {payload}", file=stderr)
+                if op == "remove-entry":
+                    print("Invalid file removal path", file=stderr)
+                else:
+                    payload = "data" if op == "write-bytes" else "text"
+                    print(f"Invalid file output path or {payload}", file=stderr)
                 return GUEST_OPERATION_FAILED
             operation_module = WRITE_MODULE
-            target = _FILE_WRITES[op] + relative
+            target = _FILE_WRITES[op] + relative + ("/" if directory_only else "")
         policy = parse_js_policy(request["policy"])
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
@@ -439,6 +453,12 @@ def _serve(
         try:
             if operation_module is not None:
                 broker.require("import", operation_module)
+            if op == "remove-entry":
+                require_unprotected_audit_destination(
+                    archive,
+                    destination,
+                    denial="file removal would remove audit storage",
+                )
             decision = broker.require(action, target)
             if op == "make-directory":
                 try:
@@ -460,6 +480,9 @@ def _serve(
                     broker.require("write", parent_target)
                     if expired():
                         return 124
+        except PublicationIntentDenied as error:
+            print(f"Governance denied: {error}", file=stderr)
+            return 2
         except CapabilityDenied as denial:
             denied_action, denied_target = denial.action, denial.target
             print(
@@ -519,6 +542,10 @@ def _serve(
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _FILE_WRITES:
+            operation = {
+                "make-directory": "directory creation",
+                "remove-entry": "file removal",
+            }.get(op, "file publication")
 
             def before_mutation():
                 if expired():
@@ -556,26 +583,26 @@ def _serve(
                             publication=publish_output,
                         )
                     output = str(count).encode("ascii")
-                else:
+                elif op == "make-directory":
                     created = create_canonical_directories(
                         destination, missing, before_mutation
                     )
                     output = json.dumps(created).encode("ascii")
+                elif op == "remove-entry":
+                    removed = remove_canonical_entry(
+                        destination, before_mutation, directory_only=directory_only
+                    )
+                    output = json.dumps(removed).encode("ascii")
             except _OutputDeadline:
                 return 124
             except (CapabilityDenied, PublicationIntentDenied):
-                print("Governance denied: file publication", file=stderr)
+                print(f"Governance denied: {operation}", file=stderr)
                 return 2
             except PublicationOutcomeUnavailable as error:
                 print(str(error), file=stderr)
                 return 1
             except (OSError, ValueError):
-                verb = (
-                    "directory creation"
-                    if op == "make-directory"
-                    else "file publication"
-                )
-                print(f"Governed Node {verb} failed", file=stderr)
+                print(f"Governed Node {operation} failed", file=stderr)
                 return GUEST_OPERATION_FAILED
         if op == "write":
             try:

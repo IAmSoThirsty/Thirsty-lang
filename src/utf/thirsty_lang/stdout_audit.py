@@ -20,6 +20,22 @@ class PublicationOutcomeUnavailable(ExecutionError):
     """The host attempted an effect without a confirmed outcome receipt."""
 
 
+def require_unprotected_audit_destination(
+    archive: TarlAuditArchive | None, destination: str, *, denial: str
+) -> None:
+    """Refuse a filesystem change to the operator archive or its sidecars."""
+    if archive is None:
+        return
+    try:
+        protected = archive.protects_destination(destination)
+    except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+        raise PublicationIntentDenied(
+            "could not verify the audit archive location"
+        ) from error
+    if protected:
+        raise PublicationIntentDenied(denial)
+
+
 class PublicationDispatch:
     """One output attempt. Each distinct participating archive gets one intent."""
 
@@ -47,16 +63,11 @@ class PublicationDispatch:
             return
         archive, required = settings
         if isinstance(archive, TarlAuditArchive) and self._destination is not None:
-            try:
-                protected = archive.protects_destination(self._destination)
-            except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
-                raise PublicationIntentDenied(
-                    "could not verify the audit archive location"
-                ) from error
-            if protected:
-                raise PublicationIntentDenied(
-                    "file publication would replace audit storage"
-                )
+            require_unprotected_audit_destination(
+                archive,
+                self._destination,
+                denial="file publication would replace audit storage",
+            )
         if proof.launch_binding is None:
             return
         self.audited = True

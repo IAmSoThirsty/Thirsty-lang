@@ -23,6 +23,7 @@ WRITE_FUNCTION = "write_file_atomic"
 WRITE_TARGET_PREFIX = f"{WRITE_MODULE}.{WRITE_FUNCTION}:"
 WRITE_BYTES_TARGET_PREFIX = f"{WRITE_MODULE}.write_bytes_atomic:"
 MKDIR_TARGET_PREFIX = f"{WRITE_MODULE}.mkdir:"
+REMOVE_TARGET_PREFIX = f"{WRITE_MODULE}.remove:"
 _STAGE_PREFIX = ".thirsty-stage-"
 PublicationBoundary = Callable[
     [str], AbstractContextManager[Callable[[Callable[[], None]], None]]

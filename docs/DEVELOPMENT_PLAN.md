@@ -530,6 +530,12 @@ Both hosts also support guarded directory creation. Each missing ancestor
 requires its own write grant before the first creation. Node uses
 launch-relative targets and checks any declared function effect bound.
 
+Guarded single-entry cleanup also works on both hosts through
+`thirst::fs.remove`. Node uses a separate launch-relative `write` target.
+Both hosts protect the active operator audit archive and its SQLite
+companions. The CLI and broker tests cover exact authority, terminal
+denial, qualified directory names and nonrecursive removal.
+
 Both hosts support bounded exact `Decimal` values with explicit rounding.
 The parity fixture calculates a report in a pure imported module, uses the
 same V2 project lock on both hosts, and publishes the result through a
