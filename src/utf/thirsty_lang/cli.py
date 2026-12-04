@@ -1668,6 +1668,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
+            local_sources=len(modules) > 1,
         )
         lines.append("}")
         if SipStmt in runtime_features:
@@ -1915,10 +1916,11 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
             index = local_imports[id(stmt)]
             path = json.dumps(modules[index].path)
+            integrity = json.dumps(modules[index].source_integrity)
             binding = _js_name(stmt.alias or stmt.module_path)
             lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
             lines.append(
-                f"const {binding} = __importSource({path}, __sourceModule{index});"
+                f"const {binding} = __importSource({path}, {integrity}, __sourceModule{index});"
             )
         else:
             _js_stmt(

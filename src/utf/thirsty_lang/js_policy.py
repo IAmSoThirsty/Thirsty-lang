@@ -237,6 +237,8 @@ def _serve(
             keys.add("text")
         elif op in ("import", "source-import"):
             keys.add("module")
+            if op == "source-import" and "source_integrity" in request:
+                keys.add("source_integrity")
         elif private_json and op not in CLOCK_TARGETS:
             keys.add("value")
             if op == "read-file":
@@ -270,6 +272,7 @@ def _serve(
         output = b""
         action, target = "write", "stdout"
         operation_module = None
+        source_integrity = None
         parts: tuple[str, ...] = ()
         metadata_path = ""
         limit = 0
@@ -295,6 +298,9 @@ def _serve(
                 or not module.endswith(".thirsty")
             ):
                 raise ValueError("unexpected local source import")
+            source_integrity = request.get("source_integrity")
+            if "source_integrity" in request and type(source_integrity) is not str:
+                raise ValueError("unexpected local source integrity digest")
             # This request addresses embedded, already verified bytes. Do not
             # resolve or reopen the guest file after comparing the artifact.
             action, target = "import", str(Path(root).joinpath(*parts))
@@ -383,6 +389,8 @@ def _serve(
                 )
                 if launch_binding.host != "node":
                     raise ValueError("Expected Node launch binding")
+                if op == "source-import" and source_integrity is None:
+                    raise ValueError("Missing verified source integrity digest")
             except ValueError:
                 print(
                     "Governance denied: invalid Node audit launch binding", file=stderr
@@ -397,7 +405,11 @@ def _serve(
         if not runtime.ensure_context_schema():
             print("Invalid governed stdout broker schema", file=stderr)
             return 1
-        broker = CapabilityBroker(runtime, authority=authority)
+        broker = CapabilityBroker(
+            runtime,
+            authority=authority,
+            source_integrity=source_integrity if launch_binding is not None else None,
+        )
         if op == "bind":
             return 0
         try:

@@ -29,6 +29,7 @@ from utf.tarl.context import (
     prepare_context,
     rejected_context_binding,
 )
+from utf.tarl.source_import import SourceImportBinding
 from utf.tarl.spec import TarlProof, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
 
@@ -68,6 +69,7 @@ class CapabilityBroker:
         *,
         require_authenticated: bool = False,
         path_guard=None,
+        source_integrity: str | None = None,
     ):
         """``authority`` may be a bare string or a
         ``utf.tarl.authority.VerifiedAuthority``. ``require_authenticated`` makes
@@ -77,6 +79,7 @@ class CapabilityBroker:
         self.runtime = runtime
         self.require_authenticated = require_authenticated
         self.path_guard = path_guard
+        self._source_integrity = source_integrity
         self._authority_lock = RLock()
         self._authority_epoch = 0
         self._subject = ""
@@ -227,7 +230,13 @@ class CapabilityBroker:
         ensure_schema = getattr(runtime, "ensure_context_schema", None)
         if callable(ensure_schema):
             ensure_schema()
-        decision, proof = runtime.evaluate_with_proof(ctx)
+        if self._source_integrity is not None and action == "import":
+            evidence = SourceImportBinding.for_target(
+                str(target), self._source_integrity
+            )
+            decision, proof = runtime.evaluate_with_proof(ctx, source_import=evidence)
+        else:
+            decision, proof = runtime.evaluate_with_proof(ctx)
         if (
             decision.verdict is TarlVerdict.ALLOW
             and not positive_context_authority_admissible(proof)

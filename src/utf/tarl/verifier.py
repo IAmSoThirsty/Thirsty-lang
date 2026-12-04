@@ -38,6 +38,7 @@ from utf.tarl.core import (
     _policy_temporal_bounds,
 )
 from utf.tarl.launch_binding import LaunchBinding
+from utf.tarl.source_import import SourceImportBinding
 from utf.tarl.spec import TarlProof, TarlVerdict
 
 
@@ -86,6 +87,11 @@ def _check_proof_structure(proof: object) -> bool:
     if (
         proof.launch_binding is not None
         and type(proof.launch_binding) is not LaunchBinding
+    ):
+        return False
+    if proof.source_import is not None and (
+        proof.launch_binding is None
+        or type(proof.source_import) is not SourceImportBinding
     ):
         return False
     if type(proof.rule_index) is not int or proof.rule_index < -1:
@@ -572,6 +578,7 @@ class ProofVerifier:
         now: datetime.datetime | None = None,
         *,
         expected_launch: LaunchBinding | None = None,
+        expected_source_import: SourceImportBinding | None = None,
     ) -> VerificationResult:
         """
         Verify a TarlProof.
@@ -590,6 +597,7 @@ class ProofVerifier:
           source_transformation — evaluated context differs only by valid,
                                   top-level source namespace additions
           launch_binding — host launch evidence matches expected_launch, if supplied
+          source_import — dependency evidence matches expected_source_import, if supplied
           expiry          — a time-bound proof matches the governing rule and
                             remains live at an explicit trusted verification time
 
@@ -785,6 +793,16 @@ class ProofVerifier:
                 "launch binding valid" if launch_ok else "launch binding MISMATCH"
             )
 
+        source_ok = (
+            expected_source_import is None
+            or proof.source_import == expected_source_import
+        )
+        if expected_source_import is not None:
+            checks["source_import"] = source_ok
+            messages.append(
+                "source import valid" if source_ok else "source import MISMATCH"
+            )
+
         # ── 8. Replay (exact reuse of a previously-accepted proof) ────────────
         non_replay_valid = (
             sig_result is not False
@@ -799,6 +817,7 @@ class ProofVerifier:
             and checks["freshness"] is not False
             and checks["not_revoked"] is not False
             and launch_ok
+            and source_ok
         )
 
         if self.replay_guard is None:

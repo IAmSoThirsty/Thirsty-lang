@@ -28,6 +28,7 @@ class SourceModule:
     program: Program
     digest: str
     imports: dict[int, int] = field(default_factory=dict)
+    source_integrity: str = ""
 
     @property
     def path(self) -> str:
@@ -74,7 +75,7 @@ def compile_source_closure(
     directory = entry.parent
     root = SourceModule((entry.name,), program, "")
     modules = [root]
-    sources: dict[tuple[str, ...], tuple[Program, str, int]] = {}
+    sources: dict[tuple[str, ...], tuple[Program, str, int, str]] = {}
     remaining = _MAX_CLOSURE_BYTES
 
     def visit(owner: SourceModule, stack: tuple[tuple[str, ...], ...]) -> None:
@@ -102,7 +103,7 @@ def compile_source_closure(
                         f"Cannot read local source import {'/'.join(parts)!r}: {error}"
                     ) from error
                 raw = source.encode("utf-8")
-                child, errors, _ = check_source(source)
+                child, errors, checked_text = check_source(source)
                 if errors or child.parse_failed:
                     detail = f": {errors[0].format()}" if errors else ""
                     raise ValueError(
@@ -112,14 +113,19 @@ def compile_source_closure(
                     raise ValueError(
                         "A shield source must be launched as an entry module"
                     )
-                sources[parts] = (child, hashlib.sha256(raw).hexdigest(), len(raw))
-            child, digest, length = sources[parts]
+                sources[parts] = (
+                    child,
+                    hashlib.sha256(raw).hexdigest(),
+                    len(raw),
+                    content_integrity(checked_text.encode("utf-8")),
+                )
+            child, digest, length, integrity = sources[parts]
             remaining -= length
             if remaining < 0:
                 raise ValueError(
                     "Local source import graph exceeds its source byte limit"
                 )
-            dependency = SourceModule(parts, child, digest)
+            dependency = SourceModule(parts, child, digest, source_integrity=integrity)
             owner.imports[id(stmt)] = len(modules)
             modules.append(dependency)
             visit(dependency, (*stack, key))

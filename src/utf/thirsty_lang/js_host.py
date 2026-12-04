@@ -147,11 +147,16 @@ def host_prelude(
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
+    local_sources: bool = False,
 ) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
-    host = _NODE_HOST
+    host = _NODE_HOST.replace(
+        "/*__SOURCE_IMPORT_ARG__*/", "source_integrity, " if local_sources else ""
+    ).replace(
+        "/*__SOURCE_IMPORT_FIELD__*/", ", source_integrity" if local_sources else ""
+    )
     for marker, hook in GENERATOR_TERMINAL_HOOKS.items():
         host = host.replace(marker, hook if generators else "")
     return (
@@ -398,8 +403,8 @@ function __inMode(pure, strict, evaluate, bound = null) {
     __effectBound = previousBound;
   }
 }
-function __importSource(module, evaluate) {
-  __broker('source-import', {module});
+function __importSource(module, /*__SOURCE_IMPORT_ARG__*/evaluate) {
+  __broker('source-import', {module/*__SOURCE_IMPORT_FIELD__*/});
   return evaluate();
 }
 function __broker(op, fields = {}) {

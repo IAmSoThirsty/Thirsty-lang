@@ -1170,10 +1170,24 @@ proof signature. Python verifiers can pass `expected_launch` to
 `ProofVerifier.verify` and require equality with independently obtained
 launch evidence. Existing proofs without a binding stay readable and
 retain their original canonical signature bytes. The binding covers the
-captured launch inputs. Complete coverage of dynamic imports, third-party
-dependencies, external observations, and effect outcomes requires
-additional evidence. Protect the operator's archive and retain chain
+captured launch inputs. Protect the operator's archive and retain chain
 checkpoints separately.
+
+For local `.thirsty` source imports, the archive also records a versioned
+`source_import` binding. It contains the SHA-256 digests of the resolved
+policy target and the UTF-8 text accepted by the parser. The reference
+host first authorizes the read, then authorizes the captured, checked
+source before starting the module. Node attaches the compiler's digest
+during its import authorization, using the dependency already embedded
+in the verified artifact. With `--require-audit`, an unavailable import
+proof denies module execution. The same run ID links direct, transitive,
+and repeated imports. Python verifiers can require independently obtained
+source import evidence with `expected_source_import`. Rebuild Node artifacts
+that include local source imports to emit the new evidence.
+
+An import decision documents admission and checked source identity.
+Completion of the imported module, foreign dependencies, and external
+effect results still require separate evidence.
 
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected

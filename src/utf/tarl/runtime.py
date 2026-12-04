@@ -15,6 +15,7 @@ import hmac
 from collections import OrderedDict
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
@@ -38,6 +39,7 @@ from utf.tarl.core import (
 )
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
+from utf.tarl.source_import import SourceImportBinding
 from utf.tarl.spec import (
     DEFAULT_DENY,
     TarlDecision,
@@ -132,6 +134,10 @@ class TarlRuntime:
         # Trusted time source for temporal checks; None => host clock.
         self._clock: Callable[[], datetime.datetime | None] | None = None
 
+    @property
+    def launch_binding(self) -> LaunchBinding | None:
+        return self._launch_binding
+
     def set_clock(self, clock) -> "TarlRuntime":
         """Use a trusted time source for temporal-policy checks instead of the
         host clock. ``clock`` is a zero-arg callable returning a timezone-aware
@@ -211,6 +217,7 @@ class TarlRuntime:
                 evaluation_time=datetime.datetime.fromisoformat(
                     proof.evaluated_at.replace("Z", "+00:00")
                 ),
+                source_import=proof.source_import,
             )
             return denied, denied_proof
 
@@ -726,6 +733,8 @@ class TarlRuntime:
         self,
         context: dict,
         policy_text: str | None = None,
+        *,
+        source_import: SourceImportBinding | None = None,
     ) -> tuple[TarlDecision, TarlProof]:
         """
         Evaluate sequentially, recording a full evaluation trace, then sign.
@@ -736,6 +745,25 @@ class TarlRuntime:
           - Per-rule trace up to (and including) the first match
           - HMAC-SHA256 or Ed25519 signature if a signing key is registered
         """
+        if source_import is not None:
+            if (
+                self._launch_binding is None
+                or type(source_import) is not SourceImportBinding
+            ):
+                raise ValueError("Source import evidence requires a bound launch")
+            target = context.get("target")
+            if (
+                context.get("action") != "import"
+                or type(target) is not str
+                or SourceImportBinding.for_target(
+                    target, source_import.source_integrity
+                )
+                != source_import
+            ):
+                raise ValueError(
+                    "Source import evidence must identify the import target"
+                )
+        make_proof = partial(self._generate_proof, source_import=source_import)
         if policy_text is not None:
             policy = PolicyParser.parse(policy_text)
         else:
@@ -772,7 +800,7 @@ class TarlRuntime:
                     "state": exc.state.value,
                 }
             ]
-            proof = self._generate_proof(
+            proof = make_proof(
                 policy,
                 prepared,
                 decision,
@@ -801,7 +829,7 @@ class TarlRuntime:
                     "state": exc.state.value,
                 }
             ]
-            proof = self._generate_proof(
+            proof = make_proof(
                 policy,
                 rejected,
                 decision,
@@ -827,7 +855,7 @@ class TarlRuntime:
                     "reason": schema_resolution_error,
                 }
             ]
-            proof = self._generate_proof(
+            proof = make_proof(
                 policy,
                 prepared,
                 decision,
@@ -852,7 +880,7 @@ class TarlRuntime:
                     "reason": schema_decision.reason,
                 }
             ]
-            proof = self._generate_proof(
+            proof = make_proof(
                 policy,
                 prepared,
                 schema_decision,
@@ -866,7 +894,7 @@ class TarlRuntime:
         # Phase 5: temporal window check — return early with proof if outside window
         temporal = _check_policy_temporal(policy, now=evaluation_now)
         if temporal is not None:
-            proof = self._generate_proof(
+            proof = make_proof(
                 policy,
                 prepared,
                 temporal,
@@ -925,7 +953,7 @@ class TarlRuntime:
                 )
                 break
 
-        proof = self._generate_proof(
+        proof = make_proof(
             policy,
             prepared,
             decision,
@@ -945,6 +973,8 @@ class TarlRuntime:
         trace: list,
         schema_binding: dict[str, str] | None = None,
         evaluation_time: datetime.datetime | None = None,
+        *,
+        source_import: SourceImportBinding | None = None,
     ) -> TarlProof:
         policy_hash = (
             "sha256:" + hashlib.sha256(policy.source.encode("utf-8")).hexdigest()
@@ -984,6 +1014,7 @@ class TarlRuntime:
             context_schema_validation_status=schema_binding["status"],
             expires_at=decision.expires_at,
             launch_binding=self._launch_binding,
+            source_import=source_import,
         )
         if self._signing_key_id and self._signing_alg == "hmac-sha256":
             secret = self._signing_keys.get(self._signing_key_id)

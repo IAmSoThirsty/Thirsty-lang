@@ -630,8 +630,10 @@ OS worker isolation remains open.
    Audited ordinary runs on both hosts record launch identity, entry source,
    Python runtime and checked lock fingerprints in their TARL proofs. Node
    also records the verified JavaScript artifact digest. Operators can require
-   persistence before broker dispatch. Adapter inputs/results and complete
-   runtime and dependency capture remain open.
+   persistence before broker dispatch. On both hosts, audited local source
+   imports carry the checked dependency digest and resolved target digest in
+   the pre-execution decision. Foreign dependencies, adapter inputs/results,
+   and complete runtime capture remain open.
 4. **Resource effects and bounded evaluation.** Shadow sampling now has real AST
    budgets. Extend CPU/memory/output/network/time budgets to the runtime, ensure
    cancellation reaches blocking adapters, and use OS isolation for hostile code.

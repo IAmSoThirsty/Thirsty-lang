@@ -1120,6 +1120,7 @@ class Interpreter:
         freeze_path: bool = False,
         expected_canonical: str | None = None,
         prepare_guarded_path: Callable[[str], None] | None = None,
+        source_integrity: str | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
@@ -1191,9 +1192,12 @@ class Interpreter:
                         target,
                         path=selected_path,
                         expected_canonical=selected_path,
+                        source_integrity=source_integrity,
                     )
                 else:
-                    owner._gate_capability_local(action, target, path=path)
+                    owner._gate_capability_local(
+                        action, target, path=path, source_integrity=source_integrity
+                    )
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
             if (
@@ -1228,6 +1232,7 @@ class Interpreter:
         *,
         path: str | None = None,
         expected_canonical: str | None = None,
+        source_integrity: str | None = None,
     ) -> None:
         """Capability gate for sensitive operations (imports, I/O) in governed
         mode. Fail-closed: in governed mode a gated capability is denied unless
@@ -1278,7 +1283,12 @@ class Interpreter:
                 "authorize this capability (run with --policy)",
                 proof,
             )
-        broker = self.make_broker()
+        broker = (
+            self.make_broker(source_integrity=source_integrity)
+            if source_integrity is not None
+            and getattr(self.tarl_runtime, "launch_binding", None) is not None
+            else self.make_broker()
+        )
         try:
             if path is not None and self.path_guard is not None:
                 decision = broker.require_path(
@@ -1528,6 +1538,22 @@ class Interpreter:
         diagnostics = check_ast(ast, mode=self.mode)
         if diagnostics:
             raise ImportError(diagnostics[0].format())
+
+        # The initial authorization protects the read. Only the second
+        # decision can name the source we captured and checked.
+        frames = (*_EXECUTION_FRAMES.get(), self._execution_frame())
+        if any(
+            getattr(frame.owner.tarl_runtime, "launch_binding", None) is not None
+            for frame in frames
+        ):
+            from utf.thirsty_lang.package_manager import content_integrity
+
+            self._gate_capability(
+                "import",
+                name,
+                expected_canonical=name,
+                source_integrity=content_integrity(source.encode("utf-8")),
+            )
 
         child = Interpreter(
             self.opt_level, self.debug_mode, allow_ungoverned=self._allow_ungoverned
@@ -2115,7 +2141,7 @@ class Interpreter:
             self.path_guard = PathGuard(list(roots))
         return self
 
-    def make_broker(self):
+    def make_broker(self, *, source_integrity: str | None = None):
         """Build a :class:`~utf.tarl.broker.CapabilityBroker` bound to this
         interpreter's runtime, authority, hardened posture, and path guard.
 
@@ -2135,6 +2161,7 @@ class Interpreter:
             authority=authority,
             require_authenticated=self.hardened,
             path_guard=self.path_guard,
+            source_integrity=source_integrity,
         )
 
     def _authority_context(self) -> dict:
