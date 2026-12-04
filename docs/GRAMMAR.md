@@ -187,9 +187,11 @@ primary          = literal
                  | cascade_expression ;
 
 literal          = integer | float | string | "true" | "false" | "none" ;
-array_literal    = "[" [ argument_list ] "]" ;
+array_literal    = "[" [ argument_list | expression comprehension ] "]" ;
 dict_literal     = "{" [ expression ":" expression
-                  { "," expression ":" expression } [ "," ] ] "}" ;
+                  ( comprehension | { "," expression ":" expression } [ "," ] ) ] "}" ;
+comprehension    = comprehension_clause { comprehension_clause } ;
+comprehension_clause = "for" identifier "in" expression [ "thirsty" expression ] ;
 
 lambda_expression = "glass" parameters [ "->" type_name ] block ;
 

@@ -87,6 +87,7 @@ from utf.thirsty_lang.ast import (
     UnaryOp,
     VariableDecl,
     WhileStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.effect_bounds import (
@@ -1037,18 +1038,30 @@ class Interpreter:
         expr: ReservoirComprehension | DictComprehension,
         collect: Callable[[], None],
     ) -> None:
-        iterable = self._evaluate(expr.iterable)
-        with managed_iteration(iterable) as cursor:
-            for item in cursor:
-                self._execution_domain.checkpoint(step=True)
-                outer = self.env
-                self.env = outer.enter_scope()
-                self.env.define(expr.variable, item, is_mut=False)
-                try:
-                    if expr.condition is None or self._evaluate(expr.condition):
-                        collect()
-                finally:
-                    self.env = outer
+        clauses = comprehension_clauses(expr)
+
+        def evaluate_clause(index: int) -> None:
+            clause = clauses[index]
+            iterable = self._evaluate(clause.iterable)
+            with managed_iteration(iterable) as cursor:
+                for item in cursor:
+                    self._execution_domain.checkpoint(step=True)
+                    outer = self.env
+                    self.env = outer.enter_scope()
+                    try:
+                        self.env.define(clause.variable, item, is_mut=False)
+                        if clause.condition is not None and not self._evaluate(
+                            clause.condition
+                        ):
+                            continue
+                        if index + 1 == len(clauses):
+                            collect()
+                        else:
+                            evaluate_clause(index + 1)
+                    finally:
+                        self.env = outer
+
+        evaluate_clause(0)
 
     def _add_dictionary_entry(
         self, result: dict, key_expr: Expr, value_expr: Expr

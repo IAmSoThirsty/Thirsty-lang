@@ -82,7 +82,7 @@ pour fold(2, n: 7)
         ("drink values = [item for item in [1] thirsty item]", "E024"),
         ("drink values = [item for item in [1]]\npour item", "E011"),
         ("drink values = [item for item in [1] thirsty]", "E901"),
-        ("drink values = [item for item in [1] for too in [2]]", "E901"),
+        ("drink values = [item for item in [1] for in [2]]", "E901"),
         (
             "drink inner: Reservoir[Int] = [1]\n"
             "drink values: Reservoir[Reservoir[Float]] = [item for item in [inner]]",

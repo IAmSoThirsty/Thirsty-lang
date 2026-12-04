@@ -21,6 +21,7 @@ from utf.thirsty_lang.ast import (
     BoolLiteral,
     CallExpr,
     CleanupStmt,
+    ComprehensionClause,
     CondenseExpr,
     CStyleForStmt,
     DictComprehension,
@@ -59,6 +60,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
@@ -1910,6 +1912,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
                 CStyleForStmt,
                 CleanupStmt,
                 CondenseExpr,
+                ComprehensionClause,
                 DictComprehension,
                 DictLiteral,
                 EnumDecl,
@@ -2414,9 +2417,9 @@ def _js_expression_value(
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
     elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
-        local_names = {**(names or {}), expr.variable: binding}
-        local_contracts = {**(contracts or {}), expr.variable: None}
+        base_binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
+        local_names = dict(names or {})
+        local_contracts = dict(contracts or {})
 
         def emit_iteration(child):
             return _js_expression(
@@ -2428,26 +2431,36 @@ def _js_expression_value(
                 pure=pure,
             )
 
-        condition = (
-            f"if (__truth({emit_iteration(expr.condition)})) "
-            if expr.condition is not None
-            else ""
-        )
-        loop = (
-            f"for (const {binding} of __iterate({emit(expr.iterable)}, '{loc}')) {{ "
-            f"__step('{loc}'); {condition}"
-        )
+        loops = []
+        for index, clause in enumerate(comprehension_clauses(expr)):
+            iterable = (
+                emit(clause.iterable) if index == 0 else emit_iteration(clause.iterable)
+            )
+            binding = base_binding if index == 0 else f"{base_binding}_{index}"
+            local_names[clause.variable] = binding
+            local_contracts[clause.variable] = None
+            condition = (
+                f"if (__truth({emit_iteration(clause.condition)})) "
+                if clause.condition is not None
+                else ""
+            )
+            loops.append(
+                f"for (const {binding} of __iterate({iterable}, '{loc}')) {{ "
+                f"__step('{loc}'); {condition}"
+            )
+        loop = "".join(loops)
+        close = "} " * len(loops)
         if isinstance(expr, DictComprehension):
             key = emit_iteration(expr.key)
             value = emit_iteration(expr.value)
             return (
                 f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
-                f"}} }})(), '{loc}')"
+                f"{close}}})(), '{loc}')"
             )
         return (
             "(() => { const __items = []; "
             f"{loop}__items.push({emit_iteration(expr.projection)}); "
-            "} return __items; })()"
+            f"{close}return __items; }})()"
         )
     elif guarded and isinstance(expr, LambdaExpr):
         lines = ["(() => {"]

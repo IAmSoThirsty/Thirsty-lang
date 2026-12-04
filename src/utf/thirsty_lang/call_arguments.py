@@ -50,16 +50,17 @@ def validate_defaults(
             type(node) is ast.ReservoirComprehension
             or type(node) is ast.DictComprehension
         ):
-            inner = blocked.difference((node.variable,))
+            inner = blocked
+            for clause in ast.comprehension_clauses(node):
+                pending.append((clause.iterable, depth + 1, inner))
+                inner = inner.difference((clause.variable,))
+                pending.append((clause.condition, depth + 1, inner))
             projections = (
                 (node.projection,)
                 if isinstance(node, ast.ReservoirComprehension)
                 else (node.key, node.value)
             )
-            pending.append((node.iterable, depth + 1, blocked))
-            pending.extend(
-                (part, depth + 1, inner) for part in (node.condition, *projections)
-            )
+            pending.extend((part, depth + 1, inner) for part in projections)
         elif is_dataclass(node):
             if type(node) not in _DEFAULT_NODES:
                 raise ValueError(

@@ -77,6 +77,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
@@ -1267,26 +1268,35 @@ class Checker:
     def _check_comprehension(
         self, expr: ReservoirComprehension | DictComprehension
     ) -> ReservoirType | DictType:
-        element_type = self._check_iteration(expr.iterable)
-        self.enter_scope()
-        try:
-            self.scope.declare(
-                expr.variable,
-                {"type": element_type, "is_mut": False, "kind": "loop_var"},
-            )
-            with self._isolated_assignments():
-                facts: GuardFacts = {}
-                if expr.condition is not None:
-                    self._check_condition(expr.condition)
-                    facts, _ = guard_facts(expr.condition)
-                with self._under_guard(facts):
-                    if isinstance(expr, ReservoirComprehension):
-                        return ReservoirType(self._check_expr(expr.projection))
-                    return DictType(
-                        self._check_expr(expr.key), self._check_expr(expr.value)
-                    )
-        finally:
-            self.exit_scope()
+        clauses = comprehension_clauses(expr)
+
+        def check_clause(index: int) -> ReservoirType | DictType:
+            if index == len(clauses):
+                if isinstance(expr, ReservoirComprehension):
+                    return ReservoirType(self._check_expr(expr.projection))
+                return DictType(
+                    self._check_expr(expr.key), self._check_expr(expr.value)
+                )
+
+            clause = clauses[index]
+            element_type = self._check_iteration(clause.iterable)
+            self.enter_scope()
+            try:
+                self.scope.declare(
+                    clause.variable,
+                    {"type": element_type, "is_mut": False, "kind": "loop_var"},
+                )
+                with self._isolated_assignments():
+                    facts: GuardFacts = {}
+                    if clause.condition is not None:
+                        self._check_condition(clause.condition)
+                        facts, _ = guard_facts(clause.condition)
+                    with self._under_guard(facts):
+                        return check_clause(index + 1)
+            finally:
+                self.exit_scope()
+
+        return check_clause(0)
 
     def _iterated_type(self, iterable_type: Type, iterable: Expr) -> Type:
         element_type: Type = AnyType()

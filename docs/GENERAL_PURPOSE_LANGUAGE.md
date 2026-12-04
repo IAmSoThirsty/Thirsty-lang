@@ -868,6 +868,34 @@ rules, including the collision between `1` and `true`. Filters, binding
 scope, effect admission and execution budgets work as in reservoir
 comprehensions.
 
+## Chaining comprehension clauses
+
+Both reservoir and dictionary comprehensions accept successive `for`
+clauses. Start each later source in the scope of the earlier bindings. A
+`thirsty` filter applies to the immediately preceding binding and runs
+before the next source or the final projection.
+
+~~~thirsty
+drink groups: Reservoir[Reservoir[Int]] = [[1, 2], [3, 4], [5, 6]]
+drink values: Reservoir[Int] = [value * 10 for group in groups thirsty group[0] > 1 for value in group thirsty value % 2 == 0]
+pour values
+
+drink lookup: Dict[String, Int] = {prefix + label: 1 for prefix in ["a", "b"] for label in ["1", "2"]}
+for key in lookup { pour key }
+~~~
+
+Both hosts print `[40, 60]`, then `a1`, `a2`, `b1`, and `b2` on
+separate lines. A later source runs once per surviving combination of earlier
+bindings. If a later clause reuses a name, its source sees the earlier
+binding and its filter and projection see the new one. Captured bindings
+stay distinct across iterations.
+
+The checker carries type refinements from earlier filters into later clauses.
+Each iteration is charged to the execution budget on both hosts, including
+iterations filtered out. Ordinary failures close active generator cursors
+from the innermost clause outward. Terminal governance denials follow the
+existing rules for skipping guest finalizers.
+
 ## Lazy integer ranges
 
 Import `thirst::range` and call `between(start, stop, step)`. The

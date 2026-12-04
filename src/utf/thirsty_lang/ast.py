@@ -151,15 +151,25 @@ class DictLiteral(Expr):
     items: list[tuple[Expr, Expr]]
 
 
+@dataclass(frozen=True)
+class ComprehensionClause:
+    """An iterable in the enclosing scope and a filter in its binding scope."""
+
+    variable: str
+    iterable: Expr
+    condition: Expr | None = None
+
+
 @dataclass
 class DictComprehension(Expr):
-    """Build an ordered dictionary from a scoped iteration."""
+    """Build an ordered dictionary from scoped iterations."""
 
     key: Expr
     value: Expr
     variable: str
     iterable: Expr
     condition: Expr | None = None
+    following: tuple[ComprehensionClause, ...] = ()
 
 
 @dataclass
@@ -216,12 +226,22 @@ class ArrayLiteral(Expr):
 
 @dataclass
 class ReservoirComprehension(Expr):
-    """A fresh reservoir built by one scoped iteration with an optional filter."""
+    """A fresh reservoir built by scoped iterations with optional filters."""
 
     projection: Expr
     variable: str
     iterable: Expr
     condition: Expr | None = None
+    following: tuple[ComprehensionClause, ...] = ()
+
+
+def comprehension_clauses(
+    expr: ReservoirComprehension | DictComprehension,
+) -> tuple[ComprehensionClause, ...]:
+    return (
+        ComprehensionClause(expr.variable, expr.iterable, expr.condition),
+        *expr.following,
+    )
 
 
 @dataclass

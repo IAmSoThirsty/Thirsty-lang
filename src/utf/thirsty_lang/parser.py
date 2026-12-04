@@ -21,6 +21,7 @@ from utf.thirsty_lang.ast import (
     ClassDecl,
     CleanupStmt,
     CombineExpr,
+    ComprehensionClause,
     CondenseExpr,
     CStyleForStmt,
     DefendStrat,
@@ -1447,7 +1448,7 @@ class Parser:
         if not self._check(TokenType.RBRACKET):
             first = self._parse_expr()
             if self._match(TokenType.FOR):
-                variable, iterable, condition = self._parse_comprehension_clauses()
+                first_clause, *following = self._parse_comprehension_clauses()
                 self._expect(
                     TokenType.RBRACKET,
                     "E901",
@@ -1455,9 +1456,10 @@ class Parser:
                 )
                 return ReservoirComprehension(
                     projection=first,
-                    variable=variable,
-                    iterable=iterable,
-                    condition=condition,
+                    variable=first_clause.variable,
+                    iterable=first_clause.iterable,
+                    condition=first_clause.condition,
+                    following=tuple(following),
                     span=self._span(start),
                 )
             elements.append(first)
@@ -1468,18 +1470,28 @@ class Parser:
         )
         return ArrayLiteral(elements=elements, span=self._span(start))
 
-    def _parse_comprehension_clauses(self) -> tuple[str, Expr, Expr | None]:
-        variable = self._expect(
-            TokenType.IDENTIFIER,
-            "E901",
-            detail="Expected comprehension variable after 'for'",
-        )
-        self._expect(
-            TokenType.IN, "E901", detail="Expected 'in' after comprehension variable"
-        )
-        iterable = self._parse_expr()
-        condition = self._parse_expr() if self._match(TokenType.THIRSTY) else None
-        return variable.lexeme, iterable, condition
+    def _parse_comprehension_clauses(self) -> list[ComprehensionClause]:
+        clauses: list[ComprehensionClause] = []
+        while True:
+            if len(clauses) >= MAX_SYNTAX_DEPTH:
+                raise SourceLimitError(
+                    f"comprehension exceeds {MAX_SYNTAX_DEPTH} for clauses"
+                )
+            variable = self._expect(
+                TokenType.IDENTIFIER,
+                "E901",
+                detail="Expected comprehension variable after 'for'",
+            )
+            self._expect(
+                TokenType.IN,
+                "E901",
+                detail="Expected 'in' after comprehension variable",
+            )
+            iterable = self._parse_expr()
+            condition = self._parse_expr() if self._match(TokenType.THIRSTY) else None
+            clauses.append(ComprehensionClause(variable.lexeme, iterable, condition))
+            if not self._match(TokenType.FOR):
+                return clauses
 
     def _parse_dictionary_literal(self) -> Expr:
         """Parse dictionary construction in expression position."""
@@ -1492,16 +1504,17 @@ class Parser:
             )
             value = self._parse_expr()
             if not entries and self._match(TokenType.FOR):
-                variable, iterable, condition = self._parse_comprehension_clauses()
+                first_clause, *following = self._parse_comprehension_clauses()
                 self._expect(
                     TokenType.RBRACE, "E901", detail="Expected '}' after comprehension"
                 )
                 return DictComprehension(
                     key=key,
                     value=value,
-                    variable=variable,
-                    iterable=iterable,
-                    condition=condition,
+                    variable=first_clause.variable,
+                    iterable=first_clause.iterable,
+                    condition=first_clause.condition,
+                    following=tuple(following),
                     span=self._span(start),
                 )
             entries.append((key, value))

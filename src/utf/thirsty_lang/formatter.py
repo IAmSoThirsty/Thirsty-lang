@@ -71,6 +71,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.effect_bounds import format_effects
 from utf.thirsty_lang.token import TokenType
@@ -569,11 +570,16 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         return "[" + ", ".join(format_expr(e, 0) for e in node.elements) + "]"
 
     elif isinstance(node, (ReservoirComprehension, DictComprehension)):
-        iterable = format_expr(node.iterable, 0)
-        condition = (
-            f" thirsty {format_expr(node.condition, 0)}" if node.condition else ""
-        )
-        clauses = f"for {node.variable} in {iterable}{condition}"
+        parts = []
+        for clause in comprehension_clauses(node):
+            iterable = format_expr(clause.iterable, 0)
+            condition = (
+                f" thirsty {format_expr(clause.condition, 0)}"
+                if clause.condition is not None
+                else ""
+            )
+            parts.append(f"for {clause.variable} in {iterable}{condition}")
+        clauses = " ".join(parts)
         if isinstance(node, ReservoirComprehension):
             return f"[{format_expr(node.projection, 0)} {clauses}]"
         return f"{{{format_expr(node.key, 0)}: {format_expr(node.value, 0)} {clauses}}}"

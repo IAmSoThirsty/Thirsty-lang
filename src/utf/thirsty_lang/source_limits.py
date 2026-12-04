@@ -6,6 +6,7 @@ from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import BinaryIO
 
+from utf.thirsty_lang.ast import DictComprehension, ReservoirComprehension
 from utf.thirsty_lang.diagnostics import Diagnostic
 
 MAX_SOURCE_BYTES = 1_048_576
@@ -154,4 +155,11 @@ def check_ast_bounds(root: object) -> None:
                 for field in fields(node)
                 if field.name != "span"
             )
-            pending.append((iter(members), depth + 1))
+            # Chained clauses add lexical and runtime nesting despite their
+            # flat representation on the comprehension node.
+            extra_depth = (
+                len(node.following)
+                if isinstance(node, (DictComprehension, ReservoirComprehension))
+                else 0
+            )
+            pending.append((iter(members), depth + 1 + extra_depth))
