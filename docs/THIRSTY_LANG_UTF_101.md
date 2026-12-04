@@ -901,6 +901,11 @@ executing programs to commands such as `thirsty check` and `thirsty run`.
 The compiler source size limit applies to each buffer. A session supports
 up to 64 open buffers and returns up to 2,048 symbols per document.
 
+The UTF extension for Cursor and VS Code launches this server for Thirsty
+source documents in trusted workspaces. Set `thirstyLang.compilerPath` in the
+editor's User settings to the absolute path of the installed compiler. The
+extension displays diagnostics in Problems and declarations in the outline.
+
 ### 9.2 `tarl`
 
 Subcommands:

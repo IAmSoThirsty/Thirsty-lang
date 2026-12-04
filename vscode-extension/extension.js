@@ -3,8 +3,10 @@
 const { constants, promises: fs } = require("fs");
 const vscode = require("vscode");
 const { decodeFrame, MAX_FRAME_SIZE } = require("./tscgb-frame");
+const { startSourceService } = require("./source-service");
 
 const VIEW_TYPE = "thirsty-lang-utf.tscgbFrame";
+let stopSourceService;
 
 async function readFrame(uri) {
     if (uri.scheme !== "file") {
@@ -86,6 +88,11 @@ function activate(context) {
             panel.webview.html = page(content);
         },
     }, { supportsMultipleEditorsPerDocument: true }));
+    stopSourceService = startSourceService(context);
 }
 
-module.exports = { activate };
+function deactivate() {
+    return stopSourceService?.();
+}
+
+module.exports = { activate, deactivate };
