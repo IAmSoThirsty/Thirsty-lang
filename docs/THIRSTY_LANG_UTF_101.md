@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.12**
+- **Canonical bridge manual for Thirsty-Lang 0.9.13**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.12 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.13 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.12 wheel configuration packages these namespaces:
+The 0.9.13 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.12 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.13 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.12 Python package build and are not part of its
+are not included in the 0.9.13 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.12 installation.
+Use an isolated environment for the pinned 0.9.13 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.12-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.13-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.12-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.13-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -785,7 +785,7 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.12 standard library registers 17 namespaces:
+The 0.9.13 standard library registers 17 namespaces:
 
 ```text
 thirst::time          thirst::crypto       thirst::reservoir
@@ -845,7 +845,7 @@ verification of externally fetched code.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.12 command family. Use each command's `--help` for
+The following is the 0.9.13 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -874,11 +874,37 @@ Notes:
 
 - `audit` here audits dependency-lock integrity. TARL archive audit is under
   `tarl audit`.
-- `lsp` launches the TARL policy language server over stdio or TCP. It is not a
-  separate Thirsty source-language LSP.
+- `lsp` launches the TARL policy language server by default. Use
+  `thirsty lsp --language thirsty --stdio` for the Thirsty source language server.
 - `prove` and `explain-denial` are static and do not execute effects.
 - `docs` generates the repository documentation site surface; this maintained
   manual and its manifest-driven PDF remain the canonical integrated guide.
+
+#### Thirsty source language server
+
+Configure an LSP client for the `thirsty-lang` language ID and the `.thirsty`
+file extension. Launch the server with the installed `thirsty` executable
+and the arguments `lsp --language thirsty --stdio`.
+
+```text
+thirsty lsp --language thirsty --stdio
+```
+
+The server publishes the lexer, parser, and checker diagnostics for each
+open buffer. It uses UTF-16 editor positions and includes the buffer version.
+When the buffer closes, the server clears its diagnostics. The editor's
+outline can navigate variables, types, functions, and nested declarations.
+
+The server analyzes the text sent by the editor. It uses URIs as document
+identifiers and leaves loading files, validating dependency closures, and
+executing programs to commands such as `thirsty check` and `thirsty run`.
+The compiler source size limit applies to each buffer. A session supports
+up to 64 open buffers and returns up to 2,048 symbols per document.
+
+The UTF extension for Cursor and VS Code launches this server for Thirsty
+source documents in trusted workspaces. Set `thirstyLang.compilerPath` in the
+editor's User settings to the absolute path of the installed compiler. The
+extension displays diagnostics in Problems and declarations in the outline.
 
 ### 9.2 `tarl`
 
@@ -1331,6 +1357,14 @@ tarl audit query --db audit.db --verdict DENY --json
 Store the checkpoint outside the runtime host's silent rewrite authority. A
 locally re-linked truncated database cannot be detected without a trusted
 external head.
+
+### Unicode grapheme clusters
+
+On both the reference and governed Node hosts, import `thirst::grapheme`
+to split or count Unicode 17.0 extended grapheme clusters. The import
+requires TARL admission. Grapheme splitting preserves the exact input
+characters. String indices and lengths continue to use scalar values.
+[Namespace reference](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
 
 ## 13. Hardened policy operation
 
@@ -1918,7 +1952,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.12-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.13-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -1957,7 +1991,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.12 |
+| Term | Meaning in Thirsty-Lang 0.9.13 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -2073,7 +2107,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.12 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.13 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

@@ -34,6 +34,7 @@ from utf.thirsty_lang.ast import (
     InterfaceDecl,
     IntLiteral,
     LoopControlStmt,
+    MatchStmt,
     ModuleHeader,
     MorphDef,
     NewExpr,
@@ -55,6 +56,7 @@ from utf.thirsty_lang.ast import (
     SymbolExpr,
     SymbolStmt,
     ThrowStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -127,7 +129,7 @@ try:
 
     __version__ = _version("thirsty-lang")
 except Exception:
-    __version__ = "0.9.12"  # fallback
+    __version__ = "0.9.13"  # fallback
 __all__ = [
     "Token",
     "TokenType",
@@ -144,6 +146,7 @@ __all__ = [
     "WhileStmt",
     "CStyleForStmt",
     "LoopControlStmt",
+    "MatchStmt",
     "ForStmt",
     "ReturnStmt",
     "PourStmt",
@@ -170,6 +173,7 @@ __all__ = [
     "MorphDef",
     "DefendStrat",
     "EnumDecl",
+    "TypeAliasDecl",
     "StructDecl",
     "InterfaceDecl",
     "GovernedFunctionDecl",

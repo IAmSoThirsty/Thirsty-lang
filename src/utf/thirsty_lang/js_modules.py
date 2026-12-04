@@ -31,6 +31,7 @@ class SourceModule:
     imports: dict[int, int] = field(default_factory=dict)
     source_integrity: str = ""
     annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None
+    alias_annotations: dict[tuple[int, str], Type] = field(default_factory=dict)
 
     @property
     def path(self) -> str:
@@ -168,7 +169,11 @@ def check_source_types(modules: list[SourceModule]) -> None:
             for statement, dependency in module.imports.items()
         }
         resolved: dict[tuple[int, str], dict[str, Type]] = {}
-        checker = Checker(source_imports=import_types, annotation_leaves=resolved)
+        checker = Checker(
+            source_imports=import_types,
+            annotation_leaves=resolved,
+            alias_annotations=module.alias_annotations,
+        )
         diagnostics = checker.check_all(module.program)
         if diagnostics:
             details = "\n".join(

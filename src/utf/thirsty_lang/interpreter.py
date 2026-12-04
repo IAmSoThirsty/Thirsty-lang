@@ -59,6 +59,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -85,6 +86,7 @@ from utf.thirsty_lang.ast import (
     SymbolStmt,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -96,6 +98,7 @@ from utf.thirsty_lang.effect_bounds import (
     checked_effects,
     intersect_effects,
 )
+from utf.thirsty_lang.enum_values import EnumLayout, EnumValue
 from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
@@ -133,14 +136,19 @@ from utf.thirsty_lang.stdout_audit import (
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
+    AnyType,
     BytesType,
     DecimalType,
     EnumType,
+    FunctionType,
     GenericType,
+    InterfaceType,
     RangeType,
+    StringType,
     StructType,
     Type,
-    UnknownTypeName,
+    TypeAlias,
+    compile_type_alias,
     type_from_name,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, UnfoldValue
@@ -226,6 +234,17 @@ class StructInstance:
 
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
+class InterfaceInstance:
+    """A nominal implementation with an immutable method table."""
+
+    descriptor: InterfaceType
+    methods: MappingProxyType[str, Callable[..., object]]
+
+    def __repr__(self) -> str:
+        return f"<{self.descriptor.name} interface>"
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
 class _SourceNamespace:
     """A local module's export snapshot, with identity per import instance."""
 
@@ -284,7 +303,8 @@ class Environment:
         self.vars: dict[str, object] = {}
         self.mutable: dict[str, bool] = {}
         self.contracts: dict[str, tuple[MutableContracts, Type]] = {}
-        self.pending_nominals: set[str] = set()
+        self.pending_nominals: dict[str, Stmt] = {}
+        self.type_aliases: dict[str, TypeAlias | None] = {}
 
     def define(self, name: str, value: object, is_mut: bool = False):
         self.contracts.pop(name, None)
@@ -315,12 +335,30 @@ class Environment:
     def has(self, name: str) -> bool:
         return name in self.vars or bool(self.parent and self.parent.has(name))
 
-    def annotation_binding(self, name: str) -> object:
-        if name in self.pending_nominals:
+    def annotation_binding(self, name: str, *, contract_only: bool = False) -> object:
+        pending = self.pending_nominals.get(name)
+        if pending is not None:
+            if contract_only and not (
+                isinstance(pending, InterfaceDecl)
+                or (isinstance(pending, EnumDecl) and pending.payloads)
+            ):
+                return None
             raise TypeError(f"Nominal type '{name}' has not been initialized")
         if name in self.vars:
             return self.vars[name]
-        return self.parent.annotation_binding(name) if self.parent else None
+        return (
+            self.parent.annotation_binding(name, contract_only=contract_only)
+            if self.parent
+            else None
+        )
+
+    def type_alias(self, name: str) -> TypeAlias | None:
+        if name in self.type_aliases:
+            alias = self.type_aliases[name]
+            if alias is None:
+                raise TypeError(f"Type alias '{name}' has not been declared")
+            return alias
+        return self.parent.type_alias(name) if self.parent else None
 
     def enter_scope(self) -> "Environment":
         return Environment(self)
@@ -486,6 +524,7 @@ class Interpreter:
         effects: EffectBound | None = None,
         parameters: tuple[str, ...] | None = None,
         required: int | None = None,
+        signature: Callable[[], FunctionType] | None = None,
     ):
         """Retain defining restrictions while adding those of every caller."""
         captured = _merge_execution_frames(
@@ -510,6 +549,8 @@ class Interpreter:
                 parameters,
                 len(parameters) if required is None else required,
             )
+        if signature is not None:
+            bound.__dict__["_thirsty_callable_signature"] = signature
         return bound
 
     def _active_import_locks(self):
@@ -761,8 +802,7 @@ class Interpreter:
                     {
                         "kind": "fail-closed",
                         "action": "execute",
-                        "reason": "governed module had parse errors; "
-                        "execution refused",
+                        "reason": "governed module had parse errors; execution refused",
                     }
                 ],
             )
@@ -789,18 +829,67 @@ class Interpreter:
                 # The checker resolves these names before values exist. Block
                 # annotation fallback until each declaration has run.
                 self.env.pending_nominals.update(
-                    stmt.name
+                    (stmt.name, stmt)
                     for stmt in ast.stmts
-                    if isinstance(stmt, (EnumDecl, StructDecl))
+                    if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
                 )
-                for stmt in ast.stmts:
-                    result = self._execute(stmt)
-                    if isinstance(result, (ReturnException, SpillageException)):
-                        break
+                result = self._execute_module_statements(ast.stmts)
         except ReturnException as e:
             result = e.value
         finally:
             _PURE_EXECUTION.reset(pure_token)
+        return result
+
+    def _execute_module_statements(self, statements: list[Stmt]) -> object:
+        environment = self.env
+        declarations = [
+            stmt.name for stmt in statements if isinstance(stmt, TypeAliasDecl)
+        ]
+        aliases = {
+            name: alias
+            for name, alias in environment.type_aliases.items()
+            if alias is not None
+        }
+        seen = set(aliases)
+        for name in declarations:
+            if name in seen or name in environment.pending_nominals:
+                raise TypeError(f"duplicate type name '{name}'")
+            seen.add(name)
+        environment.type_aliases.update(dict.fromkeys(declarations))
+        nominals: dict[str, Type] = {}
+        result: object = None
+        try:
+            for stmt in statements:
+                if isinstance(stmt, TypeAliasDecl):
+                    self._execution_domain.checkpoint(step=True)
+                    try:
+                        alias = compile_type_alias(
+                            stmt.name,
+                            stmt.parameters,
+                            stmt.target,
+                            nominals=nominals,
+                            aliases=aliases,
+                        )
+                    except ValueError as exc:
+                        raise TypeError(
+                            f"Invalid type alias '{stmt.name}': {exc}"
+                        ) from exc
+                    aliases[stmt.name] = environment.type_aliases[stmt.name] = alias
+                    result = None
+                else:
+                    result = self._execute(stmt)
+                    if isinstance(result, (ReturnException, SpillageException)):
+                        break
+                    if declarations and isinstance(
+                        stmt, (EnumDecl, StructDecl, InterfaceDecl)
+                    ):
+                        descriptor = self._annotation_leaf(stmt.name, environment)
+                        if descriptor is not None:
+                            nominals[stmt.name] = descriptor
+        finally:
+            for name in declarations:
+                if environment.type_aliases[name] is None:
+                    environment.type_aliases.pop(name)
         return result
 
     def _with_debug(self, stmt_or_expr, context: str = ""):
@@ -869,6 +958,14 @@ class Interpreter:
             return self._execute_symbol_stmt(stmt)
         elif isinstance(stmt, IfStmt):
             return self._execute_if(stmt)
+        elif isinstance(stmt, MatchStmt):
+            branch, scope = self._match_branch(stmt)
+            previous = self.env
+            self.env = scope
+            try:
+                return self._execute(branch)
+            finally:
+                self.env = previous
         elif isinstance(stmt, WhileStmt):
             return self._execute_conditional_loop(stmt.condition, stmt.body)
         elif isinstance(stmt, CStyleForStmt):
@@ -907,20 +1004,28 @@ class Interpreter:
             raise NotImplementedError(
                 "defend strategies have no enforcement implementation"
             )
+        elif isinstance(stmt, TypeAliasDecl):
+            raise TypeError("Type alias declarations require module scope")
         elif isinstance(stmt, EnumDecl):
             if len(stmt.variants) != len(set(stmt.variants)):
                 raise TypeError(f"duplicate variant in enum '{stmt.name}'")
+            if stmt.payloads:
+                return self._execute_payload_enum(stmt)
             enum_type = Enum(stmt.name, {variant: variant for variant in stmt.variants})  # type: ignore[misc]
-            enum_type._thirsty_native_identity = self._restrictions.native_values.register(  # type: ignore[attr-defined]
+            native_identity = self._restrictions.native_values.register(
                 enum_type, "enum", stmt.name
             )
+            enum_type._thirsty_native_identity = native_identity  # type: ignore[attr-defined]
+            enum_type._thirsty_callable_signature = lambda: FunctionType(  # type: ignore[attr-defined]
+                [StringType()], EnumType(stmt.name, declaration_id=enum_type)
+            )
             self.env.define(stmt.name, enum_type)
-            self.env.pending_nominals.discard(stmt.name)
+            self.env.pending_nominals.pop(stmt.name, None)
             return enum_type
         elif isinstance(stmt, StructDecl):
             return self._execute_struct_decl(stmt)
         elif isinstance(stmt, InterfaceDecl):
-            raise NotImplementedError("interface contracts are not yet enforced")
+            return self._execute_interface_decl(stmt)
         elif isinstance(stmt, GovernedFunctionDecl):
             return self._execute_governed_function_decl(stmt)
         elif isinstance(stmt, ShadowThirstMutation):
@@ -978,6 +1083,8 @@ class Interpreter:
                 self._set_struct_field(obj, stmt.target.member, value)
             elif isinstance(obj, _SourceNamespace):
                 raise TypeError("Module exports are read-only")
+            elif isinstance(obj, InterfaceInstance):
+                raise TypeError("Interface methods are read-only")
             elif isinstance(obj, dict):
                 checked_setitem(obj, stmt.target.member, value)
             else:
@@ -998,6 +1105,44 @@ class Interpreter:
     def _execute_symbol_stmt(self, stmt: SymbolStmt) -> object:
         self.env.define(stmt.symbol_name, stmt.symbol_name, is_mut=False)
         return None
+
+    def _match_branch(self, stmt: MatchStmt) -> tuple[BlockStmt, Environment]:
+        subject = self._evaluate(stmt.subject)
+        constructor = self._evaluate(stmt.constructor)
+        layout = self._enum_layout(constructor)
+        if layout is not None:
+            if type(subject) is not EnumValue or subject.layout is not layout:
+                raise TypeError("match subject must be a value of the selected enum")
+            variants = layout.fields
+            variant, items = subject.variant, subject.items
+        elif isinstance(constructor, type) and issubclass(constructor, Enum):
+            if type(subject) is not constructor:
+                raise TypeError("match subject must be a value of the selected enum")
+            variants = constructor.__members__
+            variant, items = subject.name, ()
+        else:
+            raise TypeError("match requires an enum constructor after 'as'")
+        if len(stmt.cases) != len(variants):
+            raise ValueError("match cases must cover every enum variant")
+        branches: dict[str, BlockStmt] = {}
+        for label, block in stmt.cases:
+            self._execution_domain.checkpoint(step=True)
+            if label not in variants or label in branches:
+                raise ValueError(
+                    "match cases must cover every enum variant exactly once"
+                )
+            if label in stmt.bindings:
+                names = stmt.bindings[label]
+                arity = len(layout.fields[label]) if layout else 0
+                if len(names) != arity or len(set(names)) != arity:
+                    raise ValueError(f"Invalid payload bindings for case '{label}'")
+            branches[label] = block
+        scope = self.env
+        if selected_names := stmt.bindings.get(variant):
+            scope = scope.enter_scope()
+            for name, value in zip(selected_names, items, strict=True):
+                scope.define(name, value)
+        return branches[variant], scope
 
     def _execute_if(self, stmt: IfStmt) -> object:
         condition = self._evaluate(stmt.condition)
@@ -1814,47 +1959,116 @@ class Interpreter:
             )
 
     @staticmethod
+    def _annotation_leaf(name: str, environment: Environment) -> Type | None:
+        binding = environment.annotation_binding(name)
+        layout = Interpreter._enum_layout(binding)
+        if layout is not None:
+            return EnumType(layout.name, declaration_id=layout)
+        interface = Interpreter._interface_type(binding)
+        if interface is not None:
+            return interface
+        declaration = getattr(binding, "_thirsty_struct_declaration", None)
+        if isinstance(declaration, StructDecl):
+            return StructType(declaration.name, declaration_id=declaration)
+        if isinstance(binding, type) and issubclass(binding, Enum):
+            return EnumType(binding.__name__, declaration_id=binding)
+        builtin = TYPE_NAME_MAP.get(name.capitalize())
+        return builtin() if builtin else None
+
+    @staticmethod
     def _container_type(
-        annotation: str | None, environment: Environment, *, check_scalars=False
+        annotation: str | None,
+        environment: Environment,
+        *,
+        check_scalars=False,
+        record_field=False,
     ) -> Type | None:
         if not annotation:
             return None
         base, opening, _ = annotation.partition("[")
-        base = base.strip().lower()
-        container = base in (
+        base = base.strip()
+        root_alias = environment.type_alias(base) is not None
+        base = base.lower()
+        containers = (
             "reservoir",
             "dict",
             "quenched",
             "result",
             "tuple",
             "unfold",
+            "callable",
         )
-        if opening and not container:
+        container = base in containers
+        if opening and not (container or root_alias):
             return None
-        if not (container or base in ("bytes", "decimal", "range") or check_scalars):
-            return None
+        if not (
+            root_alias
+            or container
+            or base in ("bytes", "decimal", "range")
+            or check_scalars
+        ):
+            binding = environment.annotation_binding(annotation, contract_only=True)
+            layout = Interpreter._enum_layout(binding)
+            if layout is not None:
+                return EnumType(layout.name, declaration_id=layout)
+            return Interpreter._interface_type(binding)
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
 
-        def resolve(name: str) -> Type | None:
-            binding = environment.annotation_binding(name)
-            declaration = getattr(binding, "_thirsty_struct_declaration", None)
-            if isinstance(declaration, StructDecl):
-                return StructType(declaration.name, declaration_id=declaration)
-            if isinstance(binding, type) and issubclass(binding, Enum):
-                return EnumType(binding.__name__, declaration_id=binding)
-            builtin = TYPE_NAME_MAP.get(name.capitalize())
-            return builtin() if builtin else None
-
         try:
-            descriptor = type_from_name(annotation, resolve, require_known=True)
-        except UnknownTypeName as exc:
+            descriptor = type_from_name(
+                annotation,
+                lambda name: Interpreter._annotation_leaf(name, environment),
+                require_known=True,
+                resolve_alias=environment.type_alias,
+            )
+        except ValueError as exc:
             raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
         if isinstance(descriptor, GenericType):
-            return descriptor if container else None
-        if check_scalars or isinstance(descriptor, (BytesType, DecimalType, RangeType)):
+            return descriptor if descriptor.base_type.lower() in containers else None
+        if (
+            check_scalars
+            or (root_alias and record_field)
+            or isinstance(
+                descriptor,
+                (BytesType, DecimalType, RangeType, FunctionType, InterfaceType),
+            )
+            or (
+                isinstance(descriptor, EnumType)
+                and isinstance(descriptor.declaration_id, EnumLayout)
+            )
+        ):
             return descriptor
         return None
+
+    @staticmethod
+    def _interface_type(binding: object) -> InterfaceType | None:
+        if type(binding) is PythonFunction:
+            descriptor = vars(binding).get("_thirsty_interface_type")
+            if isinstance(descriptor, InterfaceType):
+                return descriptor
+        return None
+
+    @staticmethod
+    def _enum_layout(binding: object) -> EnumLayout | None:
+        if type(binding) is PythonFunction:
+            layout = vars(binding).get("_thirsty_enum_layout")
+            if isinstance(layout, EnumLayout):
+                return layout
+        return None
+
+    def _callable_signature(self, params, return_type, environment, required):
+        def describe(annotation):
+            return (
+                self._container_type(annotation, environment, check_scalars=True)
+                or AnyType()
+            )
+
+        return FunctionType(
+            [describe(annotation) for _, annotation in params],
+            return_type if isinstance(return_type, Type) else describe(return_type),
+            required=required,
+        )
 
     def _accept_container(self, value, annotation, environment, *, check_scalars=False):
         expected = self._container_type(
@@ -1871,7 +2085,10 @@ class Interpreter:
         labels = []
         for (name, annotation), value in zip(params, args, strict=True):
             expected = self._container_type(
-                annotation, environment, check_scalars=check_scalars
+                annotation,
+                environment,
+                check_scalars=check_scalars,
+                record_field=record_fields,
             )
             if expected is not None:
                 bindings.append((value, expected))
@@ -1989,6 +2206,13 @@ class Interpreter:
             effects=checked_effects(effects),
             parameters=tuple(name for name, _ in params),
             required=len(params) - len(defaults),
+            signature=partial(
+                self._callable_signature,
+                params,
+                return_type,
+                def_env,
+                len(params) - len(defaults),
+            ),
         )
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
@@ -2068,17 +2292,82 @@ class Interpreter:
 
         parameters = None
         required = None
+        signature = None
         if len(initializers) <= 1:
             params = initializers[0].params if initializers else []
             parameters = self._receiver_parameters(params)
             required = len(parameters) - (
                 len(initializers[0].defaults) if initializers else 0
             )
+            explicit = params[len(params) - len(parameters) :]
+            signature = partial(
+                self._callable_signature, explicit, None, declaration_env, required
+            )
         bound = self._bind_callable(
-            constructor, parameters=parameters, required=required
+            constructor, parameters=parameters, required=required, signature=signature
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
+
+    def _execute_payload_enum(self, stmt: EnumDecl) -> object:
+        environment = self.env
+        fields = {
+            variant: tuple(name for name, _ in stmt.payloads.get(variant, ()))
+            for variant in stmt.variants
+        }
+        layout = EnumLayout(stmt.name, MappingProxyType(fields))
+        identity = self._restrictions.native_values.register(
+            layout, "enum_payload", stmt.name
+        )
+        descriptor = EnumType(stmt.name, declaration_id=layout)
+        members: dict[str, object] = {}
+
+        def make_variant(variant, params):
+            self._require_parameter_bindings(variant, params)
+
+            def create(*args):
+                self._require_call_arity(variant, len(params), len(args))
+                self._accept_arguments(params, args, environment, check_scalars=True)
+                return EnumValue(layout, variant, args, identity)
+
+            return self._bind_callable(
+                create,
+                parameters=fields[variant],
+                signature=partial(
+                    self._callable_signature,
+                    params,
+                    descriptor,
+                    environment,
+                    len(params),
+                ),
+            )
+
+        def lookup(value):
+            if type(value) is EnumValue and value.layout is layout:
+                return value
+            member = members.get(value) if type(value) is str else None
+            if type(member) is not EnumValue:
+                raise TypeError(
+                    f"'{stmt.name}' requires a named payload variant constructor"
+                )
+            return member
+
+        for variant in stmt.variants:
+            self._execution_domain.checkpoint(step=True)
+            params = stmt.payloads.get(variant)
+            members[variant] = (
+                make_variant(variant, params)
+                if params
+                else EnumValue(layout, variant, (), identity)
+            )
+        constructor = self._bind_callable(
+            lookup, signature=lambda: FunctionType([StringType()], descriptor)
+        )
+        constructor.__dict__["_thirsty_enum_layout"] = layout
+        constructor.__dict__["_thirsty_enum_members"] = MappingProxyType(members)
+        self.env.define(stmt.name, constructor, is_mut=False)
+        self.env.pending_nominals.pop(stmt.name, None)
+        return constructor
 
     def _execute_struct_decl(self, stmt: StructDecl) -> object:
         declaration_env = self.env
@@ -2103,9 +2392,75 @@ class Interpreter:
             return instance
 
         constructor._thirsty_struct_declaration = stmt  # type: ignore[attr-defined]
-        bound = self._bind_callable(constructor, parameters=tuple(names))
+        bound = self._bind_callable(
+            constructor,
+            parameters=tuple(names),
+            signature=partial(
+                self._callable_signature,
+                stmt.fields,
+                StructType(stmt.name, declaration_id=stmt),
+                declaration_env,
+                len(names),
+            ),
+        )
         self.env.define(stmt.name, bound, is_mut=False)
-        self.env.pending_nominals.discard(stmt.name)
+        self.env.pending_nominals.pop(stmt.name, None)
+        return bound
+
+    def _execute_interface_decl(self, stmt: InterfaceDecl):
+        if self.env.parent is not None:
+            raise TypeError("Interface declarations require module scope")
+        environment = self.env
+        names = tuple(name for name, _, _ in stmt.methods)
+        if not names or len(names) != len(set(names)):
+            raise TypeError("An interface requires distinct method declarations")
+        for name, params, _ in stmt.methods:
+            self._require_parameter_bindings(name, params)
+
+        descriptor = InterfaceType(stmt.name, declaration_id=object())
+
+        def describe():
+            return FunctionType(
+                [
+                    self._callable_signature(params, result, environment, len(params))
+                    for _, params, result in stmt.methods
+                ],
+                descriptor,
+            )
+
+        def wrap(implementation, name, params, contract):
+            def dispatch(*args):
+                self._require_call_arity(name, len(params), len(args))
+                contracts = self._restrictions.mutable_contracts
+                contracts.bind(zip(args, contract.param_types, strict=True))
+                result = self._invoke(implementation, *args)
+                contracts.bind(((result, contract.return_type),))
+                return result
+
+            return self._bind_callable(
+                dispatch,
+                parameters=tuple(parameter for parameter, _ in params),
+                signature=lambda: contract,
+            )
+
+        def construct(*args):
+            self._require_call_arity(stmt.name, len(names), len(args))
+            signatures = describe().param_types
+            self._restrictions.mutable_contracts.bind(
+                zip(args, signatures, strict=True)
+            )
+            methods = {}
+            for (name, params, _), implementation, signature in zip(
+                stmt.methods, args, signatures, strict=True
+            ):
+                self._execution_domain.checkpoint(step=True)
+                methods[name] = wrap(implementation, name, params, signature)
+            return InterfaceInstance(descriptor, MappingProxyType(methods))
+
+        bound = self._bind_callable(construct, parameters=names, signature=describe)
+        bound.__dict__["_thirsty_interface_type"] = descriptor
+        self.env.define(stmt.name, bound, is_mut=False)
+        self.env.pending_nominals.pop(stmt.name, None)
         return bound
 
     def _set_struct_field(self, instance: StructInstance, name: str, value: Any):
@@ -2303,6 +2658,13 @@ class Interpreter:
             transform,
             parameters=tuple(name for name, _ in stmt.params),
             required=len(stmt.params) - len(stmt.defaults),
+            signature=partial(
+                self._callable_signature,
+                stmt.params,
+                None,
+                declaration_env,
+                len(stmt.params) - len(stmt.defaults),
+            ),
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
@@ -2490,6 +2852,13 @@ class Interpreter:
             effects=checked_effects(stmt.effects),
             parameters=tuple(name for name, _ in stmt.params),
             required=len(stmt.params) - len(stmt.defaults),
+            signature=partial(
+                self._callable_signature,
+                stmt.params,
+                stmt.return_type,
+                declaration_env,
+                len(stmt.params) - len(stmt.defaults),
+            ),
         )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
@@ -3346,10 +3715,20 @@ class Interpreter:
             if name not in obj.__members__:
                 raise NameError(f"'{obj.__name__}' has no variant '{name}'")
             return obj[name]
+        layout = self._enum_layout(obj)
+        if layout is not None:
+            members = vars(obj)["_thirsty_enum_members"]
+            if name not in members:
+                raise NameError(f"'{layout.name}' has no variant '{name}'")
+            return members[name]
         if isinstance(obj, StructInstance):
             if name not in obj.fields:
                 raise NameError(f"'{obj.declaration.name}' has no field '{name}'")
             return obj.fields[name]
+        if isinstance(obj, InterfaceInstance):
+            if name not in obj.methods:
+                raise NameError(f"'{obj.descriptor.name}' has no method '{name}'")
+            return obj.methods[name]
         if isinstance(obj, FountainInstance):
             if name in obj.fields:
                 return obj.fields[name]
@@ -3359,11 +3738,20 @@ class Interpreter:
                 # arguments map to the method's declared params.
                 owner = obj.interpreter or self
                 parameters = owner._receiver_parameters(method.params)
+                params = method.params[len(method.params) - len(parameters) :]
+                required = len(parameters) - len(method.defaults)
                 return owner._bind_callable(
                     lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
                     frames=obj.execution_frames or (owner._execution_frame(),),
                     parameters=parameters,
-                    required=len(parameters) - len(method.defaults),
+                    required=required,
+                    signature=partial(
+                        owner._callable_signature,
+                        params,
+                        method.return_type,
+                        obj.declaration_env,
+                        required,
+                    ),
                 )
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
         if isinstance(obj, _SourceNamespace):

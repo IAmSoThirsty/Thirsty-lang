@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "thirsty-lang"
-version = "0.9.12"
+version = "0.9.13"
 description = "A governance-first programming language family"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = ["cryptography>=41.0"]
 license = "Apache-2.0"
-license-files = ["LICENSE"]
+license-files = ["LICENSE", "LICENSE-UNICODE.txt"]
 authors = [
     { name = "Thirsty's Projects LLC" },
 ]
@@ -27,8 +27,8 @@ classifiers = [
 
 [project.urls]
 "Homepage" = "https://github.com/IAmSoThirsty/Thirsty-lang"
-"Documentation" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.12/docs/THIRSTY_LANG_UTF_101.md"
-"PDF Manual" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.12/output/pdf/Thirsty-Lang-UTF-101.pdf"
+"Documentation" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.13/docs/THIRSTY_LANG_UTF_101.md"
+"PDF Manual" = "https://github.com/IAmSoThirsty/Thirsty-lang/blob/pypi-v0.9.13/output/pdf/Thirsty-Lang-UTF-101.pdf"
 "Source" = "https://github.com/IAmSoThirsty/Thirsty-lang"
 "Bug Tracker" = "https://github.com/IAmSoThirsty/Thirsty-lang/issues"
 

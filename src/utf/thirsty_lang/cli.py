@@ -5,6 +5,7 @@ Thirsty-Lang CLI — Command-line interface with all subcommands.
 import argparse
 import json
 import os
+import re
 import sys
 import traceback
 from contextlib import ExitStack
@@ -41,9 +42,11 @@ from utf.thirsty_lang.ast import (
     Identifier,
     IfStmt,
     ImportStmt,
+    InterfaceDecl,
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -63,6 +66,7 @@ from utf.thirsty_lang.ast import (
     Subscript,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -70,6 +74,7 @@ from utf.thirsty_lang.ast import (
     comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
+from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
@@ -80,8 +85,6 @@ from utf.thirsty_lang.shield_profile import (
     public_record,
 )
 from utf.thirsty_lang.source_limits import (
-    check_source_text,
-    normalize_source,
     read_source_text,
 )
 from utf.thirsty_lang.token import TokenType
@@ -640,7 +643,13 @@ def main():
     # lsp
     lsp_parser = subparsers.add_parser("lsp", help="Start LSP server")
     lsp_parser.add_argument("--stdio", action="store_true", help="Use stdio mode")
-    lsp_parser.add_argument("--port", type=int, default=9898, help="TCP port")
+    lsp_parser.add_argument("--port", type=int, help="TARL TCP port (default 9898)")
+    lsp_parser.add_argument(
+        "--language",
+        choices=("tarl", "thirsty"),
+        default="tarl",
+        help="Serve TARL policies (default) or Thirsty source over stdio",
+    )
 
     # docs
     docs_parser = subparsers.add_parser("docs", help="Generate documentation")
@@ -785,20 +794,9 @@ def _check_source(source, *, mode=None, effect_warnings=False):
 
 
 def _parse_source(source):
-    from utf.thirsty_lang.lexer import Lexer
-    from utf.thirsty_lang.parser import Parser
+    from utf.thirsty_lang.frontend import parse_source
 
-    check_source_text(source)
-    source = normalize_source(source)
-    lexer = Lexer(source)
-    tokens = lexer.lex()
-
-    parser = Parser(tokens)
-    ast = parser.parse()
-
-    # Check for lexer/parser errors
-    errors = list(lexer.errors)
-    errors.extend(parser.errors)
+    ast, errors, source, _ = parse_source(source)
     return ast, errors, source
 
 
@@ -1226,7 +1224,7 @@ result
         print(f"governance denied: {e.name}: {e.reason}", file=sys.stderr)
         if e.proof is not None:
             print(
-                f"  proof: verdict={e.proof.verdict} " f"policy={e.proof.policy_hash}",
+                f"  proof: verdict={e.proof.verdict} policy={e.proof.policy_hash}",
                 file=sys.stderr,
             )
         sys.exit(2)
@@ -2006,6 +2004,45 @@ def _validate_build_mode(ast) -> None:
             pending.extend(node)
 
 
+def _uses_callable_annotations(program) -> bool:
+    """Keep code generation stable for programs without callable annotations."""
+    from dataclasses import fields, is_dataclass
+
+    pending = [program]
+    visited = 0
+    while pending:
+        node = pending.pop()
+        visited += 1
+        if visited > 100_000:
+            raise ValueError("JS AST analysis budget exceeded")
+        annotations: tuple[str | None, ...]
+        if isinstance(node, VariableDecl):
+            annotations = (node.var_type,)
+        elif isinstance(node, TypeAliasDecl):
+            annotations = (node.target,)
+        elif isinstance(node, StructDecl):
+            annotations = tuple(annotation for _, annotation in node.fields)
+        elif isinstance(
+            node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr, MorphDef)
+        ):
+            annotations = (
+                getattr(node, "return_type", None),
+                *(annotation for _, annotation in node.params),
+            )
+        else:
+            annotations = ()
+        if any(
+            annotation and re.search(r"\bCallable\s*\[", annotation, re.IGNORECASE)
+            for annotation in annotations
+        ):
+            return True
+        if is_dataclass(node):
+            pending.extend(getattr(node, field.name) for field in fields(node))
+        elif isinstance(node, (list, tuple)):
+            pending.extend(node)
+    return False
+
+
 def _transpile_to_js(
     ast,
     *,
@@ -2014,8 +2051,11 @@ def _transpile_to_js(
     context_schema: ContextSchema | None = None,
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
+    from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
     from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
     from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
+    from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
+    from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.js_path import PATH_MODULE
@@ -2047,7 +2087,28 @@ def _transpile_to_js(
         TIME_MODULE,
         *(module for module, _ in READ_TARGETS.values()),
     }
-    programs = (module.program for module in modules) if modules else (ast,)
+    programs = tuple(module.program for module in modules) if modules else (ast,)
+    if not guarded and any(isinstance(stmt, TypeAliasDecl) for stmt in ast.stmts):
+        raise ValueError("Type aliases require a policy-bound JavaScript host")
+    interfaces = any(
+        isinstance(stmt, InterfaceDecl)
+        for program in programs
+        for stmt in program.stmts
+    )
+    payload_enums = any(
+        isinstance(stmt, EnumDecl) and stmt.payloads
+        for program in programs
+        for stmt in program.stmts
+    )
+    if interfaces and not guarded:
+        raise ValueError("Interfaces require a policy-bound JavaScript host")
+    callables = (
+        interfaces
+        or payload_enums
+        or any(_uses_callable_annotations(program) for program in programs)
+    )
+    if callables and not guarded:
+        raise ValueError("Callable annotations require a policy-bound JavaScript host")
     imported_paths = {
         stmt.module_path
         for program in programs
@@ -2086,6 +2147,8 @@ def _transpile_to_js(
                     index,
                     call_fields,
                     closure_tags,
+                    callables=callables,
+                    payload_enums=payload_enums,
                 )
             )
             _emit_js_exports(module.program, lines)
@@ -2102,6 +2165,8 @@ def _transpile_to_js(
             0,
             call_fields,
             closure_tags,
+            callables=callables,
+            payload_enums=payload_enums,
         )
     )
     if policy is not None:
@@ -2111,12 +2176,19 @@ def _transpile_to_js(
             pure=mode == "pure",
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
+            graphemes=GRAPHEME_MODULE in imported_paths,
+            statistics=STATISTICS_MODULE in imported_paths,
+            callables=callables,
+            interfaces=interfaces,
             crypto=CRYPTO_MODULE in imported_paths,
             tuple_contracts=TupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
+            binary=BINARY_MODULE in imported_paths,
+            enum_matches=MatchStmt in runtime_features,
+            payload_enums=payload_enums or EnumValue in runtime_features,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
@@ -2168,12 +2240,22 @@ def _js_nominal_tags(ast, index: int) -> dict[int, str]:
     return {
         id(stmt): f"{stmt.name}@{prefix}{stmt.span[0]}:{stmt.span[1]}"
         for stmt in ast.stmts
-        if isinstance(stmt, (EnumDecl, StructDecl))
+        if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
     }
 
 
 def _emit_js_module(
-    ast, lines, guarded, modules, local_imports, index, call_fields, closure_tags
+    ast,
+    lines,
+    guarded,
+    modules,
+    local_imports,
+    index,
+    call_fields,
+    closure_tags,
+    *,
+    callables=False,
+    payload_enums=False,
 ):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
@@ -2221,6 +2303,7 @@ def _emit_js_module(
                 DictComprehension,
                 DictLiteral,
                 EnumDecl,
+                TypeAliasDecl,
                 ForStmt,
                 GeneratorDecl,
                 GeneratorExpr,
@@ -2228,8 +2311,10 @@ def _emit_js_module(
                 GuardExpr,
                 IfStmt,
                 ImportStmt,
+                InterfaceDecl,
                 LambdaExpr,
                 LoopControlStmt,
+                MatchStmt,
                 MemberAccess,
                 MorphDef,
                 NewExpr,
@@ -2252,6 +2337,7 @@ def _emit_js_module(
         )
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
+    type_aliases = {id(stmt) for stmt in ast.stmts if isinstance(stmt, TypeAliasDecl)}
     nominal_tags = _js_nominal_tags(ast, index) if guarded else {}
 
     visited = 0
@@ -2260,8 +2346,10 @@ def _emit_js_module(
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
-        if isinstance(node, (CombineExpr, SipStmt, TimesStmt)):
+        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt)):
             runtime_features.add(type(node))
+        if isinstance(node, MatchStmt) and node.bindings:
+            runtime_features.add(EnumValue)
         if isinstance(node, (GeneratorDecl, GeneratorExpr)):
             if not guarded:
                 raise ValueError("A generator requires a policy-bound JavaScript host")
@@ -2286,6 +2374,12 @@ def _emit_js_module(
         if isinstance(node, (EnumDecl, StructDecl)) and id(node) not in nominal_tags:
             raise ValueError(
                 "Governed JS requires module-scope enum and struct declarations"
+            )
+        if isinstance(node, InterfaceDecl) and id(node) not in nominal_tags:
+            raise ValueError("Governed JS requires module-scope interface declarations")
+        if isinstance(node, TypeAliasDecl) and id(node) not in type_aliases:
+            raise ValueError(
+                "Governed JS requires module-scope type alias declarations"
             )
         if (
             isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr, MorphDef))
@@ -2332,6 +2426,7 @@ def _emit_js_module(
                     GovernedFunctionDecl,
                     ImportStmt,
                     EnumDecl,
+                    InterfaceDecl,
                     MorphDef,
                     StructDecl,
                 ),
@@ -2354,19 +2449,35 @@ def _emit_js_module(
 
     validate_scope(ast.stmts)
     resolved: dict[tuple[int, str], dict[str, Type]] = {}
+    alias_annotations: dict[tuple[int, str], Type] = {}
     source_leaves = modules[index].annotation_leaves if modules else None
     if source_leaves is not None:
         resolved = source_leaves
-    elif nominal_tags:
+        alias_annotations = modules[index].alias_annotations
+    elif nominal_tags or type_aliases:
         from utf.thirsty_lang.checker import Checker
 
-        if Checker(annotation_leaves=resolved).check_all(ast):
-            raise ValueError("Governed JS nominal declarations must pass type checking")
+        if Checker(
+            annotation_leaves=resolved, alias_annotations=alias_annotations
+        ).check_all(ast):
+            raise ValueError("Governed JS type declarations must pass type checking")
 
-    def contract_for(stmt, annotation, *, field=False):
+    def contract_for(
+        stmt,
+        annotation,
+        *,
+        field=False,
+        use_callable_metadata=False,
+        use_payload_enums=False,
+    ):
+        if use_callable_metadata:
+            return callables
+        if use_payload_enums:
+            return payload_enums
         contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
+            expanded_alias=alias_annotations.get((id(stmt), annotation)),
             nominal_tags=closure_tags or nominal_tags,
             field=field,
         )
@@ -2395,11 +2506,44 @@ def _emit_js_module(
     globals_ = bindings(ast.stmts) if guarded else None
     # Generate main execution
     for stmt in ast.stmts:
-        if isinstance(stmt, (EnumDecl, StructDecl)):
+        if isinstance(stmt, TypeAliasDecl):
+            lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
+        elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
+            entries: list
             if isinstance(stmt, EnumDecl):
-                definition = "__defineEnum"
-                entries = stmt.variants
+                if stmt.payloads:
+                    definition = "__definePayloadEnum"
+                    entries = [
+                        (
+                            variant,
+                            [
+                                (name, contract_for(stmt, annotation, field=True))
+                                for name, annotation in stmt.payloads.get(variant, ())
+                            ],
+                        )
+                        for variant in stmt.variants
+                    ]
+                else:
+                    definition = "__defineEnum"
+                    entries = stmt.variants
+            elif isinstance(stmt, InterfaceDecl):
+                definition = "__defineInterface"
+                entries = [
+                    (
+                        name,
+                        tuple(parameter for parameter, _ in params),
+                        (
+                            "Callable",
+                            contract_for(stmt, result, field=True),
+                            *(
+                                contract_for(stmt, annotation, field=True)
+                                for _, annotation in params
+                            ),
+                        ),
+                    )
+                    for name, params, result in stmt.methods
+                ]
             else:
                 definition = "__defineStruct"
                 entries = [
@@ -2449,6 +2593,7 @@ def _emit_js_exports(ast, lines):
                 GovernedFunctionDecl,
                 MorphDef,
                 EnumDecl,
+                InterfaceDecl,
                 StructDecl,
             ),
         ):
@@ -2915,6 +3060,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     param_bindings = [_js_name(name) for name in parameter_names]
     params = ", ".join(param_bindings)
     required = len(param_bindings) - len(stmt.defaults)
+    record_signature = guarded and contract_for(stmt, None, use_callable_metadata=True)
     if len(parameter_names) != len(set(parameter_names)):
         raise ValueError("JS target rejects duplicate parameter names")
 
@@ -2949,6 +3095,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
     local = None
     body_names = None
     result_contract = None
+    param_contracts = []
     if guarded:
         local = dict(contracts)
         body_names = {
@@ -2961,6 +3108,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
                 contract_for(stmt, annotation, field=True) if annotation else None
             )
             local[name] = contract
+            param_contracts.append(contract or "Any")
             if contract is not None:
                 arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
         if arguments:
@@ -3074,6 +3222,11 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         lines.append(
             f"{prefix}__callParameters.set({binding}, [{parameters}, {required}]);"
         )
+        if record_signature:
+            signature = ("Callable", result_contract or "Any", *param_contracts)
+            lines.append(
+                f"{prefix}__callableSignatures.set({binding}, {json.dumps(signature)});"
+            )
 
 
 def _js_stmt(
@@ -3116,12 +3269,18 @@ def _js_stmt(
         level=indent + 1,
         transfer_slot=loop_result,
         generator_body=in_generator,
+        payload_names=(),
     ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
         if name is not None:
             child_names[name] = binding
             child_contracts[name] = None
+        for slot, local in enumerate(payload_names):
+            temporary = f"__casePayload{slot}"
+            lines.append(f"{'  ' * level}const {temporary} = __payload[{slot}];")
+            child_names[local] = temporary
+            child_contracts[local] = None
         _js_stmt_body(
             body,
             lines,
@@ -3143,6 +3302,7 @@ def _js_stmt(
         (
             VariableDecl,
             IfStmt,
+            MatchStmt,
             WhileStmt,
             CStyleForStmt,
             ForStmt,
@@ -3259,6 +3419,37 @@ def _js_stmt(
         if stmt.else_block is not None:
             lines.append(f"{prefix}}} else {{")
             scoped(stmt.else_block)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, MatchStmt):
+        use_payload = bool(stmt.bindings) or contract_for(
+            stmt, None, use_payload_enums=True
+        )
+        lines.append(f"{prefix}{{")
+        if use_payload:
+            patterns = json.dumps(
+                [
+                    (
+                        label,
+                        len(stmt.bindings[label]) if label in stmt.bindings else None,
+                    )
+                    for label, _ in stmt.cases
+                ]
+            )
+            lines.append(
+                f"{prefix}  const [__matched, __payload] = __matchPayloadEnum("
+                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {patterns}, '{loc}');"
+            )
+        else:
+            labels = json.dumps([label for label, _ in stmt.cases])
+            lines.append(
+                f"{prefix}  const __matched = __matchEnum("
+                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {labels}, '{loc}');"
+            )
+        for index, (label, block) in enumerate(stmt.cases):
+            branch = "if" if index == 0 else "else if"
+            lines.append(f"{prefix}  {branch} (__matched === {json.dumps(label)}) {{")
+            scoped(block, level=indent + 2, payload_names=stmt.bindings.get(label, ()))
+            lines.append(f"{prefix}  }}")
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, WhileStmt):
         lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
@@ -4262,13 +4453,23 @@ def cmd_doctor(args):
 
 
 def cmd_lsp(args):
-    """Start the TARL language server (JSON-RPC over stdio or a TCP socket)."""
+    """Start the selected language server."""
+    if getattr(args, "language", "tarl") == "thirsty":
+        if args.port is not None:
+            raise ValueError("The Thirsty source language server uses stdio")
+        from utf.thirsty_lang.lsp import run_stdio
+
+        status = run_stdio()
+        if status:
+            sys.exit(status)
+        return
+
     from utf.tarl.lsp import TarlLanguageServer
 
     if args.stdio:
         TarlLanguageServer().run()
     else:
-        _serve_lsp_socket(args.port)
+        _serve_lsp_socket(9898 if args.port is None else args.port)
 
 
 def _serve_lsp_socket(port, host="127.0.0.1"):

@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.13] - 2026-12-04
+
+Development commits 111–120 after 0.9.1, ending at `6276b8e1110dcdded4719b73d89b7ccbe3683c39`. Local release tag `pypi-v0.9.13`.
+
+- Add portable Unicode 17 grapheme segmentation (`0890db68b29b`)
+- Enforce portable callable type annotations (`3c1eb95e7b7d`)
+- Add portable fixed-width binary integer codecs (`e9fd141cbea7`)
+- Enable portable read-only interface implementations (`1583581dbef7`)
+- Add portable exhaustive enum matches (`566305f86fbc`)
+- Add portable typed enum payloads (`4c66e53ddfe0`)
+- Add reusable parameterized type aliases (`3a26ac484618`)
+- Add exact governed decimal statistics (`d6ce9a17ad43`)
+- Add a Thirsty source language server (`1b1317810e99`)
+- Connect UTF editors to the Thirsty source server (`6276b8e1110d`)
+
 ## [0.9.12] - 2026-12-04
 
 Development commits 101–110 after 0.9.1, ending at `b556764b23a648b29b7d12cb70676b93d14fe60c`. Local release tag `pypi-v0.9.12`.

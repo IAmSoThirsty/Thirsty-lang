@@ -2,6 +2,11 @@
 
 All notable changes to the Thirsty-Lang VS Code extension.
 
+## [1.1.0] - 2026-12-04
+
+- Added live Thirsty source diagnostics and document outlines through the
+  compiler selected in User settings for trusted workspaces.
+
 ## [1.0.0] - 2026-02-23
 
 ### Added

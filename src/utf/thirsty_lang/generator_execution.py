@@ -9,6 +9,7 @@ from utf.thirsty_lang.ast import (
     CStyleForStmt,
     ForStmt,
     IfStmt,
+    MatchStmt,
     SpillageStmt,
     Stmt,
     TimesStmt,
@@ -78,6 +79,9 @@ def generator_body(
             )
             if branch is not None:
                 yield from resume(branch, env)
+        elif isinstance(node, MatchStmt):
+            branch, scope = at(env, host._match_branch, node)
+            yield from resume(branch, scope)
         elif isinstance(node, WhileStmt):
             yield from conditional_loop(env, node.condition, node.body)
         elif isinstance(node, CStyleForStmt):

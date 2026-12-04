@@ -26,7 +26,8 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
-from utf.thirsty_lang import csv_codec
+from utf.thirsty_lang import csv_codec, grapheme_tools
+from utf.thirsty_lang._grapheme_data import UNICODE_VERSION
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.crypto_tools import (
     RANDOM_TARGET_PREFIX,
@@ -113,7 +114,12 @@ _STATIC_FUNCTIONS = {
     "MATCHES",
 }
 _CSV_OPERATIONS = {"csv-parse": csv_codec.parse, "csv-stringify": csv_codec.stringify}
+_GRAPHEME_OPERATIONS = {
+    grapheme_tools.SPLIT_OP: grapheme_tools.split,
+    grapheme_tools.COUNT_OP: grapheme_tools.count,
+}
 _DATA_IMPORTS = {
+    **dict.fromkeys(_GRAPHEME_OPERATIONS, grapheme_tools.MODULE),
     CRYPTO_COMPUTE: CRYPTO_MODULE,
     "json-parse": "thirst::json",
     "json-parse-checked": "thirst::json",
@@ -343,6 +349,8 @@ def _serve(
                 keys.add("hex")
             elif op == "normalize-text":
                 keys.add("form")
+            elif op in _GRAPHEME_OPERATIONS:
+                keys.add("grapheme_version")
             elif op == "json-parse-checked":
                 keys.add("schema")
             elif op == "governed-call":
@@ -639,6 +647,16 @@ def _serve(
                 output = path_response(op, pathname_args)
             except (OSError, TypeError, ValueError):
                 print("Pathname operation failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _GRAPHEME_OPERATIONS:
+            if request["grapheme_version"] != UNICODE_VERSION:
+                print("Incompatible Unicode grapheme data version", file=stderr)
+                return 1
+            try:
+                segments = _GRAPHEME_OPERATIONS[op](request["value"])
+                output = json.dumps(segments, ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(f"Grapheme operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op == "normalize-text":
             try:

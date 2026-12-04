@@ -47,6 +47,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     ModuleHeader,
     MorphDef,
@@ -73,6 +74,7 @@ from utf.thirsty_lang.ast import (
     SymbolStmt,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -324,6 +326,15 @@ class Parser:
 
     def _parse_statement(self) -> object | None:
         t = self._peek().type
+
+        if (
+            t == TokenType.IDENTIFIER
+            and self._peek().lexeme == "type"
+            and self._peek_next().type == TokenType.IDENTIFIER
+            and self._peek_next().line == self._peek().line
+            and self._peek_next(2).type in (TokenType.ASSIGN, TokenType.LBRACKET)
+        ):
+            return self._parse_type_alias()
 
         if (
             self._generator_body
@@ -797,6 +808,25 @@ class Parser:
             span=self._span(start),
         )
 
+    def _parse_type_alias(self) -> TypeAliasDecl:
+        start = self._advance()
+        name = self._expect(TokenType.IDENTIFIER).lexeme
+        parameters: list[str] = []
+        if self._match(TokenType.LBRACKET):
+            parameters.append(self._expect(TokenType.IDENTIFIER).lexeme)
+            while self._match(TokenType.COMMA):
+                parameters.append(self._expect(TokenType.IDENTIFIER).lexeme)
+            self._expect(TokenType.RBRACKET)
+        self._expect(TokenType.ASSIGN)
+        target = self._parse_type_name()
+        self._match(TokenType.SEMICOLON)
+        return TypeAliasDecl(
+            name=name,
+            parameters=tuple(parameters),
+            target=target,
+            span=self._span(start),
+        )
+
     @_nested_syntax
     def _parse_type_name(self) -> str:
         token = self._expect(TokenType.IDENTIFIER, "E901", detail="Expected type name")
@@ -957,21 +987,32 @@ class Parser:
         )
         self._expect(TokenType.LBRACE, "E901", detail="Expected '{' for enum variants")
         variants = []
-        if not self._check(TokenType.RBRACE):
-            var_token = self._expect(
-                TokenType.IDENTIFIER, "E901", detail="Expected variant name"
-            )
+        payloads = {}
+        while not self._check(TokenType.RBRACE) and not self._is_at_end():
+            var_token = self._expect(TokenType.IDENTIFIER)
             variants.append(var_token.lexeme)
-            while self._match(TokenType.COMMA):
-                var_token = self._expect(
-                    TokenType.IDENTIFIER, "E901", detail="Expected variant name"
-                )
-                variants.append(var_token.lexeme)
-        self._expect(
-            TokenType.RBRACE, "E901", detail="Expected '}' after enum variants"
-        )
+            if self._check(TokenType.LPAREN):
+                params, _ = self._parse_params()
+                if params:
+                    payloads[var_token.lexeme] = params
+                else:
+                    self.errors.append(
+                        make_error(
+                            "E901",
+                            span=self._span(var_token),
+                            detail="A payload variant requires at least one field",
+                        )
+                    )
+            if not self._match(TokenType.COMMA):
+                break
+            if self._check(TokenType.RBRACE):
+                self._expect(TokenType.IDENTIFIER)
+        self._expect(TokenType.RBRACE)
         return EnumDecl(
-            name=name_token.lexeme, variants=variants, span=self._span(start)
+            name=name_token.lexeme,
+            variants=variants,
+            payloads=payloads,
+            span=self._span(start),
         )
 
     def _parse_struct_decl(self) -> StructDecl:
@@ -1100,6 +1141,15 @@ class Parser:
     def _parse_expr_statement(self) -> Stmt:
         start = self._peek()
         expr = self._parse_expr()
+        if (
+            start.type == TokenType.IDENTIFIER
+            and start.lexeme == "match"
+            and isinstance(expr, CallExpr)
+            and isinstance(expr.callee, Identifier)
+            and expr.callee.name == "match"
+            and self._match(TokenType.AS)
+        ):
+            return self._parse_enum_match(start, expr)
         self._match(TokenType.SEMICOLON)
         # `x = y` parses as an AssignStmt; return it directly so it dispatches
         # to _execute_assign. Wrapping it in an ExprStmt would route it through
@@ -1125,6 +1175,63 @@ class Parser:
                 )
             )
         return ExprStmt(expr=expr, span=self._span(start))
+
+    def _parse_enum_match(self, start: Token, call: CallExpr) -> MatchStmt:
+        if len(call.args) != 1 or call.arg_names:
+            self.errors.append(
+                make_error(
+                    "E901",
+                    span=call.span,
+                    detail="match requires one positional subject",
+                )
+            )
+        subject = (
+            call.args[0] if call.args else Identifier(name="__error__", span=call.span)
+        )
+        identifier = self._expect(TokenType.IDENTIFIER)
+        constructor: Expr = Identifier(
+            name=identifier.lexeme, span=self._span(identifier)
+        )
+        while self._match(TokenType.DOT):
+            member = self._expect(TokenType.IDENTIFIER)
+            constructor = MemberAccess(
+                obj=constructor, member=member.lexeme, span=self._span(identifier)
+            )
+        self._expect(TokenType.LBRACE)
+        cases = []
+        bindings = {}
+        while self._check(TokenType.IDENTIFIER) and self._peek().lexeme == "case":
+            self._advance()
+            label = self._expect(TokenType.IDENTIFIER)
+            if self._match(TokenType.LPAREN):
+                names = []
+                if not self._check(TokenType.RPAREN):
+                    names.append(self._expect(TokenType.IDENTIFIER).lexeme)
+                    while self._match(TokenType.COMMA):
+                        names.append(self._expect(TokenType.IDENTIFIER).lexeme)
+                self._expect(TokenType.RPAREN)
+                bindings[label.lexeme] = tuple(names)
+            if not self._check(TokenType.LBRACE):
+                self._expect(TokenType.LBRACE)
+                break
+            cases.append((label.lexeme, self._parse_block()))
+        if not cases:
+            self.errors.append(
+                make_error(
+                    "E901",
+                    span=self._current_span(),
+                    detail="match requires at least one case",
+                )
+            )
+        self._expect(TokenType.RBRACE)
+        self._match(TokenType.SEMICOLON)
+        return MatchStmt(
+            subject=subject,
+            constructor=constructor,
+            cases=cases,
+            bindings=bindings,
+            span=self._span(start),
+        )
 
     # === Expression Parsing with Precedence ===
 

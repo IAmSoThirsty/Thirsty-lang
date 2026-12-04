@@ -25,7 +25,20 @@ code --extensionDevelopmentPath "$PWD/vscode-extension" .
 
 In that window, open `src/utf/examples/hello.thirsty` and check that the status bar shows **Thirsty-Lang**. Open `src/utf/examples/hello.tarl` to see the **T.A.R.L.** language mode.
 
-The extension supplies editing features. Use the [Thirsty-Lang CLI](../README.md#quick-start) to check and run programs. The separate `tarl-lsp` executable provides policy diagnostics to configured LSP clients.
+## Live source diagnostics and outline
+
+Install a Thirsty-Lang build with source LSP support, then set
+`thirstyLang.compilerPath` in Cursor or VS Code **User** settings to the
+absolute path to `thirsty.exe` on Windows or `thirsty` on Linux or macOS.
+Open a Thirsty-Lang document in a trusted workspace. The extension uses
+the compiler to populate Problems and the document outline as you edit.
+The server checks up to 64 open source buffers at once. Waiting buffers
+are checked automatically when a slot becomes available.
+Use **UTF: Restart Thirsty Source Server** after replacing the compiler.
+
+The extension checks open source buffers. The [Thirsty-Lang CLI](../README.md#quick-start)
+checks complete dependency closures and runs programs. The `tarl-lsp` executable
+serves TARL policy files.
 
 See the [language specification](../docs/LANGUAGE_SPEC.md) for current syntax and the [shield guide](../docs/DEFENSIVE_COMPARTMENTS.md) for the authority required by a shield snippet.
 

@@ -440,6 +440,15 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 | M7: sustained usefulness | M2 onward; CLI automation, report processing, small local services, database programs and package consumers | Maintained applications; published reproducible benchmarks with workload/hardware/version data; compatibility policy |
 | M8: ecological robotics and swarms | Deferred by user; start only after priority fixes and general-purpose implementation | A separate approved requirements/assurance plan before physical-world features |
 
+[The Thirsty source language server](THIRSTY_LANG_UTF_101.md#thirsty-source-language-server)
+adds compiler diagnostics and document outlines to M6. It uses the installed
+CLI and checks editor buffers without opening their import targets.
+
+M3 now includes explicit [interface implementations](GENERAL_PURPOSE_LANGUAGE.md#interface-contracts)
+on the reference and governed Node hosts. Calls check arguments and results
+and retain caller, construction, and defining effect restrictions. The C10
+rejection describes the earlier parser-only interface form.
+
 There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
@@ -501,8 +510,11 @@ checks. Both hosts validate well-formed strings and bound UTF-8 sizes and
 piece counts. The namespace import is governed while the operations can run
 inside an empty function effect bound. The same namespace now offers explicit,
 bounded NFC, NFD, NFKC, and NFKD normalization through the Python supervisor's
-Unicode database on both hosts. Locale-aware transforms and grapheme
-segmentation remain open.
+Unicode database on both hosts. The separate
+[grapheme namespace](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
+splits and counts Unicode 17.0 extended grapheme clusters on both hosts,
+with bounded scans, import authorization, and the full Unicode
+conformance corpus. Locale-aware transforms remain open.
 
 The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid
@@ -643,6 +655,11 @@ Exact Decimal totals, arithmetic means and medians now run on both hosts.
 The functions accept bounded reservoirs or tuples, preserve Decimal precision,
 round only where requested, and charge sample processing and sorting to the
 active run.
+
+[Exact decimal variance and standard deviation](GENERAL_PURPOSE_LANGUAGE.md#exact-decimal-variance-and-standard-deviation)
+add population and sample measurements through `thirst::statistics`. Both
+hosts charge the work to the active run and admit the module through ordinary
+import policy, including inside a locked source dependency.
 
 The governed Node host now exposes the reference pathname library. Lexical
 operations share the host's pathname rules, while working-directory reads

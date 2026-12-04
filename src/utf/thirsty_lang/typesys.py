@@ -4,7 +4,7 @@ Base types, generic types, unification, and assignability checking.
 """
 
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from utf.thirsty_lang.effect_bounds import EffectBound, format_effects
 
@@ -160,6 +160,7 @@ class EnumType(Type):
     name: str
     variants: list[str] = field(default_factory=list)
     declaration_id: object | None = field(default=None, compare=False, repr=False)
+    payloads: dict[str, dict[str, Type]] = field(default_factory=dict, repr=False)
 
 
 @dataclass
@@ -172,9 +173,7 @@ class StructType(Type):
 @dataclass
 class InterfaceType(Type):
     name: str
-    method_sigs: dict[str, list[Type]] = field(
-        default_factory=dict
-    )  # name -> [param_types]
+    method_sigs: dict[str, "FunctionType"] = field(default_factory=dict)
     declaration_id: object | None = field(default=None, compare=False, repr=False)
 
 
@@ -219,14 +218,21 @@ class ConstructorType(Type):
     retain their identity when their fields are populated by the checker.
     """
 
-    instance_type: EnumType | StructType
+    instance_type: EnumType | StructType | InterfaceType
 
     def __post_init__(self):
-        if not isinstance(self.instance_type, (EnumType, StructType)):
-            raise TypeError("constructor requires an enum or struct instance type")
+        if not isinstance(self.instance_type, (EnumType, StructType, InterfaceType)):
+            raise TypeError("constructor requires a nominal instance type")
 
     @property
     def signature(self) -> FunctionType:
+        if isinstance(self.instance_type, InterfaceType):
+            methods = self.instance_type.method_sigs
+            return FunctionType(
+                [replace(method, param_names=None) for method in methods.values()],
+                self.instance_type,
+                param_names=tuple(methods),
+            )
         params: list[Type] = (
             list(self.instance_type.field_types.values())
             if isinstance(self.instance_type, StructType)
@@ -407,11 +413,105 @@ class UnknownTypeName(ValueError):
         super().__init__(f"unknown {kind} '{name}'")
 
 
+def _check_alias_expansion(descriptor: Type) -> None:
+    pending = [(descriptor, 1)]
+    visited = 0
+    while pending:
+        current, depth = pending.pop()
+        visited += 1
+        if depth > 64 or visited > 1024:
+            raise ValueError("type alias expansion exceeds the size or nesting limit")
+        if isinstance(current, GenericType):
+            pending.extend((child, depth + 1) for child in current.type_args)
+        elif isinstance(current, FunctionType):
+            pending.append((current.return_type, depth + 1))
+            pending.extend((child, depth + 1) for child in current.param_types)
+
+
+@dataclass(frozen=True)
+class TypeAlias:
+    name: str
+    parameters: tuple[str, ...]
+    target: Type
+
+    def instantiate(self, arguments: list[Type]) -> Type:
+        if len(arguments) != len(self.parameters):
+            raise ValueError(
+                f"type alias '{self.name}' requires {len(self.parameters)} type argument(s), "
+                f"got {len(arguments)}"
+            )
+        if not self.parameters:
+            return self.target
+        substitutions = dict(zip(self.parameters, arguments, strict=True))
+
+        def substitute(current: Type) -> Type:
+            if isinstance(current, TypeVariable):
+                return substitutions[current.name]
+            if isinstance(current, GenericType):
+                return _generic_type(
+                    current.base_type, [substitute(arg) for arg in current.type_args]
+                )
+            if isinstance(current, FunctionType):
+                return FunctionType(
+                    [substitute(param) for param in current.param_types],
+                    substitute(current.return_type),
+                )
+            return current
+
+        expanded = substitute(self.target)
+        _check_alias_expansion(expanded)
+        return expanded
+
+
+def compile_type_alias(
+    name: str,
+    parameters: tuple[str, ...],
+    target: str,
+    *,
+    nominals: dict[str, Type],
+    aliases: dict[str, TypeAlias],
+) -> TypeAlias:
+    """Capture a template using the earlier declarations in its own module."""
+    reserved = (
+        set(_GENERIC_ARITIES) | {"callable"} | {key.lower() for key in TYPE_NAME_MAP}
+    )
+    if name.lower() in reserved or name in aliases or name in nominals:
+        raise ValueError(f"duplicate or reserved type name '{name}'")
+    if len(dict.fromkeys(parameters)) != len(parameters):
+        raise ValueError(f"duplicate parameter in type alias '{name}'")
+    if any(parameter.lower() in reserved for parameter in parameters):
+        raise ValueError(f"reserved type parameter in alias '{name}'")
+    if len(target) > 4096 or target.count("[") > 64 or len(parameters) > 64:
+        raise ValueError(f"type alias '{name}' exceeds the size or nesting limit")
+
+    def resolve(leaf: str) -> Type | None:
+        if leaf in parameters:
+            return TypeVariable(leaf)
+        if leaf in nominals:
+            return nominals[leaf]
+        canonical = leaf.capitalize()
+        if leaf.islower() and canonical in TYPE_NAME_MAP:
+            return TYPE_NAME_MAP[canonical]()
+        return None
+
+    descriptor = type_from_name(
+        target,
+        resolve,
+        require_known=True,
+        resolve_alias=lambda base: (
+            aliases.get(base) if base not in parameters else None
+        ),
+    )
+    _check_alias_expansion(descriptor)
+    return TypeAlias(name, parameters, descriptor)
+
+
 def type_from_name(
     name: str,
     resolver: Callable[[str], Type | None] | None = None,
     *,
     require_known: bool = False,
+    resolve_alias: Callable[[str], TypeAlias | None] | None = None,
 ) -> Type:
     """Resolve a type expression, including nominal names inside generics.
 
@@ -425,38 +525,49 @@ def type_from_name(
     an omitted argument in a parameterized wrapper. Malformed
     bracket/comma syntax and excess known-wrapper arguments raise ValueError.
     """
-    name = name.strip()
-    opening = name.find("[")
-    if opening >= 0:
-        base = name[:opening].strip()
-        if not base or "]" in base or "," in base:
-            raise ValueError("invalid generic type constructor")
-        arguments = _type_arguments(name, opening)
-        if require_known and base.lower() not in _GENERIC_ARITIES:
-            raise UnknownTypeName(base, generic=True)
-        return _generic_type(
-            base,
-            [
-                type_from_name(argument, resolver, require_known=require_known)
-                for argument in arguments
-            ],
-        )
-    if "]" in name or "," in name:
-        raise ValueError("unexpected bracket or comma in type name")
-    if resolver is not None:
-        resolved = resolver(name)
-        if resolved is not None:
-            if not isinstance(resolved, Type):
-                raise TypeError("type name resolver must return a Type or None")
-            return resolved
-    cls = TYPE_NAME_MAP.get("Decimal" if name.casefold() == "decimal" else name)
-    if cls is not None:
-        return cls()
-    if require_known:
-        if name.lower() in _GENERIC_ARITIES:
-            return _generic_type(name, [])
-        raise UnknownTypeName(name)
-    return AnyType()
+    used_alias = False
+
+    def parse(expression: str) -> Type:
+        nonlocal used_alias
+        expression = expression.strip()
+        opening = expression.find("[")
+        base = expression[:opening].strip() if opening >= 0 else expression
+        if "]" in base or "," in base or (opening >= 0 and not base):
+            raise ValueError("invalid bracket or comma in type name")
+        alias = resolve_alias(base) if resolve_alias is not None else None
+        if alias is not None:
+            used_alias = True
+            arguments = _type_arguments(expression, opening) if opening >= 0 else []
+            return alias.instantiate([parse(arg) for arg in arguments])
+        if opening >= 0:
+            arguments = _type_arguments(expression, opening)
+            if base.casefold() == "callable":
+                if not arguments:
+                    raise ValueError("Callable requires a result type")
+                *parameters, result = [parse(arg) for arg in arguments]
+                return FunctionType(parameters, result)
+            if require_known and base.lower() not in _GENERIC_ARITIES:
+                raise UnknownTypeName(base, generic=True)
+            return _generic_type(base, [parse(arg) for arg in arguments])
+        if resolver is not None:
+            resolved = resolver(base)
+            if resolved is not None:
+                if not isinstance(resolved, Type):
+                    raise TypeError("type name resolver must return a Type or None")
+                return resolved
+        cls = TYPE_NAME_MAP.get("Decimal" if base.casefold() == "decimal" else base)
+        if cls is not None:
+            return cls()
+        if require_known:
+            if base.lower() in _GENERIC_ARITIES:
+                return _generic_type(base, [])
+            raise UnknownTypeName(base)
+        return AnyType()
+
+    result = parse(name)
+    if used_alias:
+        _check_alias_expansion(result)
+    return result
 
 
 # === Type Unification & Assignability ===
@@ -581,21 +692,25 @@ def unify(t1: Type, t2: Type) -> Type:
     return ValueChoiceType((t1, t2))
 
 
-def is_assignable(source: Type, target: Type) -> bool:
-    """Check if a value of source type can be assigned to a target type variable."""
+def is_assignable(source: Type, target: Type, *, gradual: bool = True) -> bool:
+    """Check assignment compatibility, optionally requiring evidence from Any."""
     if isinstance(target, AnyType):
         return True
     if isinstance(source, AnyType):
-        return True
+        return gradual
     if isinstance(source, (FunctionUnionType, ValueChoiceType)):
-        return all(is_assignable(item, target) for item in source.alternatives)
+        return all(
+            is_assignable(item, target, gradual=gradual) for item in source.alternatives
+        )
     if isinstance(target, (FunctionUnionType, ValueChoiceType)):
-        return any(is_assignable(source, item) for item in target.alternatives)
+        return any(
+            is_assignable(source, item, gradual=gradual) for item in target.alternatives
+        )
     if isinstance(source, ConstructorType):
         if isinstance(target, ConstructorType):
             return _same_type(source.instance_type, target.instance_type)
         if isinstance(target, FunctionType):
-            return is_assignable(source.signature, target)
+            return is_assignable(source.signature, target, gradual=gradual)
         return False
     if isinstance(target, ConstructorType):
         # A function may match a constructor's call signature without exposing
@@ -615,15 +730,24 @@ def is_assignable(source: Type, target: Type) -> bool:
         ):
             return _same_nominal_declaration(source, target)
         if isinstance(source, GenericType) and isinstance(target, GenericType):
+            if _same_type(source, target):
+                return True
+            if not gradual and source.base_type in (
+                "Reservoir",
+                "Dict",
+                "Quenched",
+                "Unfold",
+            ):
+                return False
             return (
                 source.base_type == target.base_type
                 and len(source.type_args) == len(target.type_args)
                 and all(
-                    is_assignable(left, right)
+                    is_assignable(left, right, gradual=gradual)
                     and (
                         source.base_type
                         not in ("Reservoir", "Dict", "Quenched", "Unfold")
-                        or is_assignable(right, left)
+                        or is_assignable(right, left, gradual=gradual)
                     )
                     for left, right in zip(
                         source.type_args, target.type_args, strict=True
@@ -645,9 +769,11 @@ def is_assignable(source: Type, target: Type) -> bool:
             if len(source.param_types) != len(target.param_types):
                 return False
             for sp, tp in zip(source.param_types, target.param_types, strict=True):
-                if not is_assignable(tp, sp):
+                if not is_assignable(tp, sp, gradual=gradual):
                     return False
-            return is_assignable(source.return_type, target.return_type)
+            return is_assignable(
+                source.return_type, target.return_type, gradual=gradual
+            )
         if isinstance(source, TypeVariable) and isinstance(target, TypeVariable):
             return source.name == target.name
         return True  # same type

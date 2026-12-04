@@ -333,6 +333,16 @@ class IfStmt(Stmt):
 
 
 @dataclass
+class MatchStmt(Stmt):
+    """Exhaustive dispatch on an enum value with an explicit constructor."""
+
+    subject: Expr
+    constructor: Expr
+    cases: list[tuple[str, BlockStmt]]
+    bindings: dict[str, tuple[str, ...]] = field(default_factory=dict)
+
+
+@dataclass
 class WhileStmt(Stmt):
     condition: Expr
     body: Stmt
@@ -479,9 +489,17 @@ class ClassDecl(Stmt):
 
 
 @dataclass
+class TypeAliasDecl(Stmt):
+    name: str
+    parameters: tuple[str, ...]
+    target: str
+
+
+@dataclass
 class EnumDecl(Stmt):
     name: str
-    variants: list  # list of variant names (str)
+    variants: list[str]
+    payloads: dict[str, list[tuple[str, str | None]]] = field(default_factory=dict)
 
 
 @dataclass

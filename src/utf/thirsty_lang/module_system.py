@@ -13,9 +13,12 @@ from pathlib import Path
 from typing import Any
 
 from utf.thirsty_lang import (
+    binary_codec,
     crypto_tools,
     csv_codec,
+    decimal_statistics,
     decimal_value,
+    grapheme_tools,
     text_tools,
     time_tools,
 )
@@ -133,6 +136,11 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
             "median",
         }
     ),
+    grapheme_tools.MODULE: frozenset({"split", "count"}),
+    decimal_statistics.MODULE: frozenset(
+        {"variance", "sample_variance", "stddev", "sample_stddev"}
+    ),
+    binary_codec.MODULE: frozenset({"encode_int", "decode_int"}),
     text_tools.TEXT_MODULE: frozenset(
         {
             "split",
@@ -271,6 +279,10 @@ def _make_text_module() -> dict:
         "trim": text_tools.trim,
         "normalize": text_tools.normalize,
     }
+
+
+def _make_grapheme_module() -> dict:
+    return {"split": grapheme_tools.split, "count": grapheme_tools.count}
 
 
 def _make_time_module() -> dict:
@@ -1627,7 +1639,13 @@ STDLIB_MODULES = {
     RANGE_MODULE: lambda: {"between": RangeValue},
     UNFOLD_MODULE: lambda: {"unfold": unfold},
     decimal_value.MODULE: decimal_value.exports,
+    decimal_statistics.MODULE: decimal_statistics.exports,
     text_tools.TEXT_MODULE: _make_text_module,
+    grapheme_tools.MODULE: _make_grapheme_module,
+    binary_codec.MODULE: lambda: {
+        "encode_int": binary_codec.encode_int,
+        "decode_int": binary_codec.decode_int,
+    },
     "thirst::time": _make_time_module,
     "thirst::crypto": _make_crypto_module,
     "thirst::reservoir": _make_reservoir_module,

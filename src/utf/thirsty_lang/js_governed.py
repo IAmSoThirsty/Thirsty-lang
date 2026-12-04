@@ -21,6 +21,7 @@ from utf.thirsty_lang.governed_values import (
     NATIVE_MARKER,
     NATIVE_PROFILE,
     TUPLE_FIELDS,
+    validate_enum_payload,
     validate_normalized_native_values,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
@@ -39,7 +40,7 @@ def _validate_native(value: dict[str, Any]) -> int:
         raise ValueError("Invalid governed native identity")
     identity = {"profile", "kind", "name"}
     payload = set(value) - {NATIVE_MARKER}
-    if kind in {"struct", "enum"}:
+    if kind in {"struct", "enum", "enum_payload"}:
         if (
             set(metadata) != identity | {"scope_id", "declaration_id"}
             or type(metadata.get("scope_id")) is not str
@@ -51,6 +52,9 @@ def _validate_native(value: dict[str, Any]) -> int:
         if kind == "struct" and payload == {"fields"} and type(value["fields"]) is dict:
             return 0
         if kind == "enum" and payload == {"variant"} and type(value["variant"]) is str:
+            return 0
+        if kind == "enum_payload":
+            validate_enum_payload(value)
             return 0
     elif set(metadata) == identity:
         if (
@@ -137,6 +141,7 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
                 has_exact_native_fields |= value[NATIVE_MARKER]["kind"] in {
                     "bytes",
                     "tuple",
+                    "enum_payload",
                 }
                 if binary_bytes_left < 0:
                     raise ValueError("Governed binary byte budget exceeded")
@@ -168,7 +173,9 @@ def previous_governed_projections(expected: str) -> tuple[str, ...]:
     return previous, before_bytes
 
 
-def governed_runtime(call_fields: frozenset[str]) -> str:
+def governed_runtime(
+    call_fields: frozenset[str], *, payload_enums: bool = False
+) -> str:
     """Embed the exact policy inventory and reference projection bounds."""
     if len(call_fields) > MAX_CALL_FIELDS:
         raise ValueError("Governed parameter inventory exceeds the Node limit")
@@ -183,6 +190,10 @@ def governed_runtime(call_fields: frozenset[str]) -> str:
         + _RUNTIME.replace("/*__GOVERNED_BINARY_STATE__*/", _BINARY_STATE)
         .replace("/*__GOVERNED_BINARY_VALUE__*/", _BINARY_VALUE)
         .replace("/*__GOVERNED_TUPLE_VALUE__*/", _TUPLE_VALUE)
+        .replace(
+            "/*__GOVERNED_ENUM_PAYLOAD__*/",
+            _ENUM_PAYLOAD_VALUE if payload_enums else "",
+        )
     )
 
 
@@ -215,6 +226,17 @@ _BINARY_VALUE = r"""      const binary = __immutableSequences.get(item);
 _TUPLE_VALUE = r"""      const tuple = __immutableSequences.get(item);
       if (tuple?.kind === 'tuple') {
         return native('tuple', 'Tuple', [['items', tuple.items]], depth);
+      }
+"""
+
+
+_ENUM_PAYLOAD_VALUE = r"""      if (nominal?.kind === 'enum_payload') {
+        const {fieldNames, items} = nominal;
+        return native('enum_payload', nominal.name, [
+          ['variant', nominal.variant],
+          ['field_names', fieldNames],
+          ['fields', new Map(fieldNames.map((field, slot) => [field, items[slot]]))]
+        ], depth, nominal.tag);
       }
 """
 
@@ -303,7 +325,7 @@ function __governedProjection(values) {
         ], depth);
       }
       const nominal = __nominalValues.get(item);
-      if (nominal?.kind === 'range') {
+/*__GOVERNED_ENUM_PAYLOAD__*/      if (nominal?.kind === 'range') {
         return native('range', nominal.name, nominal.record, depth);
       }
       if (nominal?.kind === 'enum') {

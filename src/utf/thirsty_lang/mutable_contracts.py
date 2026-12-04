@@ -8,10 +8,13 @@ from collections import ChainMap
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
+from enum import EnumType as PythonEnumType
 from threading import RLock
+from types import FunctionType as PythonFunction
 from typing import Any, cast
 from weakref import WeakSet
 
+from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.typesys import (
@@ -23,7 +26,9 @@ from utf.thirsty_lang.typesys import (
     EnumType,
     ErrorType,
     FloatType,
+    FunctionType,
     GenericType,
+    InterfaceType,
     IntType,
     QuenchedType,
     RangeType,
@@ -71,12 +76,22 @@ def _refine(old: Type, new: Type) -> Type:
         return DictType(
             _refine(old.key_type, new.key_type), _refine(old.value_type, new.value_type)
         )
-    if is_assignable(old, new) and is_assignable(new, old):
+    gradual = not isinstance(old, FunctionType) and not isinstance(new, FunctionType)
+    if is_assignable(old, new, gradual=gradual) and is_assignable(
+        new, old, gradual=gradual
+    ):
         return old
     raise TypeError(f"incompatible writable contracts {old} and {new}")
 
 
 def _matches(value: Any, expected: Type) -> bool:
+    if isinstance(expected, FunctionType):
+        if type(value) not in (PythonFunction, PythonEnumType):
+            return False
+        signature = vars(value).get("_thirsty_callable_signature")
+        return signature is not None and is_assignable(
+            signature(), expected, gradual=False
+        )
     if isinstance(expected, IntType):
         return type(value) is int
     if isinstance(expected, FloatType):
@@ -98,7 +113,16 @@ def _matches(value: Any, expected: Type) -> bool:
     if isinstance(expected, ErrorType):
         return isinstance(value, Exception)
     if isinstance(expected, EnumType):
+        if type(value) is EnumValue:
+            return value.layout is expected.declaration_id
         return type(value) is expected.declaration_id
+    if isinstance(expected, InterfaceType):
+        from utf.thirsty_lang.interpreter import InterfaceInstance
+
+        return (
+            type(value) is InterfaceInstance
+            and value.descriptor.declaration_id is expected.declaration_id
+        )
     if isinstance(expected, StructType):
         from utf.thirsty_lang.interpreter import StructInstance
 

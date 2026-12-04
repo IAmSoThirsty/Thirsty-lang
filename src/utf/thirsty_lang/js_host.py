@@ -6,12 +6,13 @@ import shutil
 import sqlite3
 import sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, cast
 
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_binary import BINARY_RUNTIME
 from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
 from utf.thirsty_lang.js_csv import CSV_RUNTIME
 from utf.thirsty_lang.js_generators import (
@@ -20,9 +21,12 @@ from utf.thirsty_lang.js_generators import (
     GENERATOR_RUNTIME,
     GENERATOR_TERMINAL_HOOKS,
 )
+from utf.thirsty_lang.js_grapheme import REPLY_OPS, REPLY_TYPES
+from utf.thirsty_lang.js_grapheme import RUNTIME as GRAPHEME_RUNTIME
 from utf.thirsty_lang.js_input import DIRECTORY_ENTRY_LIMIT, INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_sqlite_snapshot import SQLITE_SNAPSHOT_RUNTIME
+from utf.thirsty_lang.js_statistics import RUNTIME as STATISTICS_RUNTIME
 from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
@@ -49,6 +53,8 @@ from utf.thirsty_lang.typesys import (
     AnyType,
     DictType,
     EnumType,
+    FunctionType,
+    InterfaceType,
     QuenchedType,
     RangeType,
     ReservoirType,
@@ -77,10 +83,182 @@ _TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
     }
 """
 
+_CALLABLE_HOOKS = {
+    "/*__CALLABLE_RUNTIME__*/": r"""const __callableSignatures = new WeakMap();
+function __assignContract(source, target, exact = false) {
+  if (source === target) return true;
+  if (!exact && (target === 'Any' || (source === 'Int' && target === 'Float'))) return true;
+  if (!Array.isArray(source) || !Array.isArray(target) ||
+      source[0] !== target[0] || source.length !== target.length) return false;
+  const kind = source[0];
+  if (kind === 'Callable') {
+    if (!__assignContract(source[1], target[1], exact)) return false;
+    for (let index = 2; index < source.length; ++index) {
+      if (!__assignContract(target[index], source[index], exact)) return false;
+    }
+    return true;
+  }
+  const invariant = exact || kind === 'Reservoir' || kind === 'Dict' ||
+    kind === 'Quenched' || kind === 'Unfold' || kind === 'Nominal';
+  for (let index = 1; index < source.length; ++index) {
+    if (!__assignContract(source[index], target[index], invariant)) return false;
+  }
+  return true;
+}
+""",
+    "/*__CALLABLE_NAME__*/": r"""  if (kind === 'Callable') {
+    return 'Callable[' + [...contract.slice(2), member].map(__contractName).join(', ') + ']';
+  }
+""",
+    "/*__CALLABLE_REFINEMENT__*/": r"""  if (previous?.[0] === 'Callable' && required?.[0] === 'Callable') {
+    if (__assignContract(previous, required, true)) return previous;
+    throw new TypeError(loc + ': incompatible writable contracts ' + __contractName(previous) + ' and ' + __contractName(required));
+  }
+""",
+    "/*__CALLABLE_BIND__*/": r"""    if (expected[0] === 'Callable') {
+      const declared = __callableSignatures.get(value);
+      if (!declared || !__assignContract(declared, expected)) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
+      return;
+    }
+""",
+    "/*__CALLABLE_ENUM__*/": (
+        "  __callableSignatures.set(constructor, ['Callable', ['Nominal', tag], 'String']);\n"
+    ),
+    "/*__CALLABLE_STRUCT__*/": (
+        "  __callableSignatures.set(construct, ['Callable', ['Nominal', tag], ...fields.map(([, type]) => type)]);\n"
+    ),
+}
+_INTERFACE_RUNTIME = r"""
+function __defineInterface(name, tag, methods, loc) {
+  const parameters = methods.map(([method]) => method);
+  const contracts = methods.map(([, , contract]) => contract);
+  const construct = __stdlibFunction((...implementations) => {
+    __bindValues(implementations.map((value, index) => [value, contracts[index]]), loc);
+    const record = new Map();
+    for (const [index, [method, names, contract]] of methods.entries()) {
+      __step(loc);
+      const dispatch = __stdlibFunction((...args) => {
+        __bindValues(args.map((argument, slot) => [argument, contract[slot + 2]]), loc);
+        const value = __call(implementations[index], args, loc);
+        return __bindCollection(value, contract[1], loc);
+      }, names.length);
+      __callParameters.set(dispatch, [names, names.length]);
+      __callableSignatures.set(dispatch, contract);
+      record.set(method, dispatch);
+    }
+    const value = Object.freeze(Object.create(null));
+    __nominalValues.set(value, {kind: 'interface', name, tag, record});
+    return value;
+  }, parameters.length);
+  __callParameters.set(construct, [parameters, parameters.length]);
+  __callableSignatures.set(construct, ['Callable', ['Nominal', tag], ...contracts]);
+  return construct;
+}
+"""
+_INTERFACE_HOOKS = {
+    "/*__INTERFACE_READONLY__*/": (
+        "  if (nominal?.kind === 'interface') throw new TypeError(loc + ': Interface methods are read-only');\n"
+    ),
+    "/*__INTERFACE_DISPLAY__*/": (
+        "  if (nominal.kind === 'interface') return '<' + nominal.name + ' interface>';\n"
+    ),
+    "/*__INTERFACE_EQUALITY__*/": "  if (left.kind === 'interface') return false;\n",
+}
+
+_ENUM_MATCH_RUNTIME = r"""
+function __matchEnum(value, constructor, labels, loc) {
+  const declared = __enumMembers.get(constructor);
+  if (!declared) throw new TypeError(loc + ": match requires an enum constructor after 'as'");
+  const member = __nominalValues.get(value);
+  if (member?.kind !== 'enum' || declared.variants.get(member.variant) !== value) {
+    throw new TypeError(loc + ': match subject must be a value of the selected enum');
+  }
+  if (labels.length !== declared.variants.size) {
+    throw new Error(loc + ': match cases must cover every enum variant');
+  }
+  const seen = new Set();
+  for (const label of labels) {
+    __step(loc);
+    if (!declared.variants.has(label) || seen.has(label)) {
+      throw new Error(loc + ': match cases must cover every enum variant exactly once');
+    }
+    seen.add(label);
+  }
+  return member.variant;
+}
+"""
+
+_PAYLOAD_ENUM_RUNTIME = r"""
+function __definePayloadEnum(name, tag, entries, loc) {
+  const fields = new Map(entries);
+  const variants = new Map();
+  function create(variant, items) {
+    const value = Object.freeze(Object.create(null));
+    const fieldNames = fields.get(variant).map(([field]) => field);
+    __nominalValues.set(value, {
+      kind: 'enum_payload', name, tag, variant, fieldNames, items: Object.freeze(items)
+    });
+    return value;
+  }
+  const constructor = __stdlibFunction(value => {
+    const member = __nominalValues.get(value);
+    if (member?.kind === 'enum_payload' && member.tag === tag) return value;
+    const singleton = variants.get(value);
+    if (typeof singleton === 'object') return singleton;
+    throw new TypeError(loc + ": '" + name + "' requires a named payload variant constructor");
+  }, 1);
+  for (const [variant, schema] of entries) {
+    __step(loc);
+    if (schema.length === 0) {
+      variants.set(variant, create(variant, []));
+      continue;
+    }
+    const factory = __stdlibFunction((...args) => {
+      __bindValues(schema.map(([, contract], slot) => [args[slot], contract]), loc);
+      return create(variant, args);
+    }, schema.length);
+    __callParameters.set(factory, [schema.map(([field]) => field), schema.length]);
+    __callableSignatures.set(factory, ['Callable', ['Nominal', tag], ...schema.map(([, type]) => type)]);
+    variants.set(variant, factory);
+  }
+  __callableSignatures.set(constructor, ['Callable', ['Nominal', tag], 'String']);
+  __enumMembers.set(constructor, {name, tag, variants, fields});
+  return constructor;
+}
+function __matchPayloadEnum(value, constructor, patterns, loc) {
+  const declared = __enumMembers.get(constructor);
+  if (!declared) throw new TypeError(loc + ": match requires an enum constructor after 'as'");
+  const member = __nominalValues.get(value);
+  const matches = declared.fields
+    ? member?.kind === 'enum_payload' && member.tag === declared.tag
+    : member?.kind === 'enum' && declared.variants.get(member.variant) === value;
+  if (!matches) throw new TypeError(loc + ': match subject must be a value of the selected enum');
+  if (patterns.length !== declared.variants.size) {
+    throw new Error(loc + ': match cases must cover every enum variant');
+  }
+  const seen = new Set();
+  for (const [label, arity] of patterns) {
+    __step(loc);
+    if (!declared.variants.has(label) || seen.has(label)) {
+      throw new Error(loc + ': match cases must cover every enum variant exactly once');
+    }
+    if (arity !== null && arity !== (declared.fields?.get(label)?.length ?? 0)) {
+      throw new Error(loc + ": Invalid payload bindings for case '" + label + "'");
+    }
+    seen.add(label);
+  }
+  return [member.variant, member.items ?? []];
+}
+"""
+_PAYLOAD_ENUM_EQUALITY = "  if (left.kind === 'enum_payload' || right.kind === 'enum_payload') return false;\n"
+
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
     | tuple[str, "str | _CollectionContract", "str | _CollectionContract"]
+    | tuple[Literal["Callable"], *tuple["str | _CollectionContract", ...]]
 )
 
 
@@ -88,6 +266,7 @@ def collection_contract(
     annotation: str | None,
     *,
     leaves: dict[str, Type] | None = None,
+    expanded_alias: Type | None = None,
     nominal_tags: dict[int, str] | None = None,
     field: bool = False,
 ) -> _CollectionContract | str | None:
@@ -106,13 +285,22 @@ def collection_contract(
         return None
 
     def encode(descriptor: Type) -> _CollectionContract | str:
+        if isinstance(descriptor, FunctionType):
+            return cast(
+                _CollectionContract,
+                (
+                    "Callable",
+                    encode(descriptor.return_type),
+                    *map(encode, descriptor.param_types),
+                ),
+            )
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
         if isinstance(descriptor, UnfoldType):
             if not isinstance(descriptor.item_type, AnyType):
                 return ("Unfold", encode(descriptor.item_type))
             return ("Nominal", UNFOLD_TAG)
-        if isinstance(descriptor, (EnumType, StructType)):
+        if isinstance(descriptor, (EnumType, StructType, InterfaceType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
             if tag is None:
                 raise ValueError(unsupported)
@@ -136,16 +324,26 @@ def collection_contract(
 
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
-    try:
-        descriptor = type_from_name(annotation, require_known_leaf, require_known=True)
-    except UnknownTypeName as exc:
-        raise ValueError(unsupported) from exc
+    descriptor = expanded_alias
+    if descriptor is None:
+        try:
+            descriptor = type_from_name(
+                annotation, require_known_leaf, require_known=True
+            )
+        except UnknownTypeName as exc:
+            raise ValueError(unsupported) from exc
     contract = encode(descriptor)
-    if field or contract in (
-        "Bytes",
-        "Decimal",
-        ("Nominal", RANGE_TAG),
-        ("Nominal", UNFOLD_TAG),
+    if (
+        field
+        or isinstance(descriptor, InterfaceType)
+        or (isinstance(descriptor, EnumType) and descriptor.payloads)
+        or contract
+        in (
+            "Bytes",
+            "Decimal",
+            ("Nominal", RANGE_TAG),
+            ("Nominal", UNFOLD_TAG),
+        )
     ):
         return contract
     # The reference runtime checks collection and Decimal bindings. Other
@@ -218,11 +416,18 @@ def host_prelude(
     strict: bool = False,
     csv: bool = False,
     crypto: bool = False,
+    graphemes: bool = False,
+    statistics: bool = False,
+    callables: bool = False,
+    interfaces: bool = False,
     bytes_contracts: bool = False,
     tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
+    binary: bool = False,
+    enum_matches: bool = False,
+    payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
@@ -252,6 +457,8 @@ def host_prelude(
                 else ""
             ),
         )
+        .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
+        .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
         .replace(
             "/*__CSV_REPLY__*/",
             "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
@@ -305,6 +512,13 @@ def host_prelude(
     )
     for marker, hook in GENERATOR_TERMINAL_HOOKS.items():
         host = host.replace(marker, hook if generators else "")
+    for marker, hook in _CALLABLE_HOOKS.items():
+        host = host.replace(marker, hook if callables else "")
+    for marker, hook in _INTERFACE_HOOKS.items():
+        host = host.replace(marker, hook if interfaces else "")
+    host = host.replace(
+        "/*__PAYLOAD_ENUM_EQUALITY__*/", _PAYLOAD_ENUM_EQUALITY if payload_enums else ""
+    )
     return (
         f"const __policy = {json.dumps(policy)};\n"
         + (
@@ -364,13 +578,23 @@ def host_prelude(
             ),
         )
         + (CSV_RUNTIME if csv else "")
+        + (GRAPHEME_RUNTIME if graphemes else "")
+        + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")
         + (TSCGB_RUNTIME if tscgb else "")
+        + (BINARY_RUNTIME if binary else "")
+        + (_ENUM_MATCH_RUNTIME if enum_matches else "")
+        + (_PAYLOAD_ENUM_RUNTIME if payload_enums else "")
+        + (_INTERFACE_RUNTIME if interfaces else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
-        + (governed_runtime(governed_calls) if governed_calls is not None else "")
+        + (
+            governed_runtime(governed_calls, payload_enums=payload_enums)
+            if governed_calls is not None
+            else ""
+        )
     )
 
 
@@ -694,7 +918,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -737,7 +961,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
@@ -802,10 +1026,10 @@ function __matches(value, type) {
     default: throw new TypeError('Unknown collection contract');
   }
 }
-function __contractName(contract) {
+/*__CALLABLE_RUNTIME__*/function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
-  if (kind === 'Nominal') return member.split('@', 1)[0];
+/*__CALLABLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
   if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
   const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
@@ -813,7 +1037,7 @@ function __contractName(contract) {
 function __refine(previous, required, loc) {
   if (previous === 'Any') return required;
   if (required === 'Any' || previous === required) return previous;
-/*__UNFOLD_REFINEMENT__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
+/*__UNFOLD_REFINEMENT__*//*__CALLABLE_REFINEMENT__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
     if (previous[0] === 'Result') {
       const error = __refine(previous[2], required[2], loc);
@@ -844,7 +1068,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__TUPLE_CONTRACT__*//*__UNFOLD_CONTRACT__*/    const list = expected[0] === 'Reservoir';
+/*__TUPLE_CONTRACT__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }
@@ -888,7 +1112,7 @@ function __defineEnum(name, tag, names, loc) {
     if (!variants.has(value)) throw new TypeError('Not a valid ' + name + ' value');
     return variants.get(value);
   }, 1);
-  __enumMembers.set(constructor, {name, variants});
+/*__CALLABLE_ENUM__*/  __enumMembers.set(constructor, {name, variants});
   return constructor;
 }
 function __defineStruct(name, tag, fields, loc) {
@@ -901,19 +1125,19 @@ function __defineStruct(name, tag, fields, loc) {
     __nominalValues.set(value, {kind: 'struct', name, tag, schema, record});
     return value;
   }, fields.length);
-  __callParameters.set(construct, [fields.map(([name]) => name), fields.length]);
+/*__CALLABLE_STRUCT__*/  __callParameters.set(construct, [fields.map(([name]) => name), fields.length]);
   return construct;
 }
 function __setMember(value, target, name, loc) {
 /*__SOURCE_WRITE__*/  if (target instanceof Map) return __set(value, target, name, loc);
   const nominal = __nominalValues.get(target);
-  if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
+/*__INTERFACE_READONLY__*/  if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
   if (!nominal.schema.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
   __bindValues([[value, nominal.schema.get(name)]], loc, () => nominal.record.set(name, value));
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -928,7 +1152,7 @@ function __displayNominal(value, nominal, active) {
 function __equalNominal(left, right) {
   if (!left || !right || left.tag !== right.tag) return false;
   if (left === right) return true;
-  if (!left.record || !right.record) return false;
+/*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
   for (const [name, value] of left.record) {
     __step('struct equality');
     const other = right.record.get(name);

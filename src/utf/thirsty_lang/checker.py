@@ -46,6 +46,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -73,12 +74,14 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TokenType,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
     YieldStmt,
     comprehension_clauses,
 )
+from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import (
@@ -94,6 +97,7 @@ from utf.thirsty_lang.flow_facts import (
     merge_facts,
 )
 from utf.thirsty_lang.generator_support import generator_paths
+from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -119,10 +123,12 @@ from utf.thirsty_lang.typesys import (
     TaskType,
     TupleType,
     Type,
+    TypeAlias,
     UnfoldType,
     UnknownTypeName,
     ValueChoiceType,
     VoidType,
+    compile_type_alias,
     is_assignable,
     type_from_name,
     type_to_string,
@@ -246,10 +252,14 @@ class Checker:
         mode: str | None = None,
         allow_ungoverned: bool = False,
         annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None,
+        alias_annotations: dict[tuple[int, str], Type] | None = None,
         source_imports: dict[int, ModuleType] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
+        self._alias_annotations = alias_annotations
+        self._type_aliases: dict[str, TypeAlias] = {}
+        self._alias_declarations: dict[int, TypeAlias | None] = {}
         self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
@@ -360,6 +370,7 @@ class Checker:
         self._register_builtins()
         # Hoist top-level function/class names so forward references resolve.
         self._hoist_declarations(ast.stmts)
+        self._type_aliases.clear()
         self._check_statements(ast.stmts, module=True)
         if self.effect_warnings:
             from utf.thirsty_lang.proof_obligations import (
@@ -390,21 +401,54 @@ class Checker:
         # Struct placeholders allow recursive/forward field annotations to
         # refer to the same descriptor later populated below. Runtime order
         # is unchanged: this is compile-time type information only.
+        nominals: dict[int, Type] = {}
+        nominal_names: set[str] = set()
         for stmt in stmts:
-            if isinstance(stmt, (EnumDecl, StructDecl)):
-                self._declare_nominal(stmt)
+            if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
+                nominal_names.add(stmt.name)
+                descriptor = self._declare_nominal(stmt)
+                if descriptor is not None:
+                    nominals[id(stmt)] = descriptor
+        visible_nominals: dict[str, Type] = {}
         for stmt in stmts:
-            if isinstance(stmt, EnumDecl):
+            if id(stmt) in nominals:
+                visible_nominals[stmt.name] = nominals[id(stmt)]
+            elif isinstance(stmt, TypeAliasDecl):
+                self._alias_declarations[id(stmt)] = None
+                try:
+                    if stmt.name in nominal_names:
+                        raise ValueError(f"duplicate type name '{stmt.name}'")
+                    alias = compile_type_alias(
+                        stmt.name,
+                        stmt.parameters,
+                        stmt.target,
+                        nominals=visible_nominals,
+                        aliases=self._type_aliases,
+                    )
+                except ValueError as exc:
+                    self.errors.append(
+                        make_error("E026", span=stmt.span, detail=str(exc))
+                    )
+                else:
+                    self._alias_declarations[id(stmt)] = alias
+                    self._type_aliases[stmt.name] = alias
+        for stmt in stmts:
+            if isinstance(stmt, EnumDecl) and not stmt.payloads:
                 self._check_enum_decl(stmt)
                 self._prechecked_nominals.add(id(stmt))
-            elif isinstance(stmt, StructDecl):
+            elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
                 # Populate forward field information provisionally. The actual
                 # declaration is checked again in source order, after preceding
                 # constructor aliases exist. Report its diagnostics there once.
                 diagnostics = self.errors
                 self.errors = []
                 try:
-                    self._check_struct_decl(stmt)
+                    if isinstance(stmt, EnumDecl):
+                        self._check_enum_decl(stmt)
+                    elif isinstance(stmt, StructDecl):
+                        self._check_struct_decl(stmt)
+                    else:
+                        self._check_interface_decl(stmt)
                 finally:
                     self.errors = diagnostics
         for stmt in stmts:
@@ -552,6 +596,8 @@ class Checker:
             self._check_class_decl(stmt)
         elif isinstance(stmt, IfStmt):
             return self._check_if_stmt(stmt)
+        elif isinstance(stmt, MatchStmt):
+            return self._check_match_stmt(stmt)
         elif isinstance(stmt, WhileStmt):
             self._check_while_stmt(stmt)
         elif isinstance(stmt, CStyleForStmt):
@@ -633,6 +679,11 @@ class Checker:
             self._unsupported(
                 stmt, "defend strategies have no enforcement implementation"
             )
+        elif isinstance(stmt, TypeAliasDecl):
+            if id(stmt) not in self._alias_declarations:
+                self._unsupported(stmt, "Type alias declarations require module scope")
+            elif (alias := self._alias_declarations[id(stmt)]) is not None:
+                self._type_aliases[stmt.name] = alias
         elif isinstance(stmt, EnumDecl):
             if id(stmt) not in self._prechecked_nominals:
                 self._check_enum_decl(stmt)
@@ -640,8 +691,10 @@ class Checker:
             if id(stmt) not in self._prechecked_nominals:
                 self._check_struct_decl(stmt)
         elif isinstance(stmt, InterfaceDecl):
-            self._check_interface_decl(stmt)
-            self._unsupported(stmt, "interface contracts are not yet enforced")
+            if self.scope.parent is not None:
+                self._unsupported(stmt, "Interface declarations require module scope")
+            else:
+                self._check_interface_decl(stmt)
         elif isinstance(stmt, GovernedFunctionDecl):
             self._check_governed_function_decl(stmt)
         elif isinstance(stmt, ShadowThirstMutation):
@@ -690,8 +743,8 @@ class Checker:
                         f"'{leaf}' is mutable. Use an immutable constructor alias in a type annotation"
                     )
                 return value_type.instance_type
-            if isinstance(value_type, (EnumType, StructType)) and info:
-                if info.get("kind") not in ("enum", "struct"):
+            if isinstance(value_type, (EnumType, StructType, InterfaceType)) and info:
+                if info.get("kind") not in ("enum", "struct", "interface"):
                     raise ValueError(f"'{leaf}' names an instance, not a nominal type")
             if isinstance(value_type, (FunctionUnionType, ValueChoiceType)) and any(
                 isinstance(item, ConstructorType) for item in value_type.alternatives
@@ -705,19 +758,33 @@ class Checker:
                 return type_from_name(primitive[leaf])
             return None
 
+        leaves: dict[str, Type] = {}
+        used_alias = False
+
+        def remember(leaf: str) -> Type | None:
+            descriptor = resolve_leaf(leaf)
+            if descriptor is not None and self._annotation_leaves is not None:
+                leaves[leaf] = descriptor
+            return descriptor
+
+        def resolve_alias(base: str) -> TypeAlias | None:
+            nonlocal used_alias
+            alias = self._type_aliases.get(base)
+            used_alias |= alias is not None
+            return alias
+
         try:
-            if self._annotation_leaves is None:
-                return type_from_name(name, resolve_leaf, require_known=not provisional)
-            leaves: dict[str, Type] = {}
-
-            def remember(leaf: str) -> Type | None:
-                descriptor = resolve_leaf(leaf)
-                if descriptor is not None:
-                    leaves[leaf] = descriptor
-                return descriptor
-
-            result = type_from_name(name, remember, require_known=not provisional)
-            self._annotation_leaves[(id(node), name)] = leaves
+            result = type_from_name(
+                name,
+                remember,
+                require_known=not provisional,
+                resolve_alias=resolve_alias,
+            )
+            key = (id(node), name)
+            if self._annotation_leaves is not None:
+                self._annotation_leaves[key] = leaves
+            if used_alias and self._alias_annotations is not None:
+                self._alias_annotations[key] = result
             return result
         except UnknownTypeName as exc:
             self.errors.append(make_error("E026", span=node.span, detail=str(exc)))
@@ -1199,6 +1266,108 @@ class Checker:
             self._assigned.intersection_update(then_assigned)
         return branch_continuation(yes, no, after_then, after_else)
 
+    def _check_match_stmt(self, stmt: MatchStmt) -> GuardFacts | None:
+        subject = self._check_expr(stmt.subject)
+        constructor = self._check_expr(stmt.constructor)
+        domains: list[EnumType] = []
+        dynamic_domain = False
+        for option in _alternatives(constructor):
+            if isinstance(option, ConstructorType) and isinstance(
+                option.instance_type, EnumType
+            ):
+                domains.append(option.instance_type)
+            elif isinstance(option, (AnyType, ErrorType)):
+                dynamic_domain = True
+            else:
+                self._unsupported(
+                    stmt.constructor, "match requires an enum constructor after 'as'"
+                )
+        if any(
+            not isinstance(option, (EnumType, AnyType, ErrorType))
+            or (
+                isinstance(option, EnumType)
+                and domains
+                and not dynamic_domain
+                and not any(is_assignable(option, domain) for domain in domains)
+            )
+            for option in _alternatives(subject)
+        ):
+            self._unsupported(
+                stmt.subject, "match subject must be a value of the selected enum"
+            )
+
+        labels = {label for label, _ in stmt.cases}
+        if len(labels) != len(stmt.cases):
+            self._unsupported(stmt, "match contains duplicate case labels")
+        for domain in domains:
+            variants = set(domain.variants)
+            if invalid := labels - variants:
+                self._unsupported(
+                    stmt,
+                    f"Unknown cases in {domain.name}: {', '.join(sorted(invalid))}",
+                )
+            if missing := variants - labels:
+                self._unsupported(
+                    stmt,
+                    f"Non-exhaustive match for {domain.name}: missing {', '.join(sorted(missing))}",
+                )
+
+        incoming = self._assigned.copy()
+        normal_assignments: set[object] | None = None
+        normal_facts: GuardFacts | None = None
+        for label, block in stmt.cases:
+            self._assigned = incoming.copy()
+            self._literal_shapes.clear()
+            if label in stmt.bindings:
+                names = stmt.bindings[label]
+                fields = [
+                    tuple(domain.payloads.get(label, {}).values()) for domain in domains
+                ]
+                if any(len(payload) != len(names) for payload in fields):
+                    self._unsupported(
+                        block, f"Wrong number of payload bindings for case '{label}'"
+                    )
+                if len(names) != len(set(names)):
+                    self._unsupported(
+                        block, f"Duplicate payload binding in case '{label}'"
+                    )
+                self.enter_scope()
+                try:
+                    for slot, name in enumerate(names):
+                        descriptor = (
+                            _join_types([payload[slot] for payload in fields])
+                            if fields
+                            and not dynamic_domain
+                            and all(slot < len(payload) for payload in fields)
+                            else AnyType()
+                        )
+                        self.scope.declare(
+                            name,
+                            {"type": descriptor, "is_mut": False, "kind": "payload"},
+                        )
+                    after = self._check_block(block)
+                    if after is not None:
+                        after = {
+                            key: value
+                            for key, value in after.items()
+                            if key[0] not in names
+                        }
+                finally:
+                    self.exit_scope()
+            else:
+                after = self._check_block(block)
+            if after is not None:
+                if normal_assignments is None:
+                    normal_assignments = self._assigned
+                else:
+                    normal_assignments.intersection_update(self._assigned)
+                normal_facts = branch_continuation({}, {}, normal_facts, after)
+        self._assigned = (
+            normal_assignments if normal_assignments is not None else incoming
+        )
+        self._literal_shapes.clear()
+        return normal_facts
+
     def _check_spillage_stmt(self, stmt: SpillageStmt) -> GuardFacts | None:
         incoming = self._assigned.copy()
         after_body = self._check_block(stmt.body)
@@ -1499,6 +1668,34 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == GRAPHEME_MODULE:
+            descriptor = ModuleType(
+                GRAPHEME_MODULE,
+                {
+                    "split": FunctionType(
+                        [StringType()], ReservoirType(StringType()), effects=frozenset()
+                    ),
+                    "count": FunctionType(
+                        [StringType()], IntType(), effects=frozenset()
+                    ),
+                },
+            )
+        elif stmt.module_path == BINARY_MODULE:
+            descriptor = ModuleType(
+                BINARY_MODULE,
+                {
+                    "encode_int": FunctionType(
+                        [IntType(), IntType(), StringType(), BoolType()],
+                        BytesType(),
+                        effects=frozenset(),
+                    ),
+                    "decode_int": FunctionType(
+                        [BytesType(), StringType(), BoolType()],
+                        IntType(),
+                        effects=frozenset(),
+                    ),
+                },
+            )
         elif stmt.module_path == RANGE_MODULE:
             descriptor = ModuleType(
                 RANGE_MODULE,
@@ -1526,30 +1723,35 @@ class Checker:
             self.errors.append(make_error("E010", span=stmt.span, name=alias))
 
     def _declare_nominal(
-        self, stmt: EnumDecl | StructDecl
-    ) -> EnumType | StructType | None:
+        self, stmt: EnumDecl | StructDecl | InterfaceDecl
+    ) -> EnumType | StructType | InterfaceType | None:
         info = self.scope.bindings.get(stmt.name)
         if info is not None:
             descriptor = info.get("type")
             if isinstance(descriptor, ConstructorType):
                 descriptor = descriptor.instance_type
             if (
-                isinstance(descriptor, (EnumType, StructType))
+                isinstance(descriptor, (EnumType, StructType, InterfaceType))
                 and descriptor.declaration_id is stmt
             ):
                 return descriptor
             return None
-        nominal: EnumType | StructType = (
-            EnumType(stmt.name, stmt.variants, declaration_id=stmt)
-            if isinstance(stmt, EnumDecl)
-            else StructType(stmt.name, declaration_id=stmt)
-        )
+        nominal: EnumType | StructType | InterfaceType
+        if isinstance(stmt, EnumDecl):
+            nominal = EnumType(stmt.name, stmt.variants, declaration_id=stmt)
+            kind = "enum"
+        elif isinstance(stmt, StructDecl):
+            nominal = StructType(stmt.name, declaration_id=stmt)
+            kind = "struct"
+        else:
+            nominal = InterfaceType(stmt.name, declaration_id=stmt)
+            kind = "interface"
         self.scope.declare(
             stmt.name,
             {
                 "type": ConstructorType(nominal),
                 "is_mut": False,
-                "kind": "enum" if isinstance(stmt, EnumDecl) else "struct",
+                "kind": kind,
             },
         )
         return nominal
@@ -1568,8 +1770,23 @@ class Checker:
                 valid = False
             if not valid:
                 self._unsupported(stmt, f"invalid variant name in enum '{stmt.name}'")
-        if self._declare_nominal(stmt) is None:
+        descriptor = self._declare_nominal(stmt)
+        if not isinstance(descriptor, EnumType):
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+            return
+        for variant, params in stmt.payloads.items():
+            fields = {}
+            for name, annotation in params:
+                if name in fields:
+                    self._unsupported(
+                        stmt, f"duplicate field '{name}' in enum variant '{variant}'"
+                    )
+                fields[name] = (
+                    self._resolve_type(annotation, stmt, deferred=True)
+                    if annotation
+                    else AnyType()
+                )
+            descriptor.payloads[variant] = fields
 
     def _check_struct_decl(self, stmt: StructDecl):
         descriptor = self._declare_nominal(stmt)
@@ -1588,20 +1805,36 @@ class Checker:
         descriptor.field_types.update(field_types)
 
     def _check_interface_decl(self, stmt: InterfaceDecl):
-        method_sigs = {}
-        for mname, params, _ret_type in stmt.methods:
-            method_sigs[mname] = [
-                self._resolve_type(p[1], stmt) if p[1] else AnyType() for p in params
-            ]
-        if not self.scope.declare(
-            stmt.name,
-            {
-                "type": InterfaceType(stmt.name, method_sigs, declaration_id=stmt),
-                "is_mut": False,
-                "kind": "interface",
-            },
-        ):
+        descriptor = self._declare_nominal(stmt)
+        if not isinstance(descriptor, InterfaceType):
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+            return
+        signatures: dict[str, FunctionType] = {}
+        if not stmt.methods:
+            self._unsupported(stmt, "An interface requires at least one method")
+        for name, params, result in stmt.methods:
+            names = tuple(parameter for parameter, _ in params)
+            if name in signatures:
+                self._unsupported(
+                    stmt, f"duplicate method '{name}' in interface '{stmt.name}'"
+                )
+            if len(names) != len(set(names)):
+                self._unsupported(
+                    stmt, f"duplicate parameter in interface method '{name}'"
+                )
+            signatures[name] = FunctionType(
+                [
+                    self._resolve_type(annotation, stmt, deferred=True)
+                    if annotation
+                    else AnyType()
+                    for _, annotation in params
+                ],
+                self._resolve_type(result, stmt, deferred=True)
+                if result
+                else AnyType(),
+                param_names=names,
+            )
+        descriptor.method_sigs.update(signatures)
 
     def _check_governed_function_decl(self, stmt: GovernedFunctionDecl):
         # The parser only builds a GovernedFunctionDecl when at least one
@@ -1860,12 +2093,31 @@ class Checker:
             instance_type = object_type.instance_type
             if isinstance(instance_type, EnumType):
                 if expr.member in instance_type.variants:
+                    fields = instance_type.payloads.get(expr.member)
+                    if fields:
+                        return FunctionType(
+                            list(fields.values()),
+                            instance_type,
+                            param_names=tuple(fields),
+                        )
                     return instance_type
                 self._unsupported(
                     expr, f"'{instance_type.name}' has no variant '{expr.member}'"
                 )
+            elif isinstance(instance_type, InterfaceType):
+                self._unsupported(expr, "Interface methods require an implementation")
             else:
                 self._unsupported(expr, "Struct fields require an instance")
+        elif isinstance(object_type, InterfaceType):
+            signature = object_type.method_sigs.get(expr.member)
+            if signature is not None and not assignment:
+                return signature
+            if assignment:
+                self._unsupported(expr, "Interface methods are read-only")
+            else:
+                self._unsupported(
+                    expr, f"'{object_type.name}' has no method '{expr.member}'"
+                )
         elif isinstance(object_type, StructType):
             if expr.member in object_type.field_types:
                 return object_type.field_types[expr.member]
@@ -2175,7 +2427,9 @@ class Checker:
                     (
                         unify(item.inner_type, VoidType())
                         if isinstance(item, ReservoirType)
-                        else item if isinstance(item, AnyType) else VoidType()
+                        else item
+                        if isinstance(item, AnyType)
+                        else VoidType()
                     )
                     for item in _alternatives(self._check_expr(expr.target))
                 ]
@@ -2309,7 +2563,9 @@ class Checker:
                         if isinstance(
                             item, (FunctionType, ConstructorType, FunctionUnionType)
                         )
-                        else AnyType() if isinstance(item, TaskType) else item
+                        else AnyType()
+                        if isinstance(item, TaskType)
+                        else item
                     )
                     for item in _alternatives(right_type)
                 ]

@@ -123,6 +123,11 @@ and may occur wherever the parser accepts a statement.
 Type annotations accept an identifier with nested bracketed type arguments,
 such as `Dict[String, Reservoir[Int]]`. The checker recognizes builtin and
 declared nominal types and recursively checks collection literal elements.
+In `Callable[Int, String, Bool]` the final type is the result and the preceding
+types are the positional parameters. `Callable[Bool]` declares a zero-argument
+callback. See [source callable annotations](GENERAL_PURPOSE_LANGUAGE.md#source-callable-annotations).
+Annotations also accept names introduced by module-local type alias declarations,
+including parameterized aliases. See [reusable type aliases](GENERAL_PURPOSE_LANGUAGE.md#reusable-type-aliases).
 This does not implement general polymorphic functions or whole-program type
 soundness; dynamic `Any` and foreign values still require boundary validation.
 
@@ -253,6 +258,7 @@ statement        = variable_decl
                  | pour_stmt
                  | sip_stmt
                  | if_stmt
+                 | match_stmt
                  | refill_stmt
                  | times_stmt
                  | return_stmt
@@ -266,6 +272,7 @@ statement        = variable_decl
                  | security_block
                  | morph_decl
                  | defend_decl
+                 | type_alias_decl
                  | enum_decl
                  | struct_decl
                  | interface_decl
@@ -291,6 +298,11 @@ sip_stmt         = "sip" expression [ ";" ] ;
 if_stmt          = "thirsty" "(" expression ")" block
                    [ "hydrated" ( if_stmt | block ) ] ;
 
+match_stmt       = "match" "(" expression ")" "as" identifier
+                   { "." identifier } "{" match_case { match_case } "}" [ ";" ] ;
+match_case       = "case" identifier
+                   [ "(" [ identifier { "," identifier } ] ")" ] block ;
+
 refill_stmt      = "refill" "(" identifier "in" expression ")" block
                  | "refill" "(" expression ")" block
                  | c_style_refill ;
@@ -313,6 +325,11 @@ Most statement forms accept, but do not require, a trailing semicolon. There is
 no automatic semicolon insertion because newlines are discarded by the lexer;
 the parser instead recognizes the end of an expression or declaration from the
 following token. Empty `;` is not a statement.
+
+In a match statement, the qualified name after `as` identifies an enum
+constructor. Case labels name variants of that enum and must cover each variant
+exactly once. The selected block has its own lexical scope. `match` and `case`
+remain identifiers in ordinary expressions.
 
 A separator is also necessary when a new statement could otherwise continue
 the preceding expression, for example `drink x = [1]; [2][:]`. A newline
@@ -389,8 +406,13 @@ The optional identifier in an `error(name)` handler receives the thrown value.
 ### 5.4 Data and interface declarations
 
 ```ebnf
+type_alias_decl  = "type" identifier
+                   [ "[" identifier { "," identifier } "]" ]
+                   "=" type_name [ ";" ] ;
+
 enum_decl        = "enum" identifier
-                   "{" [ identifier { "," identifier } ] "}" ;
+                   "{" [ enum_variant { "," enum_variant } ] "}" ;
+enum_variant     = identifier [ "(" parameter { "," parameter } ")" ] ;
 
 struct_decl      = "struct" identifier "{" { struct_field [ ";" ] } "}" ;
 struct_field     = identifier [ ":" type_name ] ;
@@ -400,11 +422,18 @@ interface_decl   = "interface" identifier
 interface_signature = identifier parameters [ "->" type_name ] ;
 ```
 
-Enum variants are names only; payload-bearing variants are not supported.
-Interface signatures contain named parameters (with optional type annotations),
-an optional `->` return type, and no body. The Tier 1 parser does not support
-interface inheritance or an `implements` clause on fountains; this syntax does
-not claim either feature.
+Enum variants can declare ordered, named fields. Construct a payload variant
+by calling its name on the enum constructor. A case can bind all payload fields
+positionally or omit the binding list to ignore the payload.
+`type` introduces a declaration at module scope when followed by an identifier
+on the same line and then an opening bracket or equals sign. The word remains
+an ordinary identifier in other positions. The formatter adds a semicolon after
+the target type so a list expression can follow on the next line.
+Declare interfaces at module scope with at least one distinct method.
+Each method signature lists the parameter names, optional type annotations,
+and an optional `->` return type. Call the interface's constructor with one
+implementation per method. Constructor arguments follow declaration order or
+use method names. See [interface contracts](GENERAL_PURPOSE_LANGUAGE.md#interface-contracts).
 
 ### 5.5 Higher-tier marker forms accepted by Tier 1
 

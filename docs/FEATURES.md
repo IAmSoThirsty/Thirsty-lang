@@ -25,17 +25,25 @@ checker, a type system, and a formatter.
 | `drink x = expr` | immutable binding |
 | `drink mut x = expr` | mutable binding (reassignable via `x = …`) |
 | `drink x: Int = 5` | binding with a type annotation |
+| `type Rows[T] = Reservoir[T]` | reusable module-local type annotation with a type parameter |
 | `glass f(a, b) -> Ret { … }` | function (first-class, TCO-eligible) |
 | `glass f(x) requires P ensures Q invariant I { … }` | governed function (§2) |
 | `fountain C { field: T  glass init(self){…}  glass m(self,…){…} }` | class with fields, constructor, methods |
 | `enum`, `struct` | nominal enum values and typed mutable struct fields |
 | `shield` | signed one-use stdout, named-recipient release, bounded file capture, and peer reporting on reference and Node |
-| `interface`, `sanitize`, `armor`, `detect`, `defend` | reserved; execution reports unsupported semantics |
+| `interface` | nominal method contracts and read-only implementations on the reference and governed Node hosts |
+| `sanitize`, `armor`, `detect`, `defend` | reserved; execution reports unsupported semantics |
 | `symbol`, `morph` | symbolic binding / transformation forms; no implied security guarantee |
 
 ### 1.2 Statements
 
 - **Conditionals:** `thirsty (c) { … } hydrated thirsty (c) { … } hydrated { … }`
+- **Enum dispatch:** `match (value) as EnumName { case Variant { … } }` checks
+  nominal identity and exhaustive coverage on the reference and governed Node
+  hosts. See [exhaustive enum dispatch](GENERAL_PURPOSE_LANGUAGE.md#exhaustive-enum-dispatch).
+- **Enum payloads:** `Ready(count: Int, label: String)` declares typed fields.
+  Cases can bind those fields, and governed calls include them in their checked
+  context. See [typed payloads](GENERAL_PURPOSE_LANGUAGE.md#enum-variants-with-typed-payloads).
   (if / else-if / else).
 - **Loops:** `refill (item in iterable) { … }` (for-each),
   `refill (cond) { … }` (while). Loop bodies accumulate into mutable bindings.
@@ -89,6 +97,13 @@ checker, a type system, and a formatter.
   and [separate verification record](operations/M3_CALLABLE_ITERATION_VERIFICATION.md).
   M3.4's constructor-alias and cascade-result limitations are addressed by
   the M3.5 implementation below; its historical evidence remains unchanged.
+- **Typed callbacks:** `Callable[Arg, Result]` checks producer signatures and
+  positional calls. On the reference and governed Node hosts, annotations also
+  validate dynamic bindings, arguments, returns, and nested collection writes.
+  See [source callable annotations](GENERAL_PURPOSE_LANGUAGE.md#source-callable-annotations).
+- **Decimal statistics:** `thirst::statistics` computes population or sample
+  variance and standard deviation with one explicit rounding on both hosts.
+  See [decimal variance and standard deviation](GENERAL_PURPOSE_LANGUAGE.md#exact-decimal-variance-and-standard-deviation).
 - **M3.5 implementation:** distinct `ConstructorType` values preserve
   struct/enum constructor identity through aliases, collections, and callable
   alternatives. Ordinary calls, `new`, and known pipes check every retained
@@ -378,6 +393,9 @@ CLI: `tarl eval | parse | verify | audit | explain | test | analyze`, plus a
 
 - **`thirsty` CLI:** `run`, `run-js`, `repl`, `fmt`, `new` (scaffold), `build`, `govern`,
   `add` / `audit` / `lock` (dependency integrity), `doctor`, `lsp`, `docs`.
+- **Source language server:** `thirsty lsp --language thirsty --stdio` provides
+  live compiler diagnostics and a symbol outline to configured LSP clients.
+  See [Thirsty source language server](THIRSTY_LANG_UTF_101.md#thirsty-source-language-server).
 - **Console scripts:** `thirsty`, `thirst-of-gods`, `tarl`, `tarl-lsp`, `tscg`,
   `tscg-b`, `shadow-thirst`.
 - **UTF-8-safe** CLI output on Windows.

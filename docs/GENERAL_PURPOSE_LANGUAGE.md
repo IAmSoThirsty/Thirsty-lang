@@ -134,8 +134,9 @@ types. Struct validation occurs at construction and field replacement; mutation
 through an alias to a nested container can still escape those checks.
 Nested collection annotations such as `Dict[String, Reservoir[Int]]`
 are parsed and literal elements are checked, including function arguments and
-returns. Interfaces/protocol conformance and polymorphic generic functions
-remain planned.
+returns. Interface constructors create read-only method
+implementations. Structural conformance and polymorphic generic functions remain
+planned.
 
 Ordinary `and`/`or` short-circuit and return the selected operand. TARL retains
 its stricter eager validation rules for policy expressions. An uncaught language
@@ -272,6 +273,43 @@ The development plan tracks follow-ups for mutation through annotated aliases. T
 known callable signatures and loop element inference. Broader M3 tooling and
 robotics remain open and deferred respectively.
 
+## Reusable type aliases
+
+Use `type Name = ExistingType` to introduce a module-local name for an
+annotation. Add parameters in brackets when callers supply some of the types.
+
+```thirsty
+type Count = Int
+type Rows[T] = Reservoir[T]
+type Inventory[T] = Dict[String, Rows[T]]
+
+glass first(items: Inventory[Count]) -> Count {
+    return items["stock"][0]
+}
+pour first({"stock": [12, 21]})
+```
+
+Declare aliases at module scope before using them in annotations. An alias
+can refer to built-in types, its own parameters, and earlier alias, enum,
+struct, or interface declarations in its module. Free names in the alias
+target resolve where the alias is declared. Actual type arguments resolve
+where the alias is used. A parameterized alias requires every argument.
+The checker diagnoses recursive or forward alias dependencies, duplicate
+parameters, and expansions that exceed the size or depth limit.
+
+Aliases share the identity of their target types. They work in annotations
+for bindings, functions, record fields, and nested type arguments. A type
+alias is private to its module. A value may use the same spelling and is
+looked up separately. Functions in a source dependency can expose signatures
+with alias annotations through their ordinary exports.
+
+The reference host and policy-bound Node enforce the expanded annotation
+at the same boundaries as the equivalent direct type. A collection stored
+through an alias retains its mutation checks after passing through `Any`.
+The available runtime types depend on the target, including the Node
+dictionary contract's `String` key requirement. Type parameters introduced
+here belong to aliases. Standalone JavaScript and LLVM reject alias declarations.
+
 ## Callable consistency and iteration (M3.4)
 
 The checker retains the possible signatures when a value is selected from known
@@ -321,10 +359,78 @@ replaces those constructor and awaited-result limitations with explicit types.
 
 The descriptor API also compares `TypeVariable` names consistently: equal
 names match, different names do not assign and join to `Any`. This is descriptor
-consistency, not quantified generic functions. No callable annotation syntax,
-lambda signature inference, or whole-program type-soundness guarantee is added.
+consistency, with no quantified generic functions or whole-program type-soundness
+guarantee. Source callable annotations are described below.
 Mixed callable/noncallable heterogeneous joins and unknown values still become
 `Any`; container mutation through aliases can still escape annotation checks.
+
+### Source callable annotations
+
+`Callable[Int, String, Bool]` accepts two positional arguments, `Int` and
+`String`, and returns `Bool`. The final type argument always describes the result.
+`Callable[Bool]` accepts zero arguments. Calls through a `Callable` annotation use
+the stated positional arity even when the bound function declares defaults.
+
+```thirsty
+glass apply(operation: Callable[Int, Int], value: Int) -> Int {
+    return operation(value)
+}
+glass double(value: Int) -> Int { return value * 2 }
+drink operations: Reservoir[Callable[Int, Int]] = [double]
+pour apply(operations[0], 21)
+```
+
+The reference and governed Node hosts verify the declaration when binding a
+callable, including through `Any`, and when writing to an annotated collection.
+The function must accept all the argument types promised by the annotation and
+declare a compatible result. An omitted result declaration counts as `Any` at
+runtime. Use an explicit result declaration when the caller requires a concrete
+type, including on lambdas. Untyped inputs accept any value. An annotation may
+contain other callable annotations, typed containers, or nominal types.
+
+On the reference host, a bound fountain method's signature starts with the first
+explicit argument after the receiver. A fountain constructor with at most one
+initializer has result type `Any` in a callable annotation.
+
+The binding preserves the original function and its defining scope. Policy,
+authority, and effect bounds still apply on invocation. `Callable` describes
+types and arity. Intrinsics and host-injected callables without guest signature
+metadata require a typed Thirsty-Lang adapter. Proof context remains subject to
+the TARL value model.
+
+### Interface contracts
+
+An interface defines a named contract for a set of methods. Supply compatible
+Thirsty-Lang callables to construct a read-only implementation. Two different
+interface declarations have distinct types even if all their signatures match.
+
+```thirsty
+interface Scaler {
+    scale(value: Int) -> Int
+}
+glass double(number: Int) -> Int { return number * 2 }
+drink scaler: Scaler = Scaler(scale: double)
+pour scaler.scale(value: 42)
+```
+
+Construction checks every supplied signature before creating the implementation.
+An implementation can accept broader inputs or return a narrower type. Each
+method exposes the argument names declared in the interface. Both hosts check
+the method's actual arguments and result, including when a call arrives through
+`Any`. An omitted annotation is `Any`. Method tables cannot be reassigned,
+including through aliases.
+
+The original callable's authority and effect bounds still apply. The method
+also retains the execution restrictions of its construction and caller.
+Interface implementations carry executable methods and are outside the TARL
+data context. Send ordinary data to a governed decision and use an interface
+method to process the result within its permitted effects.
+
+Both hosts can import an interface's constructor and invoke its methods.
+`thirsty check` and the governed Node builder resolve imported nominal types
+through immutable local aliases.
+
+### Runtime arity
 
 Runtime positional arity is exact for ordinary functions, lambdas, morphs,
 governed functions, bound fountain methods, and fountain constructors. Missing
@@ -1056,6 +1162,72 @@ pour [item for item in values(count: 2)]
 With `write stdout` allowed, this prints `[10, 11]` on both hosts. The producer
 body starts when the comprehension asks for its first item. Fountain
 generator methods remain future work.
+
+## Exhaustive enum dispatch
+
+Use `match (value) as EnumName` to select a branch for an enum variant:
+
+```thirsty
+enum Decision { Admit, Defer, Refuse }
+
+glass status(decision: Decision) -> String {
+    match (decision) as Decision {
+        case Admit { return "continue" }
+        case Defer { return "hold" }
+        case Refuse { return "stop" }
+    }
+}
+
+pour status(Decision.Defer)
+```
+
+Declare each variant exactly once. A case label is relative to the enum
+constructor after `as`, which may be qualified through a source import. The
+checker reports missing, duplicate, or unknown labels when it knows the enum.
+Both hosts verify coverage and the subject's exact enum identity before
+entering any case, including when the subject or constructor arrives through
+`Any`. The subject and constructor are evaluated once in source order.
+
+Each case has a lexical scope. Exactly one case runs, and its block supplies
+the statement's result. Return, loop transfer, and generator suspension work
+inside a case. The checker carries forward assignments shared by all cases
+that can continue. The selected case runs under the active authorization and
+effect restrictions.
+
+### Enum variants with typed payloads
+
+Variants can carry named fields. Construct a value by calling the variant and
+extract its fields by naming local bindings in a match case.
+
+```thirsty
+enum Outcome { Waiting, Ready(count: Int, label: String), Failed(reason: String) }
+
+glass describe(value: Outcome) -> String {
+    match (value) as Outcome {
+        case Waiting { return "waiting" }
+        case Ready(n, title) { return title }
+        case Failed(message) { return message }
+    }
+}
+
+drink report: Outcome = Outcome.Ready(label: "packed", count: 4)
+pour describe(report)
+```
+
+Variant constructors check field types before publishing a value. Constructors
+take positional or named arguments. Case bindings are read-only and follow field
+declaration order. A case without a binding list ignores its payload. Matching
+checks every explicit binding list before running the selected case. Payload
+slots are immutable, while nested collections retain their declared write
+contracts. Values have identity equality. Compare their destructured fields to
+compare their contents.
+
+The governed context records the variant, ordered field names, and named
+`fields` values, with the enum's nominal declaration identity. A policy can
+check paths such as `result.variant` and `result.fields.count`. The live
+snapshot checks apply to nested fields, and dotted keys cannot add fields to
+the declared payload. Existing enums made solely of names keep their original
+context representation.
 
 ## Leaving or skipping a loop
 
@@ -1878,7 +2050,7 @@ existing inspection commands. In-place writes, directory operations,
 network effects, and foreign calls still require outcome evidence.
 
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
-`detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
+`detect`, `defend`, `sanitize`, and `armor` are rejected
 until their actual semantics exist. Their names do not provide protection.
 
 The interpreter is the reference target. JS supports checked scalar/collection
@@ -2573,6 +2745,41 @@ They refuse more than 30 consecutive nonstarters after the chosen
 decomposition to bound canonical reordering work.
 
 
+### Unicode grapheme clusters
+
+Use the `thirst::grapheme` namespace to work with Unicode extended grapheme
+clusters, including combining-letter sequences, Hangul, regional flags,
+Indic conjuncts, and emoji joined with a zero-width joiner.
+
+~~~thirsty
+import "thirst::grapheme" as grapheme
+drink total: Int = grapheme.count("é👩‍👩‍👧‍👦🇺🇸")
+drink parts: Reservoir[String] = grapheme.split("é👩‍👩‍👧‍👦🇺🇸")
+~~~
+
+The example counts three clusters. Split returns the original spelling of
+each cluster, in order. Empty input yields zero or an empty list. Both
+operations accept at most 1 MiB of well-formed UTF-8 text and charge one
+step per block of up to 256 Unicode scalars scanned. Split limits the
+result to 65,536 parts. Count processes the same boundaries without
+building a list and accepts inputs containing more clusters.
+
+The policy must allow the `thirst::grapheme` import. The namespace can be
+used in functions with an empty effect bound after import. Node invokes
+the same segmentation implementation through the import-authorized
+private broker. Existing String length, indexing and slicing retain
+their scalar semantics.
+
+Thirsty-Lang uses the Unicode 17.0 default extended boundary rules on both
+hosts. The vendored tables are regenerated from the three distribution
+files accepted by `scripts/build_grapheme_tables.py`. That script checks
+their SHA-256 hashes. The test suite checks all 766 cases from the official
+17.0.0 GraphemeBreakTest. The Unicode data license is included in the
+source and wheel.
+[Unicode 17 rule specification](https://www.unicode.org/reports/tr29/tr29-47.html) ·
+[Unicode 17 data](https://www.unicode.org/Public/17.0.0/ucd/) ·
+[Unicode data license](https://www.unicode.org/license.txt)
+
 ### Calendar dates and UTC timestamps
 
 On the reference and governed Node hosts, `thirst::time` provides
@@ -2656,6 +2863,38 @@ drink readings: Reservoir[Decimal] = [decimal.parse("1.2"), decimal.parse("1.6")
 pour decimal.format(decimal.mean(readings, 2, "half_even"), 2, "half_even")
 pour decimal.format(decimal.median(readings, 2, "half_even"), 2, "half_even")
 ~~~
+
+### Exact decimal variance and standard deviation
+
+`thirst::statistics` computes the spread of Decimal readings on the reference
+and governed Node hosts. Use a reservoir or immutable tuple of up to 4,096
+Decimal observations. Repeated values each count as an observation.
+
+| Function | Result |
+|---|---|
+| `variance(values, scale, rounding)` | Population variance, with divisor `n`. |
+| `sample_variance(values, scale, rounding)` | Sample variance, with divisor `n - 1`. |
+| `stddev(values, scale, rounding)` | Square root of the exact population variance. |
+| `sample_stddev(values, scale, rounding)` | Square root of the exact sample variance. |
+
+Population operations accept one or more observations. Sample operations
+require at least two. All four return a Decimal rounded once to the requested
+scale, with the same rounding modes and result limits as `thirst::decimal`.
+Standard deviation takes its square root before rounding. Large common offsets
+and small differences retain their precision because all accumulation uses
+exact integers. Both hosts charge input validation, each accumulation, and
+each square-root iteration against the active execution budget.
+
+~~~thirsty
+import "thirst::decimal" as decimal
+import "thirst::statistics" as stats
+drink readings: Reservoir[Decimal] = [decimal.parse("2"), decimal.parse("4"), decimal.parse("6")]
+pour decimal.format(stats.stddev(readings, 4, "half_even"), 4, "half_even")
+~~~
+
+This prints `1.6330`. The run policy must admit imports of
+`thirst::decimal` and `thirst::statistics` and the write to `stdout`.
+The statistics operations themselves perform only bounded arithmetic.
 
 ### Guarded in-place text output
 
@@ -2766,6 +3005,34 @@ collection type. Mutable constructor variables remain callable.
 Struct fields support scalar types, nominal types, and the governed Node
 list and string-keyed dictionary contracts. Select individual fields
 for portable output or JSON.
+
+### Binary integer fields
+
+`thirst::binary` converts one fixed-width field between native `Bytes` and exact
+`Int` values on the reference and governed Node hosts.
+
+| Call | Behavior |
+| --- | --- |
+| `encode_int(value, width, order, signed)` | Produce exactly `width` bytes from an `Int`. |
+| `decode_int(data, order, signed)` | Interpret all the supplied `Bytes` as one `Int`. |
+
+Width is 1 through 4096 bytes. Choose `"big"` for the most significant byte
+first or `"little"` for the least significant byte first. Pass `true` for
+signed two's complement or `false` for unsigned. An out-of-range value,
+unknown byte order, invalid width, or wrong value type fails before producing
+a result. The codecs preserve integers beyond the JavaScript safe-integer range.
+
+```thirsty
+import "thirst::binary" as binary
+
+drink wire: Bytes = binary.encode_int(-258, 2, "big", true)
+drink temperature: Int = binary.decode_int(wire, "big", true)
+pour temperature
+```
+
+Each conversion charges the current execution budget for every 256-byte block.
+Import authorization covers access to the namespace. File reads, file writes,
+and stdout use their own policy authorizations.
 
 ### Guarded local source imports on the reference host
 

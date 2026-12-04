@@ -41,6 +41,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     ModuleHeader,
     MorphDef,
@@ -67,6 +68,7 @@ from utf.thirsty_lang.ast import (
     SymbolExpr,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -183,6 +185,21 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
                 )
                 result += f" hydrated {{\n{else_block}\n{prefix}}}"
         return result
+
+    elif isinstance(node, MatchStmt):
+        subject = format_expr(node.subject)
+        constructor = format_expr(node.constructor)
+        arm_prefix = INDENT * (indent + 1)
+        arms = []
+        for label, case_body in node.cases:
+            pattern = label
+            if label in node.bindings:
+                pattern += f"({', '.join(node.bindings[label])})"
+            arms.append(
+                f"{arm_prefix}case {pattern} {{\n{format_block(case_body, indent + 2)}\n{arm_prefix}}}"
+            )
+        body = "\n".join(arms)
+        return f"{prefix}match ({subject}) as {constructor} {{\n{body}\n{prefix}}}"
 
     elif isinstance(node, WhileStmt):
         cond = format_expr(node.condition, 0)
@@ -331,8 +348,19 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         policy = f"({node.policy})" if node.policy else ""
         return f"{prefix}defend {node.name}{policy} {{ {actions_str} }}"
 
+    elif isinstance(node, TypeAliasDecl):
+        parameters = f"[{', '.join(node.parameters)}]" if node.parameters else ""
+        return f"{prefix}type {node.name}{parameters} = {node.target};"
     elif isinstance(node, EnumDecl):
-        variants_str = ", ".join(node.variants)
+        variants = []
+        for label in node.variants:
+            fields = node.payloads.get(label)
+            if fields:
+                label += (
+                    "(" + ", ".join(f"{n}: {t}" if t else n for n, t in fields) + ")"
+                )
+            variants.append(label)
+        variants_str = ", ".join(variants)
         return f"{prefix}enum {node.name} {{ {variants_str} }}"
 
     elif isinstance(node, StructDecl):
