@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.6**
+- **Canonical bridge manual for Thirsty-Lang 0.9.7**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.6 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.7 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.6 wheel configuration packages these namespaces:
+The 0.9.7 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.6 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.7 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.6 Python package build and are not part of its
+are not included in the 0.9.7 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.6 installation.
+Use an isolated environment for the pinned 0.9.7 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.6-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.7-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.6-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.7-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -283,11 +283,12 @@ thirsty new sample-project
 thirsty doctor
 ```
 
-The REPL and new projects default to governed execution. The scaffold performs
-a calculation; CLI presentation of its result is a trusted host operation.
-Guest `print`/`pour` still requires an output grant. The tutorial's authority is
-self-asserted and its proofs are unsigned; use the hardened profile below for
-authenticated identities and signed proofs.
+The REPL and new projects default to governed execution. The REPL echoes the
+result of an interactive submission. A governed batch run of the scaffold
+completes with empty stdout. To display its result, change the last line to
+`pour main` and run with `--policy stdout.tarl` using the tutorial policy above.
+The tutorial uses self-asserted authority and unsigned proofs. Use the hardened
+profile below for authenticated identities and signed proofs.
 
 Trusted host compatibility execution requires `--unsafe-core` (or the Python
 embedding option `Interpreter(allow_ungoverned=True)`). The CLI discloses the
@@ -707,7 +708,7 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.6 standard library registers 17 namespaces:
+The 0.9.7 standard library registers 17 namespaces:
 
 ```text
 thirst::time          thirst::crypto       thirst::reservoir
@@ -761,7 +762,7 @@ verification of externally fetched code.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.6 command family. Use each command's `--help` for
+The following is the 0.9.7 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -1429,7 +1430,8 @@ Additional target limits:
 - JavaScript supports scalar/array expressions, directly declared functions,
   declarations, assignments, and returns. Unsupported statements and host calls
   fail before emission. Sequence repetition has a 1,000,000-element/code-unit
-  limit; generated `main` display is not full Python value formatting.
+  limit. Standalone compatibility JavaScript retains its own display formatting
+  for `main`. Governed batch runs require explicit `pour` and stdout permission.
 - All targets reject uninitialized strict-mode declarations before emission.
 - `wasm-pyodide` emits an HTML/Pyodide wrapper that retrieves an exact package
   version and checks the expected bundled `utf` Python-source fingerprint before
@@ -1795,7 +1797,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.6-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.7-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -1834,7 +1836,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.6 |
+| Term | Meaning in Thirsty-Lang 0.9.7 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -1950,7 +1952,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.6 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.7 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

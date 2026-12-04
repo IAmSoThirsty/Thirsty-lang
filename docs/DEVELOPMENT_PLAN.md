@@ -292,8 +292,10 @@ flag. Source `core`, `strict`, and `pure` headers retain their language semantic
 without granting ungoverned execution. Pure computation remains usable without
 policy; imports, input/output, and mapped sensitive operations require an
 allowing decision. Standard-library exports must have an explicit classification.
-New projects demonstrate pure calculation under governed metadata, returning a
-value for trusted CLI presentation rather than silently granting output rights.
+New projects demonstrate pure calculation under governed metadata. Governed
+batch launchers retain the final value internally and require an explicit
+stdout operation with policy approval to publish it. The reference REPL keeps
+interactive result display.
 
 Compatibility execution is an explicit trusted-host decision through
 `Interpreter(allow_ungoverned=True)` or disclosed `--unsafe-core`. CLI security
@@ -583,8 +585,9 @@ They need concrete syntax/semantics and tests before being advertised as feature
 The first [stdout shield milestone](DEFENSIVE_COMPARTMENTS.md#running-the-first-milestone)
 ships in 0.9.1 on the reference and Node hosts. Local development adds a durable
 stdout grant ledger shared by both hosts across restarts and independent
-operator stop for new stdout dispatches. Run-generation invalidation,
-required audit under failure and OS isolation remain open.
+operator stop for new stdout dispatches. Trusted operators can replace a generation.
+Both hosts refuse retired-generation grants at dispatch. Required audit
+under failure and OS isolation remain open.
 
 1. **Effect types and capability attenuation.** Local development implements
    [exact function effect bounds](GENERAL_PURPOSE_LANGUAGE.md#function-effect-bounds)
@@ -627,8 +630,13 @@ required audit under failure and OS isolation remain open.
 | Guarded reference reads opened a separate path after policy authorization | Fixed in local development | `thirsty run --path-guard-root DIR` and embedded guards bind `thirst::fs.read_file` to one canonical name across governing frames. Linux and Windows open the regular file through held handles. See `test_confined_file_read.py`. |
 | Guarded reference atomic writes could authorize a different path than they published | Fixed in local development | Both authority checks use the absolute path selected before staging. `test_file_output.py` covers an intervening working-directory change and terminal denial after staging. |
 | Guarded reference source imports could reopen a resolved name after policy approval | Fixed in local development | The importer uses a held regular-file open and checks one captured byte sequence against every active lock. See `test_guarded_source_import.py` for transitive imports, exact-path policy, and changed or conflicting source digests. |
-| Path check and dispatch for other reference filesystem operations | Requires separate follow-up work | Carry the approved path into the legacy writer, metadata, and directory mutations where the operation supports it. |
-| Inferred mixed-action TARL schemas require `within_root` even on requests that have no path | Requires separate follow-up work | Specify how to express this field as optional without widening current policy decisions. The guarded read example matches a canonical `target`. |
+| Reference metadata operations resolved the original path after authorization | Fixed in local development | Guarded `exists` and `list_dir` query the canonical name selected across guarding frames. `test_guarded_file_metadata.py` covers denied roots, missing paths, links, and working-directory changes. |
+| Governed Node lacked file metadata operations | Fixed in local development | Both hosts support `exists` and `list_dir`. Node authorizes exact read targets and returns a Boolean or a bounded list of strings over the private broker pipe. `test_portable_file_metadata.py` covers parity, denials, link refusal, and response limits. |
+| Windows attribute-only directory handles did not prevent renames while listing or publishing | Fixed in local development | The shared adapter requests directory-list access and omits delete sharing when pinning names. Windows tests verify that directory renames fail during listing and atomic output. |
+| Reference in-place writes resolved the original path after authorization | Fixed in local development | Guarded `write_file` opens and validates the selected regular file and checks cancellation before truncation. `test_guarded_legacy_write.py` covers creation, replacement in place, caller restrictions, and refused paths. |
+| Recursive reference mkdir authorized only the final destination | Fixed in local development | Guarded `mkdir` checks all missing ancestors before creation and dispatches each exact name through a verified parent. See `test_guarded_mkdir.py`. |
+| Reference removal could dispatch the original name after authorizing its resolved target | Fixed in local development | Guarded `remove` freezes and authorizes the exact entry name, rejects aliases, and uses a held Windows entry or a Linux held parent for single-entry removal. See `test_guarded_remove.py`. |
+| Mixed-action TARL policies need to distinguish guarded paths from requests without a path | Fixed in local development | `IS_TRUE(within_root)` explicitly permits an absent Boolean field in the derived schema. Direct references keep the required-field contract. Guarded file reads, imports and stdout can share a policy. |
 | Runtime loops, arbitrary allocations, thread pools, DNS/total HTTP elapsed time, and subprocess descendants lack one global execution budget | Requires separate follow-up work | M4 cancellation/resource-accounting API, bounded adapters, process-isolated hostile workload tests. HTTP/process/network/Shadow limits are local, not whole-runtime containment. |
 | Guest writes through aliases of annotated native collections | Fixed for supported reference-interpreter writes in 0.9.1 | The runtime checks annotated elements, keys and values before mutation, including across guest calls and optional wrappers. Direct host mutation is a trusted embedding operation. Portable targets still need conformance tests. |
 | Named functions accepted wrong scalar or nominal types through dynamic calls | Fixed in local development | Reference and governed Node validate supported declared types after argument assembly and after finalizers, even through Any. Reference entry and exit predicates only see checked values. Fountain constructor inputs are checked before field initializers run. |

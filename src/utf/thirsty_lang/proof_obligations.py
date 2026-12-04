@@ -9,6 +9,7 @@ warnings, and build manifests.
 from __future__ import annotations
 
 import hashlib
+from collections.abc import Iterator
 from dataclasses import dataclass, field, fields, is_dataclass
 from typing import Any
 
@@ -280,14 +281,9 @@ def derive_context_schema(policy_text: str) -> DerivedContextSchema:
     """
     policy = PolicyParser.parse(policy_text)
     refs: dict[str, set[str]] = {}
+    optional_booleans: set[str] = set()
+    ordinary_accesses: set[str] = set()
     gaps: list[str] = []
-
-    def add_ref(name: str, kind: str, reason: str = "") -> None:
-        if not name or name in RESERVED_CONTEXT_FIELDS:
-            return
-        refs.setdefault(name, set()).add(kind)
-        if reason:
-            gaps.append(reason)
 
     for rule in policy.rules:
         try:
@@ -295,11 +291,20 @@ def derive_context_schema(policy_text: str) -> DerivedContextSchema:
             parser = SafeExpr(tokens)
             node = parser.parse_expr()
             _infer_node(node, refs, gaps, expected="bool")
+            for field_name, optional in _field_accesses(node):
+                if optional:
+                    optional_booleans.add(field_name)
+                else:
+                    ordinary_accesses.add(field_name)
         except Exception as exc:
             gaps.append(f"rule {rule.source_line or '?'} could not be analyzed: {exc}")
 
     fields_out: list[dict[str, Any]] = []
-    for name, kinds in sorted(refs.items()):
+    for name in sorted(refs.keys() | optional_booleans):
+        required = name in refs or name in ordinary_accesses
+        kinds = refs.get(name, set())
+        if name in optional_booleans:
+            kinds = kinds | {"bool"}
         norm = _normalize_kinds(kinds)
         if norm is None:
             gaps.append(
@@ -311,7 +316,7 @@ def derive_context_schema(policy_text: str) -> DerivedContextSchema:
             {
                 "name": name,
                 "kinds": list(norm),
-                "required": True,
+                "required": required,
             }
         )
 
@@ -362,6 +367,31 @@ def _literal_kind(node: Any) -> str | None:
     if tag == "set":
         return "list"
     return None
+
+
+def _field_accesses(
+    node: Any, bound: frozenset[str] = frozenset()
+) -> Iterator[tuple[str, bool]]:
+    """Find field accesses independently of type inference for enclosing expressions."""
+    if isinstance(node, tuple):
+        tag = node[0]
+        optional = tag == "is_true"
+        name = ".".join(node[1]) if optional else _field_name(node)
+        if name:
+            if name not in RESERVED_CONTEXT_FIELDS and not _is_bound_field(name, bound):
+                yield name, optional
+            return
+        if tag in {"all", "any"}:
+            yield from _field_accesses(node[1], bound)
+            yield from _field_accesses(node[3], bound | {node[2]})
+            return
+        children = node[1:]
+    elif isinstance(node, list):
+        children = node
+    else:
+        return
+    for child in children:
+        yield from _field_accesses(child, bound)
 
 
 def _infer_node(

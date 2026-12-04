@@ -359,8 +359,18 @@ def _make_reservoir_module() -> dict:
 
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
-    from utf.thirsty_lang.file_output import write_file_atomic
-    from utf.thirsty_lang.js_input import file_path_string, open_canonical_input
+    from utf.thirsty_lang.file_output import (
+        create_canonical_directories,
+        remove_canonical_entry,
+        write_canonical_file,
+        write_file_atomic,
+    )
+    from utf.thirsty_lang.js_input import (
+        canonical_exists,
+        file_path_string,
+        list_canonical_directory,
+        open_canonical_input,
+    )
 
     def read_file(
         path: str, max_bytes: int | None = None, *, confined_path: str | None = None
@@ -382,21 +392,64 @@ def _make_fs_module() -> dict:
             raise ValueError("read_file input exceeds max_bytes")
         return data.decode("utf-8")
 
-    def write_file(path: str, data: str) -> int:
+    def write_file(
+        path: str,
+        data: str,
+        *,
+        confined_path: str | None = None,
+        before_write: Callable[[], None] | None = None,
+    ) -> int:
+        if confined_path is not None:
+            return write_canonical_file(confined_path, data, before_write=before_write)
         with open(path, "w") as f:
             return f.write(data)
 
-    def exists(path: str) -> bool:
-        return os.path.exists(path)
+    def exists(path: str, *, confined_path: str | None = None) -> bool:
+        return (
+            canonical_exists(confined_path)
+            if confined_path is not None
+            else os.path.exists(path)
+        )
 
-    def list_dir(path: str) -> list[str]:
-        return os.listdir(path)
+    def list_dir(path: str, *, confined_path: str | None = None) -> list[str]:
+        return (
+            list_canonical_directory(confined_path)
+            if confined_path is not None
+            else os.listdir(path)
+        )
 
-    def mkdir(path: str) -> bool:
+    def mkdir(
+        path: str,
+        *,
+        confined_path: str | None = None,
+        missing: tuple[Path, ...] = (),
+        checkpoint: Callable[[], None] | None = None,
+    ) -> bool:
+        if confined_path is not None:
+            if checkpoint is None:
+                raise ValueError(
+                    "Guarded directory creation requires an execution checkpoint"
+                )
+            return create_canonical_directories(confined_path, missing, checkpoint)
         os.makedirs(path, exist_ok=True)
         return True
 
-    def remove(path: str) -> bool:
+    def remove(
+        path: str,
+        *,
+        confined_path: str | None = None,
+        checkpoint: Callable[[], None] | None = None,
+    ) -> bool:
+        if confined_path is not None:
+            if checkpoint is None:
+                raise ValueError("Guarded removal requires an execution checkpoint")
+            spelling = path.replace(os.altsep, os.sep) if os.altsep else path
+            tail = spelling.rstrip(os.sep).rsplit(os.sep, 1)[-1]
+            if tail in {".", ".."}:
+                raise ValueError("Removal requires a named entry")
+            return remove_canonical_entry(
+                confined_path, checkpoint, directory_only=spelling.endswith(os.sep)
+            )
         if os.path.isfile(path):
             os.remove(path)
             return True

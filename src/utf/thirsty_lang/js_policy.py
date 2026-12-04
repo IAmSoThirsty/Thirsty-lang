@@ -29,8 +29,10 @@ from utf.thirsty_lang.file_output import (
 )
 from utf.thirsty_lang.js_input import (
     READ_TARGETS,
+    canonical_exists,
     environment_key,
     file_parts,
+    list_canonical_directory,
     read_file,
     read_limit,
     text_input,
@@ -54,6 +56,7 @@ _FIELDS = {
     "authority_grants": "list",
 }
 _STATIC_FUNCTIONS = {
+    "IS_TRUE",
     "LOWER",
     "UPPER",
     "LEN",
@@ -88,6 +91,8 @@ class _DelimitedExpression(SafeExpr):
         return ("set", self._arguments("RBRACKET", self.parse_primary))
 
     def _parse_function_body(self, name):
+        if name.upper() == "IS_TRUE":
+            return super()._parse_function_body(name)
         arguments = self._arguments("RPAREN", self.parse_expr)
         arity = 1 if name.upper() in {"LOWER", "UPPER", "LEN"} else 2
         if len(arguments) != arity:
@@ -222,6 +227,7 @@ def _serve(
         action, target = "write", "stdout"
         operation_module = None
         parts: tuple[str, ...] = ()
+        metadata_path = ""
         limit = 0
         env_key = fallback = ""
         if op == "write":
@@ -260,10 +266,15 @@ def _serve(
                 parts = file_parts(request["value"])
                 limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
-            else:
+            elif op == "read-env":
                 env_key = environment_key(request["value"])
                 fallback = text_input(request["fallback"])
                 target = prefix + env_key
+            else:
+                name = request["value"]
+                parts = () if name == "." else file_parts(name)
+                metadata_path = str(Path.cwd().joinpath(*parts))
+                target = prefix + name
         elif op == "write-file":
             try:
                 relative = "/".join(output_parts(request["value"]))
@@ -332,12 +343,16 @@ def _serve(
                 return GUEST_OPERATION_FAILED
         elif op in READ_TARGETS:
             try:
-                data = (
-                    read_file(parts, limit)
-                    if op == "read-file"
-                    else os.environ.get(env_key, fallback)
-                )
-                output = json.dumps(text_input(data), ensure_ascii=True).encode("ascii")
+                data: str | bool | list[str]
+                if op == "read-file":
+                    data = text_input(read_file(parts, limit))
+                elif op == "read-env":
+                    data = text_input(os.environ.get(env_key, fallback))
+                elif op == "file-exists":
+                    data = canonical_exists(metadata_path)
+                else:
+                    data = list_canonical_directory(metadata_path, bounded=True)
+                output = json.dumps(data, ensure_ascii=True).encode("ascii")
             except (OSError, ValueError):
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED

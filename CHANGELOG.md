@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.7] - 2026-12-04
+
+Development commits 51–60 after 0.9.1, ending at `09006ea7b4a9f1bb4fc4a5e507b3ccf70cf85b2d`. Local release tag `pypi-v0.9.7`.
+
+- Bind guarded metadata to its authorized file path (`1750b73c53b0`)
+- Bind guarded in-place writes to their authorized destination (`1e07892821b6`)
+- Add governed file metadata to Node (`f9851d09b2cd`)
+- Authorize each directory in guarded recursive mkdir (`949faf3cf97a`)
+- Bind guarded removal to the authorized directory entry (`3ec3930e137d`)
+- Require explicit stdout in governed batch runs (`c0e3aae81b48`)
+- Add explicit optional Boolean checks to TARL (`eea8647170fe`)
+- Analyze optional Boolean TARL policies (`48bc6f98faed`)
+- Report Node shield transport failures (`2086fcdddd0a`)
+- Bind shield grants to recoverable run generations (`09006ea7b4a9`)
+
 ## [0.9.6] - 2026-12-04
 
 Development commits 41–50 after 0.9.1, ending at `68c8e80bc5fd78d8efb9bbd9054e321ca2e36343`. Local release tag `pypi-v0.9.6`.

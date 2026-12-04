@@ -26,7 +26,12 @@ class ShieldDenied(Exception):
     """The supervisor refused an operation or cannot confirm its publication."""
 
 
-def _grant_prefix(source: str, site: tuple[int, int]) -> str:
+def _grant_prefix(
+    source: str,
+    site: tuple[int, int],
+    run_id: str | None = None,
+    generation: str | None = None,
+) -> str:
     if (
         type(source) is not str
         or type(site) is not tuple
@@ -36,7 +41,10 @@ def _grant_prefix(source: str, site: tuple[int, int]) -> str:
         raise ValueError("shield requires source text and a one-based line and column")
     normalized = source.replace("\r\n", "\n").replace("\r", "\n").encode("utf-8")
     digest = hashlib.sha256(normalized).hexdigest()
-    return f"shield:v1:write:stdout:{digest}:{site[0]}:{site[1]}:"
+    site_binding = f"{digest}:{site[0]}:{site[1]}:"
+    if generation is not None:
+        return f"shield:v2:write:stdout:{site_binding}{run_id}:{generation}:"
+    return f"shield:v1:write:stdout:{site_binding}"
 
 
 def _record(text: str) -> bytes:
@@ -48,9 +56,20 @@ def _record(text: str) -> bytes:
     return record
 
 
-def stdout_grant(source: str, site: tuple[int, int], text: str) -> str:
-    """Construct the scope for the issuer to sign, including the final LF."""
-    return _grant_prefix(source, site) + hashlib.sha256(_record(text)).hexdigest()
+def stdout_grant(
+    source: str,
+    site: tuple[int, int],
+    text: str,
+    *,
+    run_id: str | None = None,
+    generation: str | None = None,
+) -> str:
+    """Construct the signed scope for the record, including its final LF."""
+    if run_id is not None and generation is None:
+        raise ShieldDenied("a run-bound stdout grant requires a shield generation")
+    _validate_run_binding(run_id, generation)
+    prefix = _grant_prefix(source, site, run_id, generation)
+    return prefix + hashlib.sha256(_record(text)).hexdigest()
 
 
 def _state_directory(state_dir: str | Path | None) -> Path:
@@ -66,6 +85,20 @@ def _state_directory(state_dir: str | Path | None) -> Path:
 def _validate_run_id(run_id: str) -> None:
     if type(run_id) is not str or not re.fullmatch("[0-9a-f]{32}", run_id):
         raise ShieldDenied("shield run ID must be 32 lowercase hexadecimal digits")
+
+
+def _validate_generation(generation: str) -> None:
+    if type(generation) is not str or not re.fullmatch("[0-9a-f]{32}", generation):
+        raise ShieldDenied("shield generation must be 32 lowercase hexadecimal digits")
+
+
+def _validate_run_binding(run_id: str | None, generation: str | None) -> None:
+    if run_id is not None:
+        _validate_run_id(run_id)
+    if generation is not None:
+        if run_id is None:
+            raise ShieldDenied("a shield generation requires a shield run ID")
+        _validate_generation(generation)
 
 
 @contextmanager
@@ -89,8 +122,19 @@ def _ledger_transaction(directory: Path) -> Iterator[sqlite3.Connection]:
             db.execute(
                 "CREATE TABLE stopped_runs (run_id TEXT PRIMARY KEY) WITHOUT ROWID"
             )
-            db.execute("PRAGMA user_version = 1")
-        elif version != 1:
+        if version in (0, 1):
+            db.execute(
+                "CREATE TABLE run_generations ("
+                "run_id TEXT NOT NULL, generation TEXT NOT NULL, "
+                "previous_generation TEXT, active INTEGER NOT NULL CHECK (active IN (0, 1)), "
+                "PRIMARY KEY (run_id, generation)) WITHOUT ROWID"
+            )
+            db.execute(
+                "CREATE UNIQUE INDEX active_run_generation "
+                "ON run_generations(run_id) WHERE active = 1"
+            )
+            db.execute("PRAGMA user_version = 2")
+        elif version != 2:
             raise ShieldDenied("unsupported shield ledger schema")
         yield db
 
@@ -111,19 +155,79 @@ def stop_shield_run(run_id: str, *, state_dir: str | Path | None = None) -> None
         ) from exc
 
 
+def _require_unstopped(db: sqlite3.Connection, run_id: str) -> None:
+    if db.execute("SELECT 1 FROM stopped_runs WHERE run_id = ?", (run_id,)).fetchone():
+        raise ShieldDenied("shield run stopped by operator")
+
+
+def _active_generation(
+    db: sqlite3.Connection, run_id: str
+) -> tuple[str, str | None] | None:
+    return db.execute(
+        "SELECT generation, previous_generation FROM run_generations "
+        "WHERE run_id = ? AND active = 1",
+        (run_id,),
+    ).fetchone()
+
+
+def renew_shield_run(
+    run_id: str,
+    generation: str,
+    *,
+    previous: str | None = None,
+    state_dir: str | Path | None = None,
+) -> None:
+    """Register or replace the active generation for a trusted operator."""
+    _validate_run_id(run_id)
+    _validate_generation(generation)
+    if previous is not None:
+        _validate_generation(previous)
+    if generation == previous:
+        raise ShieldDenied("renewal requires a distinct shield generation")
+
+    try:
+        with _ledger_transaction(_state_directory(state_dir)) as db:
+            _require_unstopped(db, run_id)
+            active = _active_generation(db, run_id)
+            if active == (generation, previous):
+                return
+            current = active[0] if active is not None else None
+            if previous != current:
+                raise ShieldDenied(
+                    "shield renewal does not match the active generation"
+                )
+            db.execute(
+                "UPDATE run_generations SET active = 0 WHERE run_id = ? AND active = 1",
+                (run_id,),
+            )
+            cursor = db.execute(
+                "INSERT INTO run_generations (run_id, generation, previous_generation, active) "
+                "VALUES (?, ?, ?, 1) ON CONFLICT(run_id, generation) DO NOTHING",
+                (run_id, generation, previous),
+            )
+            if cursor.rowcount != 1:
+                raise ShieldDenied("a retired shield generation cannot be reactivated")
+    except (OSError, sqlite3.Error) as exc:
+        raise ShieldDenied(
+            "shield ledger unavailable; generation renewal unconfirmed"
+        ) from exc
+
+
 @contextmanager
 def _reserve_grant(
-    directory: Path, spend_id: bytes, run_id: str | None = None
+    directory: Path,
+    spend_id: bytes,
+    run_id: str | None = None,
+    generation: str | None = None,
 ) -> Iterator[bool]:
-    """Serialize the stop check and unique spend with the operator stop."""
+    """Order the generation and stop checks with the durable spend."""
     with _ledger_transaction(directory) as db:
-        if (
-            run_id is not None
-            and db.execute(
-                "SELECT 1 FROM stopped_runs WHERE run_id = ?", (run_id,)
-            ).fetchone()
-        ):
-            raise ShieldDenied("shield run stopped by operator")
+        if run_id is not None:
+            _require_unstopped(db, run_id)
+            active = _active_generation(db, run_id)
+            current = active[0] if active is not None else None
+            if current != generation:
+                raise ShieldDenied("shield run generation is no longer active")
         cursor = db.execute(
             "INSERT INTO spent_stdout (spend_id) VALUES (?) "
             "ON CONFLICT(spend_id) DO NOTHING",
@@ -157,6 +261,7 @@ class _SharedRun:
     policy_refusal_limit: int | None
     state_dir: Path
     run_id: str | None
+    generation: str | None
     policy_refusals: int = 0
     lock: Lock = field(default_factory=Lock)
     stopped: bool = False
@@ -180,6 +285,7 @@ class ShieldRun:
         policy_refusal_limit: int | None = None,
         state_dir: str | Path | None = None,
         run_id: str | None = None,
+        generation: str | None = None,
     ) -> None:
         if policy_refusal_limit is not None and (
             type(policy_refusal_limit) is not int
@@ -188,15 +294,15 @@ class ShieldRun:
             raise ValueError(
                 "policy_refusal_limit must be a positive signed 64-bit integer"
             )
-        if run_id is not None:
-            _validate_run_id(run_id)
+        _validate_run_binding(run_id, generation)
         self._shared = _SharedRun(
-            _grant_prefix(source, site),
+            _grant_prefix(source, site, run_id, generation),
             authority if AuthorityVerifier.is_verified(authority) else None,
             sink,
             policy_refusal_limit,
             _state_directory(state_dir),
             run_id,
+            generation,
         )
         self._lineage = _Lineage()
 
@@ -222,7 +328,10 @@ class ShieldRun:
             )
 
     def matches(self, source: str, site: tuple[int, int]) -> bool:
-        return self._shared.prefix == _grant_prefix(source, site)
+        state = self._shared
+        return state.prefix == _grant_prefix(
+            source, site, state.run_id, state.generation
+        )
 
     def derive(self) -> ShieldRun:
         if self._lineage.depth >= _MAX_LINEAGE_DEPTH:
@@ -321,7 +430,9 @@ class ShieldRun:
         try:
             # Wait for the database writer without holding the run or issuer lock.
             # A refused handoff rolls back the provisional debit.
-            with _reserve_grant(state.state_dir, spend_id, state.run_id) as fresh:
+            with _reserve_grant(
+                state.state_dir, spend_id, state.run_id, state.generation
+            ) as fresh:
                 with state.lock:
                     self._require_live(grant)
                     if not fresh:

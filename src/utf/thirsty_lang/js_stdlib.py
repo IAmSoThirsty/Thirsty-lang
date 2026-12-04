@@ -25,7 +25,7 @@ NODE_MODULES = (
     UNFOLD_MODULE,
     "thirst::collections",
     "thirst::json",
-    *(module for module, _ in READ_TARGETS.values()),
+    *dict.fromkeys(module for module, _ in READ_TARGETS.values()),
 )
 NODE_BUILTINS = {"length": "__length", "size": "__length", "push": "__push"}
 JSON_TEXT_LIMIT = 1_048_576
@@ -467,16 +467,23 @@ function __readInput(op, fields) {
   if (__pure) throw new Error('Input effects are not allowed in a pure module');
   return __broker(op, fields);
 }
+function __inputPath(path) {
+  if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096) {
+    throw new TypeError('Expected a relative file path');
+  }
+  return path;
+}
 function __files() {
   return new Map([['read_file', __stdlibFunction((path, limit = BigInt(__inputLimit)) => {
-    if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096) {
-      throw new TypeError('Expected a relative file path');
-    }
+    __inputPath(path);
     if (typeof limit !== 'bigint' || limit < 0n || limit > BigInt(__inputLimit)) {
       throw new RangeError('File read limit must be an integer from 0 to 1048576');
     }
     return __readInput('read-file', {value: path, limit: Number(limit)});
-  }, 1, 2)], ['write_file_atomic', __stdlibFunction((path, text) => {
+  }, 1, 2)],
+  ['exists', __stdlibFunction(path => __readInput('file-exists', {value: __inputPath(path)}), 1)],
+  ['list_dir', __stdlibFunction(path => __readInput('list-directory', {value: __inputPath(path)}), 1)],
+  ['write_file_atomic', __stdlibFunction((path, text) => {
     if (__pure) throw new Error('Output effects are not allowed in a pure module');
     if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096 ||
         typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > __inputLimit) {

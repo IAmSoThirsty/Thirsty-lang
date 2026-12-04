@@ -68,10 +68,12 @@ audit, or an explicit governed request. Stronger source/caller restrictions
 still apply. `--thirst-level core` by itself does not opt out.
 
 `thirsty new project` creates governed source and matching project metadata.
-Its example returns a computed value for trusted CLI presentation, without
-granting guest output capability. This distinction also applies to REPL result
-display. Policies, authenticated credentials, proof signers, and required audit
-archives remain explicit host configuration, not silently provisioned privileges.
+Its calculation runs with empty stdout. To publish the result, make the last
+line `pour main` and supply a policy allowing `write` on `stdout`. Reference
+and Node batch runs both require an explicit effect to publish guest values.
+The REPL echoes the final value for the interactive operator. Policies,
+authenticated credentials, proof signers, and required audit archives are
+explicit host configuration.
 
 Lexical and parser failures retain failure provenance and cannot become a
 successful partial program, including in explicit compatibility execution.
@@ -837,12 +839,122 @@ all guarded frames. On Linux and Windows, `read_file` then opens that name
 through held directory handles, refuses links during the open, and reads the
 regular file through its held handle. The example caps the input at 1 MiB.
 Concurrent writers can still change the file's contents. Atomic output uses a
-held parent directory. The remaining reference filesystem operations use the
-path guard's canonical check before dispatch.
+held parent directory. Directory creation and removal also use held
+filesystem handles.
 
-For a mixed-action policy with an automatically derived context schema,
-use the canonical `target` condition above. Referencing `within_root` makes
-that field required even for operations like imports that do not supply it.
+A mixed-action policy can authorize both guarded reads and operations without
+a path. For the reference host, a policy can use the root check directly:
+
+```tarl
+when action == "read" and IS_TRUE(within_root) => ALLOW
+when action == "import" and target == "thirst::fs" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+Run with `--path-guard-root inputs` to bind the host’s root check to the input
+directory. `IS_TRUE(field)` matches only a present Boolean true. An absent
+field and a Boolean false both return false. Invalid types and conflicting
+context representations fail closed. A derived schema marks the field optional
+when all its uses are through `IS_TRUE`; a direct reference such as
+`within_root == true` makes it required. A policy can also match a canonical
+`target` to limit reads to one file. Governed Node accepts the predicate for
+its supported Boolean policy fields, such as `authority_authenticated`.
+
+TARL can check coverage, unreachable rules, conflicts, equivalence, and
+refinement for standalone policies that use `IS_TRUE` with Boolean and
+string conditions. It considers missing, true, false, and wrong-type
+fields. Coverage, reachability, and conflicts use contexts accepted by
+the derived schema. Comparisons also account for contexts denied during
+schema validation. Counterexamples use nested JSON-compatible values.
+String tests can compare a field to a literal or test membership in a
+literal list. Time-dependent rules, policy composition, and conditions
+outside the supported fragment report analysis as unavailable. The same
+happens when the number of context classes exceeds the analysis budget.
+
+## Guarded file and directory metadata
+
+Save this example as `metadata.thirsty`. It prints the entry name when
+`inputs` contains only `approved.txt`.
+
+```thirsty
+import "thirst::fs" as fs
+thirsty (fs.exists("inputs/approved.txt")) {
+    pour fs.list_dir("inputs")[0]
+}
+```
+
+With `thirsty run metadata.thirsty --policy metadata.tarl --path-guard-root inputs`,
+allow the `thirst::fs` import, `write` on `stdout`, and `read` on the
+canonical absolute names of both the directory and the file.
+
+On Linux and Windows, these operations use the approved name through held
+handles. The Linux host lists through an open directory descriptor. The
+Windows host keeps the directory and its ancestors pinned while listing and
+needs OS list access to those directories. `exists` returns false if the
+entry is missing or the OS denies opening it. A policy denial still stops
+the operation. `list_dir` returns entry names in
+filesystem order and does not open the listed children.
+
+The same program runs on governed Node after
+`thirsty build metadata.thirsty --target js --policy metadata.tarl` and
+`thirsty run-js metadata.js --policy metadata.tarl --authority reporter`.
+For Node, use the exact read targets `thirst::fs.exists:inputs/approved.txt`
+and `thirst::fs.list_dir:inputs`. A single policy can include the guarded
+reference and Node targets. Both hosts still require the import and output
+permissions. Declared Node effect bounds also match the exact read targets.
+
+On governed Node, paths are relative to the launch directory. A single
+`.` selects that directory. Links encountered during opening are refused.
+Each listing is limited to 4,096 entries and 1 MiB of UTF-8 filename bytes.
+Exceeding either limit fails the operation with no partial listing.
+
+## Guarded directory creation
+
+With an existing `outputs` directory, save this program as `create.thirsty`.
+
+```thirsty
+import "thirst::fs" as fs
+fs.mkdir("outputs/reports/daily")
+```
+
+Run it with `thirsty run create.thirsty --policy mkdir.tarl --path-guard-root outputs`.
+In `mkdir.tarl`, allow the `thirst::fs` import and allow `write` on the
+canonical absolute path of `outputs/reports/daily`. If `outputs/reports`
+is missing, also allow `write` on its canonical absolute path. Every
+active path guard and policy must approve each newly created directory.
+The reference host checks all of those permissions before the first
+creation. Repeating the call on an existing directory succeeds.
+
+Linux creates each directory relative to a held parent descriptor. Windows
+pins the parent directory chain and requires OS list access to those
+directories. The host checks for cancellation before each creation.
+A cancellation or an OS error during execution can leave earlier,
+authorized directories in place.
+
+## Guarded removal
+
+With a disposable file at `outputs/temporary.txt`, save this program as
+`remove.thirsty`.
+
+```thirsty
+import "thirst::fs" as fs
+fs.remove("outputs/temporary.txt")
+```
+
+Run it with `thirsty run remove.thirsty --policy remove.tarl --path-guard-root outputs`.
+In `remove.tarl`, allow the `thirst::fs` import and allow `write` on the
+canonical absolute path of `outputs/temporary.txt`. Guarded removal accepts
+a regular file or an empty directory and returns false for an absent
+name. The guard refuses symlink aliases, nonempty directories, and a
+destination ending in `.` or `..`. A trailing slash requires a directory.
+
+On Windows, removal uses the verified entry handle and requires OS list
+access on the parent chain. On Linux, the host checks the held entry and
+removes its name relative to the held parent directory. The Linux system
+call does not follow the final name as a link. A concurrent replacement
+at that same name after the final check can change which entry the kernel
+removes. The host checks for cancellation before dispatch on both platforms.
 
 ## Network operations
 
@@ -1528,6 +1640,30 @@ Format decimals as text before writing JSON or passing a decimal value to a
 TARL context. The import requires an `import thirst::decimal` policy grant.
 Arithmetic has no ambient effects, so pure modules can perform it.
 
+### Guarded in-place text output
+
+This reference-host program writes a report in an existing `outputs` directory.
+
+```thirsty
+import "thirst::fs" as fs
+fs.write_file("outputs/report.txt", "verified report")
+```
+
+With `thirsty run save.thirsty --policy save.tarl --path-guard-root outputs`,
+allow the `thirst::fs` import and `write` on the destination's canonical
+absolute path. The guarded writer opens that name through held handles on
+Linux and Windows. It checks the opened file before truncating it, refuses
+links encountered during the open, and creates a new regular file when the
+destination is missing. Windows needs OS list access on the containing
+directory and its ancestors.
+
+`write_file` uses the host's text encoding and newline translation, returns
+the character count, and rewrites an existing regular file in place. A
+cancellation observed before truncation preserves existing bytes. Opening
+a missing destination creates a file, so a later cancellation can leave it
+empty. A write already in progress can finish or leave partial output. Use
+`write_file_atomic` when readers need to see a complete publication.
+
 ### Atomic file output
 
 On the reference and Node hosts, `thirst::fs.write_file_atomic(path, text)`
@@ -1564,6 +1700,8 @@ overwrite the winner. Replacements of the same existing name publish one
 complete file at a time.
 
 Use a host-owned directory on a supported Linux or Windows local filesystem.
+Windows also needs OS list access to the output directory and its ancestors
+to keep those names pinned during publication.
 Publication installs a new file with its own metadata. Linux staging uses
 owner-only permissions, and Windows staging inherits the directory ACL.
 Restrict access to the containing directory to the writer and intended
@@ -1697,8 +1835,11 @@ including aliases reached through arguments or returns. Invalid values leave the
 target and its attached constraints intact. List indices retain the reference rules
 for negative offsets and bounds. Dictionaries reject duplicate literal keys,
 non-string keys and reads of missing entries. Other container annotations and
-unmodeled effects are rejected at build time. Rebuild existing Node artifacts after
-upgrading the compiler so their runtime matches the installed launcher.
+unmodeled effects are rejected at build time. Rebuild existing governed Node
+artifacts after upgrading the compiler so their runtime matches the installed
+launcher. To preserve intentional output from a program that relied on
+automatic `main` display, add `pour main` and keep the `write stdout` permission.
+The governed manifest records `implicit_main_output: false`.
 
 The compatibility JS, LLVM and Pyodide targets require the explicit loss flag
 and store the disclosure before executable output.
@@ -1709,8 +1850,8 @@ headerless/Core input; a governed declaration still requires governance and
 denies effects without policy. The manifest records the opt-out request and
 the artifact's effective governance separately. A manifest may remain after a
 later build failure; it does not certify successful artifact production.
-JS sequence repetition is capped at 1,000,000 elements or UTF-16 code units;
-its generated `main` display is not a complete Python formatting contract.
+JS sequence repetition is capped at 1,000,000 elements or UTF-16 code units.
+Standalone compatibility JS retains its own formatting for generated `main` output.
 Pyodide pins the package version and checks all bundled `utf` Python source
 files before importing the language. This fingerprint excludes the Python ABI,
 native libraries, and downloaded dependencies. A wheel with different source is

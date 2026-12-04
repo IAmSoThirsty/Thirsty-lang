@@ -11,8 +11,8 @@ or via the console_scripts entry point:
 Capabilities:
   - Full text-document sync
   - Syntax diagnostics (parse/tokenizer errors per rule)
-  - Dead-rule warnings (requires z3-solver; falls back silently)
-  - Coverage-gap hints (requires z3-solver)
+  - Dead-rule warnings from supported policy analyses
+  - Coverage-gap hints from supported policy analyses
   - Hover: rule verdict + condition at cursor position
   - Definition: jump to EXTENDS/RESTRICTS parent or INCLUDE file target
 """
@@ -24,12 +24,13 @@ import json
 import logging
 import sys
 import threading
+from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 
 try:
     PACKAGE_VERSION = version("thirsty-lang")
 except PackageNotFoundError:  # source checkout before installation
-    PACKAGE_VERSION = "0.9.6"
+    PACKAGE_VERSION = "0.9.7"
 
 log = logging.getLogger(__name__)
 
@@ -276,7 +277,7 @@ class TarlLanguageServer:
 
     def validate(self, text: str) -> list[dict]:
         """
-        Synchronous combined validation — syntax + Z3 (if available).
+        Run syntax checks and any available policy analysis synchronously.
 
         Used by tests and callers that need a single blocking result.
         The LSP server itself uses the split async path in
@@ -322,7 +323,7 @@ class TarlLanguageServer:
         return diags
 
     def _z3_diags(self, text: str) -> list[dict]:
-        """Slow optional pass: Z3-backed dead-rule and coverage analysis."""
+        """Analyze dead rules and coverage when the policy can be modeled."""
         from utf.tarl.core import PolicyParser
         from utf.tarl.spec import TarlPolicy
 
@@ -340,9 +341,11 @@ class TarlLanguageServer:
             try:
                 from utf.tarl.analyzer import PolicyAnalyzer
 
-                shadows = PolicyAnalyzer(item).check_shadows()
+                # parse_all provides rule spans but retains only the header as source.
+                analyzer = PolicyAnalyzer(replace(item, source=str(item)))
+                shadows = analyzer.check_shadows()
                 for sh in shadows.shadows:
-                    rule = item.rules[sh.shadowed_index]
+                    rule = item.rules[sh.rule_index]
                     li = max(0, rule.source_line - 1)
                     raw = doc_lines[li] if li < len(doc_lines) else ""
                     diags.append(
@@ -351,29 +354,21 @@ class TarlLanguageServer:
                             0,
                             li,
                             len(raw),
-                            (
-                                f"Dead rule: shadowed by rule"
-                                f" #{sh.shadowing_index} and can never match"
-                            ),
+                            f"Dead rule: {sh.description}",
                             severity=2,
                         )
                     )
 
-                cov = PolicyAnalyzer(item).check_coverage()
-                if not cov.passed:
-                    diags.append(
-                        _diagnostic(
-                            0,
-                            0,
-                            0,
-                            0,
-                            (
-                                f"Coverage gap: {len(cov.gaps)} context region(s)"
-                                f" fall through to DEFAULT_DENY"
-                            ),
-                            severity=4,
+                cov = analyzer.check_coverage()
+                if cov.available and not cov.passed:
+                    message = f"Coverage: {cov.message}"
+                    if cov.gaps:
+                        message = (
+                            f"Coverage gap: {len(cov.gaps)} context region(s)"
+                            f" fall through to DEFAULT_DENY"
                         )
-                    )
+                    diags.append(_diagnostic(0, 0, 0, 0, message, severity=4))
+
             except (ImportError, Exception):
                 pass
 

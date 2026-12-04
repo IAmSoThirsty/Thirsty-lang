@@ -9,11 +9,11 @@ Robotics and swarm implementation are deferred while the language foundation
 and its verification take priority. The plan identifies implemented work,
 compatibility changes, and remaining milestones.
 
-**Version 0.9.6** requires governance by default. Pure calculations can run
+**Version 0.9.7** requires governance by default. Pure calculations can run
 immediately. Programs that print, read files, or import modules need an allowing
 TARL policy and the required host authority. The reference interpreter and the
 installed Node host also support a one-use signed stdout shield.
-[Changes in 0.9.6](CHANGELOG.md#096---2026-12-04) · [Shield example](docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
+[Changes in 0.9.7](CHANGELOG.md#097---2026-12-04) · [Shield example](docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
 
 ```text
   source  →  verdict  →  proof  →  audit  →  governed effect
@@ -78,22 +78,22 @@ At mediated execution boundaries:
 
 ## Install
 
-Install the 0.9.6 release wheel from its local directory.
+Install the 0.9.7 release wheel from its local directory.
 
 ```bash
-python -m pip install ./thirsty_lang-0.9.6-py3-none-any.whl
+python -m pip install ./thirsty_lang-0.9.7-py3-none-any.whl
 ```
 
 To inspect and install the release source from this repository:
 
 ```bash
-git switch --detach pypi-v0.9.6
+git switch --detach pypi-v0.9.7
 python -m pip install .
 ```
 
 ## Canonical Manual
 
-Read the [0.9.6 manual source](docs/THIRSTY_LANG_UTF_101.md) or open the [0.9.6 PDF](output/pdf/Thirsty-Lang-UTF-101.pdf). The wheel installs the same PDF. To print its local path from the installed environment:
+Read the [0.9.7 manual source](docs/THIRSTY_LANG_UTF_101.md) or open the [0.9.7 PDF](output/pdf/Thirsty-Lang-UTF-101.pdf). The wheel installs the same PDF. To print its local path from the installed environment:
 
 ```bash
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
@@ -120,12 +120,10 @@ message
 thirsty run hello.thirsty
 ```
 
-The final expression returns a value for the trusted CLI to display. This host
-presentation does not grant the program a `write` capability. `pour message`
-instead requests `write` to `stdout` and needs an explicit policy, for example
-`when action == "write" and target == "stdout" => ALLOW` in a `.tarl` file
-passed with `--policy`. Imports require their own permission before a module
-is exposed; allowing an import does not allow its sensitive operations.
+This calculation completes with empty stdout. To publish the message, change
+the final line to `pour message` and pass `--policy stdout.tarl` with a rule
+such as `when action == "write" and target == "stdout" => ALLOW`. Imports and
+their sensitive operations require separate permissions.
 
 `thirsty new project` uses the same governed computation-only pattern. Trusted
 hosts can deliberately choose compatibility execution with `--unsafe-core`,

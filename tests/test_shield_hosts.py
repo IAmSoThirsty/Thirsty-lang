@@ -44,13 +44,25 @@ TWICE = module('pour "ready"', 'pour "ready"')
 SURRENDER = module("surrender()", 'pour "ready"')
 
 
-def signed(source=READY, site=SITE, text="ready", *, now=None, ttl=300):
+def signed(
+    source=READY,
+    site=SITE,
+    text="ready",
+    *,
+    now=None,
+    ttl=300,
+    run_id=None,
+    generation=None,
+):
     issuer = AuthorityIssuer("local-issuer", Ed25519PrivateKey.generate())
     verifier = AuthorityVerifier().add_ed25519_key(
         issuer.key_id, issuer.public_key_bytes()
     )
     claim = issuer.issue(
-        "status-worker", [stdout_grant(source, site, text)], ttl_seconds=ttl, now=now
+        "status-worker",
+        [stdout_grant(source, site, text, run_id=run_id, generation=generation)],
+        ttl_seconds=ttl,
+        now=now,
     )
     result = verifier.verify(claim, now=now)
     assert result.valid and result.authority is not None
@@ -97,6 +109,84 @@ def test_cli_run_id_requires_a_shield(host, tmp_path, monkeypatch, capfd):
     assert output.out == ""
     assert "--shield-run-id requires a shield module" in output.err
 
+
+
+@pytest.mark.parametrize(
+    ("fault", "diagnostic"),
+    [
+        ("start", "could not start the Node shield worker"),
+        ("exit", "Node shield worker exited with status 17"),
+        ("deadline", "Node shield worker exceeded its execution deadline"),
+        ("frame", "invalid Node shield request header"),
+    ],
+)
+def test_node_transport_failure_is_reported_without_worker_output(
+    fault, diagnostic, tmp_path, monkeypatch, capfd
+):
+    if shutil.which("node") is None:
+        pytest.skip("Node.js is required for the shield transport")
+    path = tmp_path / "status.thirsty"
+    path.write_text(READY, encoding="utf-8")
+    policy = tmp_path / "stdout.tarl"
+    policy.write_text(ALLOW, encoding="utf-8")
+    tree, source = cli._checked_build_source(path)
+    artifact = path.with_suffix(".js")
+    artifact.write_bytes(cli._compile_governed_js(tree, source, ALLOW).encode())
+
+    bootstrap, separator, _ = shield_node._BOOTSTRAP.partition(
+        "new (require('node:module').Module)"
+    )
+    assert separator
+    if fault == "start":
+
+        def fail_start(*args, **kwargs):
+            raise OSError("fixture-only host error")
+
+        monkeypatch.setattr(shield_node.subprocess, "Popen", fail_start)
+    elif fault == "exit":
+        monkeypatch.setattr(
+            shield_node,
+            "_BOOTSTRAP",
+            bootstrap + "fs.writeSync(2, 'fixture-only worker stderr'); process.exit(17)",
+        )
+    elif fault == "deadline":
+
+        class ExpiredTimer:
+            def __init__(self, seconds, function):
+                self.function = function
+
+            def start(self):
+                self.function()
+
+            def cancel(self):
+                pass
+
+            def join(self):
+                pass
+
+        monkeypatch.setattr(shield_node, "Timer", ExpiredTimer)
+    else:
+        monkeypatch.setattr(
+            shield_node,
+            "_BOOTSTRAP",
+            bootstrap + "fs.writeSync(1, Buffer.from([255, 0, 0]))",
+        )
+
+    monkeypatch.setattr(
+        sys, "argv", ["thirsty", "run-js", str(artifact), "--policy", str(policy)]
+    )
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 1
+    output = capfd.readouterr()
+    assert output.out == ""
+    assert output.err == f"Node shield transport error: {diagnostic}\n"
+
+    authority, _ = signed()
+    with ShieldRun(READY, SITE, authority, io.BytesIO()) as handle:
+        assert js_host.run_shield(artifact, ALLOW, handle) == 1
+        assert handle.outcome == "unused"
+    assert capfd.readouterr() == ("", "")
 
 @pytest.fixture
 def host_program(tmp_path):
@@ -145,10 +235,10 @@ def prepare(request, host_program):
     return partial(host_program, request.param)
 
 
-def stop_from_operator_process(run_id):
+def run_operator(*arguments):
     source = Path(__file__).resolve().parents[1] / "src"
     result = subprocess.run(
-        [sys.executable, "-m", "utf.thirsty_lang.cli", "shield-stop", run_id],
+        [sys.executable, "-m", "utf.thirsty_lang.cli", *arguments],
         env={**os.environ, "PYTHONPATH": str(source)},
         capture_output=True,
         timeout=20,
@@ -300,11 +390,18 @@ def test_surrender_leaves_sibling_eligible(prepare):
     assert sink.getvalue() == b"ready\n"
 
 
-@pytest.mark.parametrize("cause", ["operator", "policy", "operator_process"])
+@pytest.mark.parametrize(
+    "cause", ["operator", "policy", "operator_process", "renew_process"]
+)
 def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
     execute = prepare(READY)
-    authority, _ = signed()
-    run_id = uuid4().hex if cause == "operator_process" else None
+    run_id = uuid4().hex if cause in {"operator_process", "renew_process"} else None
+    generation = uuid4().hex if cause == "renew_process" else None
+    if generation is not None:
+        run_operator("shield-renew", run_id, generation)
+    authority, _ = signed(
+        run_id=run_id if generation is not None else None, generation=generation
+    )
     checked = threading.Event()
     release = threading.Event()
     dispatch = ShieldRun.dispatch
@@ -322,7 +419,13 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
     sink = io.BytesIO()
     with (
         ShieldRun(
-            READY, SITE, authority, sink, policy_refusal_limit=1, run_id=run_id
+            READY,
+            SITE,
+            authority,
+            sink,
+            policy_refusal_limit=1,
+            run_id=run_id,
+            generation=generation,
         ) as run,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
@@ -332,7 +435,11 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
                 timeout=30
             ), "worker never reached the authorized handoff"
             if cause == "operator_process":
-                stop_from_operator_process(run_id)
+                run_operator("shield-stop", run_id)
+            elif cause == "renew_process":
+                run_operator(
+                    "shield-renew", run_id, uuid4().hex, "--previous", generation
+                )
             elif cause == "operator":
                 pool.submit(run.stop).result(timeout=10)
             else:
@@ -341,7 +448,7 @@ def test_stop_after_authorization_before_handoff(prepare, monkeypatch, cause):
                         timeout=10
                     )
             status = run.snapshot()
-            assert status.stopped == (cause != "operator_process")
+            assert status.stopped == (cause in {"operator", "policy"})
             assert status.outcome == "unused"
             assert status.policy_refusals == int(cause == "policy")
         finally:
@@ -358,11 +465,18 @@ def change_issuer(verifier, operation):
         verifier.add_ed25519_key(replacement.key_id, replacement.public_key_bytes())
 
 
-@pytest.mark.parametrize("operation", ["stop", "revoke", "rotate", "operator_process"])
+@pytest.mark.parametrize(
+    "operation", ["stop", "revoke", "rotate", "operator_process", "renew_process"]
+)
 def test_revocation_acknowledges_in_flight_write(prepare, operation):
     execute = prepare(READY)
-    authority, verifier = signed()
-    run_id = uuid4().hex if operation == "operator_process" else None
+    run_id = uuid4().hex if operation in {"operator_process", "renew_process"} else None
+    generation = uuid4().hex if operation == "renew_process" else None
+    if generation is not None:
+        run_operator("shield-renew", run_id, generation)
+    authority, verifier = signed(
+        run_id=run_id if generation is not None else None, generation=generation
+    )
     writing = threading.Event()
     release = threading.Event()
 
@@ -375,14 +489,20 @@ def test_revocation_acknowledges_in_flight_write(prepare, operation):
 
     sink = PausingSink()
     with (
-        ShieldRun(READY, SITE, authority, sink, run_id=run_id) as run,
+        ShieldRun(
+            READY, SITE, authority, sink, run_id=run_id, generation=generation
+        ) as run,
         ThreadPoolExecutor(max_workers=2) as pool,
     ):
         pending = pool.submit(execute, run)
         try:
             assert writing.wait(timeout=30), "trusted sink did not receive the record"
             if operation == "operator_process":
-                stop_from_operator_process(run_id)
+                run_operator("shield-stop", run_id)
+            elif operation == "renew_process":
+                run_operator(
+                    "shield-renew", run_id, uuid4().hex, "--previous", generation
+                )
             elif operation == "stop":
                 pool.submit(run.stop).result(timeout=10)
             else:

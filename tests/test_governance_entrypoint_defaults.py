@@ -13,7 +13,7 @@ import pytest
 import utf
 from utf.thirst_of_gods import cli as gods_cli
 from utf.thirsty_lang import cli
-from utf.thirsty_lang.interpreter import GovernanceViolation
+from utf.thirsty_lang.interpreter import GovernanceViolation, Interpreter
 from utf.thirsty_lang.lexer import Lexer
 from utf.thirsty_lang.package_manager import (
     create_thirsty_toml,
@@ -123,11 +123,18 @@ def test_scaffold_is_governed_and_runs_pure_calculation(monkeypatch, tmp_path, c
     invoke(monkeypatch, "new", "example")
     project = tmp_path / "example"
     source = project / "src" / "main.thirsty"
-    assert source.read_text().startswith("module example: governed")
+    text = source.read_text(encoding="utf-8")
+    assert text.startswith("module example: governed")
     manifest = tomllib.loads((project / "thirsty.toml").read_text())
     assert manifest["package"]["mode"] == "governed"
+
+    capsys.readouterr()
     invoke(monkeypatch, "run", source)
-    assert "hello, thirsty world!" in capsys.readouterr().out
+    assert capsys.readouterr().out == ""
+
+    program = Parser(Lexer(text).lex()).parse()
+    with Interpreter() as interpreter:
+        assert interpreter.interpret(program) == "hello, thirsty world!"
 
 
 @pytest.mark.parametrize("mode", ["core", "governed", "strict", "pure"])

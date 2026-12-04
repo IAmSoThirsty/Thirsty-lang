@@ -199,6 +199,48 @@ def verify_hosts(work: Path, command: list[str], env: dict[str, str]) -> list[st
                 "PASS independent operator stop on both hosts and restarts; "
                 "another run with the unused grant still published"
             )
+            run_id, first, second = (uuid4().hex for _ in range(3))
+            legacy_prefix, record_digest = expected[0].rsplit(":", 1)
+            prefix = legacy_prefix.replace("shield:v1:", "shield:v2:", 1)
+            older = issue(
+                "retired-generation", [f"{prefix}:{run_id}:{first}:{record_digest}"]
+            )
+            current = issue(
+                "active-generation", [f"{prefix}:{run_id}:{second}:{record_digest}"]
+            )
+            check(["shield-renew", run_id, first], 0, b"")
+            renewal = ["shield-renew", run_id, second, "--previous", first]
+            check(renewal, 0, b"", cwd=other_cwd)
+            check(renewal, 0, b"")
+            unbound = issue("unbound-managed-run", expected)
+            inactive_args = ["--shield-run-id", run_id, "--shield-generation", first]
+            active_args = ["--shield-run-id", run_id, "--shield-generation", second]
+            for host in ("run", "run-js"):
+                denied = check([*arguments(host, path, older), *inactive_args], 2, b"")
+                if b"generation is no longer active" not in denied.stderr:
+                    raise AssertionError(f"Wrong retired-generation denial from {host}")
+                wrong = check([*arguments(host, path, older), *active_args], 2, b"")
+                if b"has no grant for this stdout record" not in wrong.stderr:
+                    raise AssertionError(f"Wrong scope-mismatch denial from {host}")
+                fallback = check(
+                    [*arguments(host, path, unbound), "--shield-run-id", run_id],
+                    2,
+                    b"",
+                )
+                if b"generation is no longer active" not in fallback.stderr:
+                    raise AssertionError(
+                        f"Unbound grant was not rejected for the managed run by {host}"
+                    )
+            check([*arguments("run-js", path, current), *active_args], 0, b"ready\n")
+            spent = check([*arguments("run", path, current), *active_args], 2, b"")
+            if b"already spent" not in spent.stderr:
+                raise AssertionError(
+                    "Generation-bound grant did not share the spend ledger"
+                )
+            results.append(
+                "PASS generation renewal retires unspent grants on both hosts; "
+                "fresh authority remains one-use"
+            )
         results.append(f"PASS {name}: both hosts returned {code} and {output!r}")
     return results
 

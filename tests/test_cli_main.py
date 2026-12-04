@@ -75,13 +75,12 @@ def test_run_file(monkeypatch, tmp_path, capsys):
     assert "hello" in capsys.readouterr().out
 
 
-def test_run_prints_result(monkeypatch, tmp_path, capsys):
-    run_cli(
-        monkeypatch,
-        "run",
-        write(tmp_path, "p.thirsty", "module m: core\ndrink x = 5\nx"),
-    )
-    assert "5" in capsys.readouterr().out
+@pytest.mark.parametrize("unsafe", [False, True])
+def test_run_result_display_requires_compatibility(monkeypatch, tmp_path, capsys, unsafe):
+    source = write(tmp_path, "p.thirsty", "module m: core\ndrink x = 5\nx")
+    options = ["--unsafe-core"] if unsafe else []
+    run_cli(monkeypatch, "run", source, *options)
+    assert capsys.readouterr().out == ("5\n" if unsafe else "")
 
 
 def test_run_gods_delegation(monkeypatch, tmp_path, capsys):

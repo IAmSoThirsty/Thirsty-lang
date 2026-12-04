@@ -449,7 +449,7 @@ def test_bound_bytes_use_snapshot_of_source_and_policy(tmp_path):
     assert compiled != cli._compile_governed_js(tree, text + "\n", "when true => DENY")
     assert compiled != cli._compile_governed_js(tree, text, "when true => ALLOW")
     assert "console.log(" not in compiled
-    assert "__broker('write'," in compiled
+    assert "__broker('write'," not in compiled
 
 
 def test_foreign_js_and_blank_authority_refused_before_launch(tmp_path):
