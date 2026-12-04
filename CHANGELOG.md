@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.4] - 2026-12-04
+
+Development commits 21–30 after 0.9.1, ending at `9dee0f7b2721aaf6515adf7db2faed964ae3b22d`. Local release tag `pypi-v0.9.4`.
+
+- Add portable exact Decimal values on both hosts (`a40de016240c`)
+- Add portable calendar and governed clock tools (`b607fce86553`)
+- Add exact function effect bounds on both hosts (`13797f758b27`)
+- Add governed portable Unicode text tools (`5e8d652f6986`)
+- Support checked optional values on governed Node (`e794ff2f77a9`)
+- Add typed recoverable Result values on both hosts (`334b7ac2c7b0`)
+- Add portable named argument binding (`f1a938c82e3f`)
+- Add effect-free per-call parameter defaults (`2737a85a50f8`)
+- Refine stable optional and Result types in branches (`2dde0fd2f366`)
+- Carry type facts through guard-clause continuations (`9dee0f7b2721`)
+
 ## [0.9.3] - 2026-12-04
 
 Development commits 11–20 after 0.9.1, ending at `68f32d7462ef137a798d892c858153171f2eb034`. Local release tag `pypi-v0.9.3`.

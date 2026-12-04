@@ -207,8 +207,9 @@ independently replay the stored proof.
 Scalar Boolean values no longer act as numbers in language operators.
 Arithmetic, ordering, and arithmetic negation with a `Bool` raise a type error.
 `Bool == Bool` and `Bool != Bool` are valid; equality or inequality between a
-Bool and any non-Bool is rejected, including `true == 1`. Known invalid operands
-are diagnosed by the checker; runtime checks cover values whose static type is
+Bool and another present type is rejected, including `true == 1`. Equality
+and inequality against `none` test presence for every type, including Bool.
+Known invalid operands are diagnosed by the checker. Runtime checks cover values whose static type is
 `Any`. Ordinary `and`/`or` retain short-circuit operand selection, and `not`
 retains its existing truthiness behavior.
 
@@ -687,6 +688,358 @@ which defaults to the empty string. Internal `THIRSTY_JS_` names are reserved.
 Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
+
+### Named arguments
+
+Supply a named argument as `parameter: expression`. Positional arguments
+come first. Named arguments can then appear in any order. Supply a value
+for each required parameter and at most one value for any parameter.
+
+```thirsty
+glass label(prefix: String, item: String) -> String {
+    return prefix + item
+}
+
+pour label(item: "daily", prefix: "report: ")
+pour label("report: ", item: "weekly")
+```
+
+On both hosts, the callee and supplied expressions evaluate once in source
+order. Binding reorders their values into the declared parameter order
+before the function body, contract predicates, or constructor initialization
+runs. Misspelled, duplicate, and missing bindings fail before entry. Known
+callable types carry their parameter names through aliases and callable
+alternatives. A call through `Any` checks the actual signature at runtime.
+
+Named arguments work on functions and struct constructors, including aliases
+and imports on both hosts. The reference host also supports named arguments
+for anonymous functions, morph functions, bound fountain methods, and
+fountains with a single initializer. A bound receiver is supplied by the
+host. It takes no argument name. Reference `cascade` calls apply the same
+binding rules before submitting the call.
+
+Built-in and foreign functions keep positional signatures. Standalone JS
+and LLVM builds reject named calls.
+
+
+### Parameter defaults
+
+A trailing parameter can declare a default with `= expression`. Required
+parameters come first. A call can omit trailing positional parameters or use
+named arguments to skip a parameter with a default.
+
+```thirsty
+drink bonus = 4
+
+glass total(units: Int, adjustment: Int = units + bonus,
+            factor: Int = 2) -> Int {
+    return adjustment * factor
+}
+
+pour total(3)
+pour total(units: 3, factor: 5)
+```
+
+The callee and supplied expressions evaluate once in source order. After
+checking the argument bindings, the host evaluates each omitted default
+once in declaration order. A default can read earlier parameters and names
+from the defining scope. An explicit `none` is supplied data. A list or
+dictionary literal used as a default creates a fresh outer value for each
+omission. References to existing values retain their identities.
+
+Defaults are data expressions such as literals, reads, arithmetic, and
+collection construction. Calls and assignments are rejected inside a default.
+The host checks the assembled arguments before entering the body or contract
+predicates. On the reference host, anonymous functions, morph functions,
+and fountain methods also support defaults. Constructor parameter defaults
+are resolved before the receiver and field initializers are available.
+
+Reference and governed Node support these rules. Standalone JavaScript and
+LLVM reject parameter defaults during build validation. Governed build
+manifests list parameters that have defaults.
+
+
+### Optional values
+
+`Quenched[T]` is a mutable wrapper for a payload of type `T` or `none`.
+Construct it with `quenched(value)`. Both `quenched()` and
+`quenched(none)` construct an empty wrapper. The reference and governed
+Node hosts support the same syntax and checked bindings.
+
+```thirsty
+drink count: Quenched[Int] = quenched()
+thirsty ((condense count) == none) { pour "count pending" }
+count.value = 0
+pour condense count
+count["value"] = none
+```
+
+Use `condense wrapper`, `wrapper.value`, or `wrapper["value"]` to read
+the payload. A typed read may yield `none`. A zero, false, or empty text
+payload is still present. Compare with `== none` or `!= none` to test
+for absence or presence. The `type` field is text metadata, and the
+binding's annotation determines the payload contract.
+
+At a binding, argument, or return annotated `Quenched[T]`, the runtime
+requires a dictionary with exactly a string `type` field and a `value`
+field containing `none` or a valid `T`. This includes an ordinary dictionary
+passed through `Any`. The contract follows the same object through aliases.
+It guards updates to both fields and keeps nested mutable payloads checked.
+Clearing the payload by assigning `none` keeps the wrapper's contract.
+An invalid replacement leaves the original payload in place.
+
+Constructing and reading the wrapper requires no ambient effect. Computing
+the payload or using it afterward still follows the applicable function
+effect bounds and TARL checks.
+
+### Recoverable results
+
+`Result[T, E]` contains either a success payload of type `T` or a
+recoverable failure payload of type `E`. Use the contextual constructors
+`result ok(value)` and `result err(value)` on the reference and governed
+Node hosts.
+
+```thirsty
+glass estimate(units: Int) -> Result[Int, String] effects [] {
+    thirsty (units > 0) { return result ok(units * 3) }
+    return result err("quantity must be positive")
+}
+
+drink response = estimate(0)
+thirsty (response.is_ok) {
+    pour response.unwrap()
+} hydrated {
+    pour response.unwrap_error()
+}
+```
+
+Inspect `is_ok` or `is_err` to choose a branch. `unwrap()` returns the
+success payload and `unwrap_error()` returns the failure payload. Calling
+either on the opposite variant raises an ordinary runtime error.
+The `value` and `error` fields provide optional reads. An inactive field
+is `none`. A payload can itself be `none` when its type permits it, so use
+the variant flags to identify the outcome. Equality compares the variant
+and its payload.
+
+Result fields are read-only. At an annotated binding, argument, return, or
+record field, the runtime checks the intrinsic variant and the payload type
+for that variant. Mutable payloads keep their identities. A bound collection
+payload carries its writable constraints through aliases, and a rejected
+validation leaves the reachable values and contracts intact. Node uses
+the payload annotation types supported by its governed compiler.
+
+A constructor evaluates its payload once. A policy denial or execution stop
+while evaluating it still terminates the run. Treat an `err` variant as data
+from ordinary application logic. For governed function proofs on the reference
+host, the native value projection records the intrinsic result kind, variant,
+and bounded payload.
+
+
+### Type narrowing in branches
+
+A check against `none` can narrow a known optional value held by an
+immutable binding. The checker uses the narrower type in the corresponding
+`thirsty` branch, `hydrated` branch, or `refill` loop body. It also uses the
+facts established by the left side of `and` or `or` while checking the
+right side.
+
+```thirsty
+glass score(input: Quenched[Int]) -> Int {
+    drink amount = condense input
+    thirsty (amount != none and amount > 0) {
+        return amount + 1
+    }
+    return 0
+}
+
+pour score(quenched(7))
+```
+
+Checking `is_ok` or `is_err` on a known Result held by an immutable binding
+narrows the payload reads. A successful Result can expose its declared
+`value` type in the success branch. A failed Result can expose its declared
+`error` type in the failure branch. `not` and comparisons of these flags
+with Boolean literals select the corresponding branch facts.
+
+The checker also carries a fact forward when every path reaching the next
+statement establishes it. A branch that returns or throws cannot reach
+that statement. An early return can handle a failed Result before the
+function reads its success payload.
+
+```thirsty
+glass accepted(report: Result[Int, String]) -> Int {
+    thirsty (report.is_err) { return 0 }
+    return report.value
+}
+
+pour accepted(result ok(8))
+```
+
+If both branches can continue, the checker keeps facts they have in
+common about the same binding. Facts about a variable declared within a
+branch end with that branch. A loop body can establish facts for later
+statements in the same iteration. The checker assumes the loop can be
+skipped when checking code after it. Recovery and cleanup blocks do
+their own checking without supplying new facts to the enclosing block.
+
+A compound condition carries only the facts guaranteed on every route to
+the selected branch. A local declaration that shadows the checked name
+has its own type. Mutable variables, `Any`, and repeated reads such as
+`condense cell` keep their existing types. Use an immutable local to capture
+a value from a mutable container before checking it.
+
+Guard facts stay in the current execution scope. A function or initializer
+can run later, when a captured name resolves to a different binding. The
+checker reports `E013` if a later declaration in an enclosing scope could
+change such a capture. A governed function's implicit exit-time `result`
+binding counts as a later declaration. The same check applies to type names
+resolved when a callable runs or a field contract is enforced. Pass the
+narrowed value as an explicit, typed argument when a nested function needs
+it. Fountain code uses `this.field` for fields and ordinary lexical lookup
+for bare names.
+
+The reference and governed Node hosts share these checker rules. Runtime
+evaluation order, short-circuit behavior, and effect authorization follow
+their existing rules. Definite assignment remains separate work.
+
+
+### Function effect bounds
+
+In local development, declare the effects a function may request with
+`effects [...]`. The clause comes after the return type or parameter list and
+before any contract predicates.
+
+```thirsty
+glass publish(message: String) effects [write "stdout"] {
+    pour message
+}
+
+glass render(value) effects [] {
+    return "report ready"
+}
+
+publish(render(1))
+```
+
+Each entry names an action and an exact logical target. Supported action
+names are import, read, write, execute, and network. For example,
+`"thirst::fs.write_file_atomic:reports/daily.txt"` names a single file output
+target. A bound accepts at most 32 distinct pairs. An empty list permits
+computation with no governed effects. Omitting the clause adds no bound
+of its own.
+
+A call applies the intersection of the active caller bounds and the
+callable's bound. Aliases, recursion, module exports, and callbacks keep
+the restriction. The reference host also retains it on nested closures
+and applies it to contract predicates. Governed Node enforces the clause
+on functions in its supported compiler subset.
+Imports inside functions are available on the reference host. An effect
+bound for a bundled import uses its exact namespace. For local source
+imports the reference host uses the resolved absolute file path as the
+target, as it does for import policy checks.
+
+The checker rejects directly visible effects such as `write stdout`
+outside the function's bound. Both hosts check actual effect requests,
+including those made through a callback. A denied request terminates the
+run. An effect inside the bound must still pass the applicable TARL and
+authority checks. Build proof manifests record the declared pairs in
+`effect_bound`. Standalone JavaScript and LLVM builds reject this clause.
+
+### Literal Unicode text tools
+
+On the reference and governed Node hosts, import `"thirst::text"` for
+portable operations on strings. These functions compare exact Unicode
+scalar sequences. Case, normalization, and grapheme cluster segmentation
+remain separate concerns.
+
+```thirsty
+import "thirst::text" as text
+
+glass display_row(raw: String) -> String effects [] {
+    drink fields = text.split(text.trim(raw), "|")
+    return text.join(fields, " / ")
+}
+
+pour display_row("　alpha|🙂|beta　")
+```
+
+| Function | Behavior |
+|---|---|
+| `split(value, separator[, count])` | Split on a nonempty literal separator. Preserve empty fields, including trailing ones. A count limits the number of splits. |
+| `join(parts, separator)` | Join a list of strings with the separator. The separator may be empty. |
+| `replace(value, needle, replacement[, count])` | Replace non-overlapping occurrences of a nonempty literal needle from left to right. Replacement text is copied literally. |
+| `find(value, needle)` | Return the first zero-based Unicode scalar index, or `-1` if absent. The empty needle matches at index zero. |
+| `starts_with(value, prefix)` and `ends_with(value, suffix)` | Return a Boolean for an exact prefix or suffix. An empty prefix or suffix always matches. |
+| `trim(value)` | Remove Unicode 17.0 White_Space scalars from the two ends of a string. Preserve internal spacing and the byte order mark (U+FEFF). |
+
+A supplied count must be an Int from 0 to 1,048,576. Omit it to request all
+matches within the resource limits. Each text argument and result is limited
+to 1 MiB of UTF-8 and must consist of valid Unicode scalars. Split, join, and
+replace process at most 65,536 pieces. Node also charges text validation and
+piece processing against its execution step budget.
+
+Importing the namespace requires TARL admission for `import thirst::text`.
+Subsequent text operations use no ambient resources and can run inside
+`effects []`. A text result sent to stdout still requires `write stdout`.
+
+
+### Calendar dates and UTC timestamps
+
+On the reference and governed Node hosts, `thirst::time` provides
+Gregorian calendar arithmetic for years 0001 through 9999.
+`add_days(date, count)` shifts by days. `add_months(date, count)` shifts by
+months and clamps the day to the last valid day of the result month.
+`days_between(first, last)` returns the signed day difference, and
+`weekday(date)` returns 1 for Monday through 7 for Sunday.
+Dates use the exact `YYYY-MM-DD` spelling.
+
+`parse_instant(text)` converts a timestamp into an `Int` count of Unix
+microseconds. The format is `YYYY-MM-DDTHH:MM:SS` with up to six
+fractional digits and an explicit `Z` or numeric offset such as `+01:30`.
+Use `format_instant(micros)` for UTC text with six fractional digits and
+`utc_date(micros)` for the UTC calendar date. The supported timeline uses
+ordinary seconds 00 through 59 and fixed offsets, and the resulting UTC
+instant must fall within the supported years.
+
+Calendar calculations require the module import grant. They use their
+arguments as inputs and can run in pure modules. `now()` reads the live
+UTC clock as text, and `epoch_ms()` reads it as an integer count of Unix
+milliseconds. These operations require separate TARL `read` permissions
+for `thirst::time.now` and `thirst::time.epoch_ms`. Passing a clock
+function through an alias or an imported module retains its pure-scope
+restrictions. The reference host retains its existing `sleep` operation.
+
+### Exact decimal arithmetic
+
+Import `thirst::decimal` to work with immutable `Decimal` values on the
+reference and governed Node hosts. Decimal construction accepts base-10
+text through `parse`, or an exact `Int` through `from_int`. Text accepts an
+optional sign and exponent, with an ASCII digit before any fractional point.
+Use `to_int` when the value is integral.
+
+```thirsty
+import "thirst::decimal" as decimal
+drink amount: Decimal = decimal.parse("0.1") + decimal.parse("0.2")
+drink share: Decimal = decimal.divide(amount, decimal.from_int(8), 3, "half_even")
+pour decimal.format(share, 3, "half_even")
+```
+
+Built-in `+`, `-`, `*`, `%`, unary negation and comparisons operate on
+decimals. Remainder uses the dividend's sign. Int and Float are separate
+domains. Arithmetic with one of those types requires an explicit conversion.
+Use `divide(a, b, scale, rounding)` for division, `quantize(value, scale,
+rounding)` for rounding, and `format(value, scale, rounding)` for fixed-scale
+text. Rounding modes are `half_even`, `half_up`, `down` (toward zero),
+`up` (away from zero), `floor` and `ceiling`.
+
+Each value has up to 128 coefficient digits and 38 fractional places
+after trailing fractional zeros are removed. Parse accepts up to 256
+characters and exponents from -128 through 128. Operations that exceed
+the representable range fail. `Decimal` annotations check scalar bindings,
+arguments and returns as well as typed collection members and struct fields.
+Format decimals as text before writing JSON or passing a decimal value to a
+TARL context. The import requires an `import thirst::decimal` policy grant.
+Arithmetic has no ambient effects, so pure modules can perform it.
 
 ### Atomic file output
 

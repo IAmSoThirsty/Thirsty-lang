@@ -1,6 +1,6 @@
 """
 Thirsty-Lang Module System
-Import resolution, 17 stdlib namespaces, and 16 global builtins.
+Import resolution, standard-library namespaces, and global builtins.
 """
 
 import hashlib
@@ -11,10 +11,11 @@ import secrets
 import time
 import uuid
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from utf.thirsty_lang import decimal_value, text_tools, time_tools
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
@@ -100,7 +101,23 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 # guest containers, and collection/test helpers call their provided callbacks.
 # Runtime wrappers retain execution restrictions for those callback paths.
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
-    "thirst::time": frozenset(),
+    decimal_value.MODULE: frozenset(
+        {"parse", "from_int", "to_int", "divide", "quantize", "format"}
+    ),
+    text_tools.TEXT_MODULE: frozenset(
+        {"split", "join", "replace", "find", "starts_with", "ends_with", "trim"}
+    ),
+    time_tools.TIME_MODULE: frozenset(
+        {
+            "add_days",
+            "add_months",
+            "days_between",
+            "weekday",
+            "parse_instant",
+            "format_instant",
+            "utc_date",
+        }
+    ),
     "thirst::crypto": frozenset(
         {
             "sha256",
@@ -204,21 +221,28 @@ def validate_stdlib_exports(module_path: str, module: object) -> None:
 # ============================================================
 
 
+def _make_text_module() -> dict:
+    return {
+        "split": text_tools.split,
+        "join": text_tools.join,
+        "replace": text_tools.replace,
+        "find": text_tools.find,
+        "starts_with": text_tools.starts_with,
+        "ends_with": text_tools.ends_with,
+        "trim": text_tools.trim,
+    }
+
+
 def _make_time_module() -> dict:
-    """thirst::time — Time utilities."""
-
-    def now() -> str:
-        return datetime.now(UTC).isoformat()
-
-    def epoch_ms() -> int:
-        return int(time.time() * 1000)
+    """thirst::time — Calendar operations and governed host-clock effects."""
 
     def sleep(seconds: float) -> None:
         time.sleep(seconds)
 
     return {
-        "now": now,
-        "epoch_ms": epoch_ms,
+        **time_tools.CALENDAR_EXPORTS,
+        "now": time_tools.now,
+        "epoch_ms": time_tools.epoch_ms,
         "sleep": sleep,
     }
 
@@ -997,6 +1021,7 @@ def _make_collections_module() -> dict:
             tuple: "tuple",
             bytes: "bytes",
             _OrderedSet: "set",
+            decimal_value.DecimalValue: "decimal",
         }
         return names.get(type(value), "function" if callable(value) else "object")
 
@@ -1585,6 +1610,8 @@ def _make_toml_module() -> dict:
 # ============================================================
 
 STDLIB_MODULES = {
+    decimal_value.MODULE: decimal_value.exports,
+    text_tools.TEXT_MODULE: _make_text_module,
     "thirst::time": _make_time_module,
     "thirst::crypto": _make_crypto_module,
     "thirst::reservoir": _make_reservoir_module,

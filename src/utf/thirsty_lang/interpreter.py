@@ -11,6 +11,7 @@ from enum import Enum
 from functools import wraps
 from pathlib import Path
 from threading import RLock
+from types import FunctionType as PythonFunction
 from typing import Any
 
 from utf.thirsty_lang.ast import (
@@ -55,6 +56,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -74,6 +76,12 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
+from utf.thirsty_lang.effect_bounds import (
+    EffectBound,
+    checked_effects,
+    intersect_effects,
+)
 from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
@@ -92,9 +100,12 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
     checked_setitem,
 )
+from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import EnumType, StructType, Type, type_from_name
+
+_OMITTED_ARGUMENT = object()
 
 _PURE_EXECUTION: ContextVar[bool] = ContextVar("thirsty_pure_execution", default=False)
 
@@ -105,6 +116,7 @@ class _ExecutionFrame:
     governed: bool
     pure: bool
     strict: bool
+    effects: EffectBound | None = None
 
 
 _EXECUTION_FRAMES: ContextVar[tuple[_ExecutionFrame, ...]] = ContextVar(
@@ -125,6 +137,7 @@ def _merge_execution_frames(frames):
                 previous.governed or frame.governed,
                 previous.pure or frame.pure,
                 previous.strict or frame.strict,
+                intersect_effects(previous.effects, frame.effects),
             )
         )
     return tuple(merged.values())
@@ -367,13 +380,14 @@ class Interpreter:
             )
         )
 
-    def _execution_frame(self) -> _ExecutionFrame:
+    def _execution_frame(self, effects: EffectBound | None = None) -> _ExecutionFrame:
         return _ExecutionFrame(
             self,
             self._governance_is_required(),
             self.mode == "pure" or _PURE_EXECUTION.get(),
             self.mode == "strict"
             or any(frame.strict for frame in _EXECUTION_FRAMES.get()),
+            effects,
         )
 
     def _policy_binding_key(self):
@@ -395,10 +409,18 @@ class Interpreter:
             id(self.path_guard),
         )
 
-    def _bind_callable(self, function, frames=None):
+    def _bind_callable(
+        self,
+        function,
+        frames=None,
+        *,
+        effects: EffectBound | None = None,
+        parameters: tuple[str, ...] | None = None,
+        required: int | None = None,
+    ):
         """Retain defining restrictions while adding those of every caller."""
         captured = _merge_execution_frames(
-            (*_EXECUTION_FRAMES.get(), self._execution_frame())
+            (*_EXECUTION_FRAMES.get(), self._execution_frame(effects))
             if frames is None
             else frames
         )
@@ -414,6 +436,11 @@ class Interpreter:
                 ):
                     return function(*args, **kwargs)
 
+        if parameters is not None:
+            bound.__dict__["_thirsty_parameters"] = (
+                parameters,
+                len(parameters) if required is None else required,
+            )
         return bound
 
     def _active_import_locks(self):
@@ -994,6 +1021,22 @@ class Interpreter:
         frames = _merge_execution_frames(
             (*_EXECUTION_FRAMES.get(), self._execution_frame())
         )
+        if any(
+            frame.effects is not None and (action, target) not in frame.effects
+            for frame in frames
+        ):
+            from utf.tarl.spec import TarlVerdict
+
+            reason = "effect outside declared bound"
+            proof = self._make_decision_proof(
+                source="<fail-closed: effect bound>",
+                context={"action": action, "target": target},
+                verdict=TarlVerdict.DENY,
+                matched_condition="",
+                trace=[{"kind": "effect-bound", "matched": False, "reason": reason}],
+            )
+            self._last_proof = proof
+            raise GovernanceViolation(f"{action} {target}", reason, proof)
         if action != "import" and (
             _PURE_EXECUTION.get() or any(frame.pure for frame in frames)
         ):
@@ -1303,12 +1346,16 @@ class Interpreter:
     def _container_type(
         annotation: str | None, environment: Environment
     ) -> Type | None:
-        if not annotation or "[" not in annotation:
+        if not annotation:
             return None
-        if annotation.partition("[")[0].strip().lower() not in (
+        decimal = annotation.strip().lower() == "decimal"
+        if not decimal and "[" not in annotation:
+            return None
+        if not decimal and annotation.partition("[")[0].strip().lower() not in (
             "reservoir",
             "dict",
             "quenched",
+            "result",
         ):
             return None
         if len(annotation) > 4096 or annotation.count("[") > 64:
@@ -1323,7 +1370,12 @@ class Interpreter:
                 return EnumType(binding.__name__, declaration_id=binding)
             return type_from_name(name.capitalize())
 
-        return type_from_name(annotation, resolve)
+        descriptor = type_from_name(annotation, resolve)
+        if decimal:
+            from utf.thirsty_lang.typesys import DecimalType
+
+            return descriptor if isinstance(descriptor, DecimalType) else None
+        return descriptor
 
     def _accept_container(self, value, annotation, environment):
         expected = self._container_type(annotation, environment)
@@ -1350,7 +1402,63 @@ class Interpreter:
                 bindings, labels=labels if record_fields else None
             )
 
-    def _make_closure(self, params, body, name="<lambda>", return_type=None):
+    def _complete_arguments(
+        self,
+        name,
+        params,
+        defaults,
+        args,
+        defining_env,
+        receiver=None,
+        *,
+        unavailable=(),
+    ):
+        if not defaults:
+            self._require_call_arity(name, len(params), len(args))
+            return args
+        required = len(params) - len(defaults)
+        if required < 0:
+            raise TypeError("A receiver cannot have a parameter default")
+        if not required <= len(args) <= len(params):
+            raise TypeError(
+                f"'{name}' expects {required} to {len(params)} arguments, got {len(args)}"
+            )
+        values = list(args) + [_OMITTED_ARGUMENT] * (len(params) - len(args))
+        for name, value in zip(
+            (param[0] for param in params[:required]), values[:required], strict=True
+        ):
+            if value is _OMITTED_ARGUMENT:
+                raise TypeError(f"Missing required argument '{name}'")
+        if all(value is not _OMITTED_ARGUMENT for value in values):
+            return values
+        validate_defaults(defaults, len(params), unavailable=unavailable)
+        previous = self.env
+        self.env = defining_env.enter_scope()
+        try:
+            if receiver is not None:
+                receiver_name, instance = receiver
+                self.env.define("this", instance, is_mut=False)
+                if receiver_name and receiver_name != "this":
+                    self.env.define(receiver_name, instance, is_mut=False)
+            with _execution_scope((self._execution_frame(frozenset()),)):
+                for index, (parameter, _) in enumerate(params):
+                    if values[index] is _OMITTED_ARGUMENT:
+                        values[index] = self._evaluate(defaults[index - required])
+                    self.env.define(parameter, values[index], is_mut=False)
+        finally:
+            self.env = previous
+        return values
+
+    def _make_closure(
+        self,
+        params,
+        body,
+        name="<lambda>",
+        return_type=None,
+        *,
+        effects=None,
+        defaults=(),
+    ):
         # Capture the defining environment so the function closes over its
         # lexical scope (enclosing locals), rather than over whatever scope
         # happens to be active at call time.
@@ -1358,7 +1466,7 @@ class Interpreter:
 
         def fn(*args):
             self._require_parameter_bindings(name, params)
-            self._require_call_arity(name, len(params), len(args))
+            args = self._complete_arguments(name, params, defaults, args, def_env)
             self._accept_arguments(params, args, def_env)
             old_env = self.env
             self.env = def_env.enter_scope()
@@ -1373,10 +1481,22 @@ class Interpreter:
                 self.env = old_env
             return self._accept_container(result, return_type, def_env)
 
-        return self._bind_callable(fn)
+        return self._bind_callable(
+            fn,
+            effects=checked_effects(effects),
+            parameters=tuple(name for name, _ in params),
+            required=len(params) - len(defaults),
+        )
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
-        fn = self._make_closure(stmt.params, stmt.body, stmt.name, stmt.return_type)
+        fn = self._make_closure(
+            stmt.params,
+            stmt.body,
+            stmt.name,
+            stmt.return_type,
+            effects=stmt.effects,
+            defaults=stmt.defaults,
+        )
         self.env.define(stmt.name, fn, is_mut=False)
         return fn
 
@@ -1390,14 +1510,26 @@ class Interpreter:
         def constructor(*args):
             if not initializers:
                 self._require_call_arity(stmt.name, 0, len(args))
+            completed = []
             for method in initializers:
                 self._require_parameter_bindings(
                     method.name, method.params, bound_receiver=True
                 )
-                expected = len(method.params)
-                if method.params and method.params[0][0] in ("self", "this"):
-                    expected -= 1
-                self._require_call_arity(stmt.name, expected, len(args))
+                params = method.params
+                unavailable: tuple[str, ...] = ("this",)
+                if params and params[0][0] in ("self", "this"):
+                    unavailable += (params[0][0],)
+                    params = params[1:]
+                completed.append(
+                    self._complete_arguments(
+                        stmt.name,
+                        params,
+                        method.defaults,
+                        args,
+                        declaration_env,
+                        unavailable=unavailable,
+                    )
+                )
             instance = FountainInstance(stmt, declaration_env)
             instance.native_identity = native_identity
             instance.execution_frames = _merge_execution_frames(
@@ -1413,13 +1545,23 @@ class Interpreter:
                     default_expr = field_spec[2] if len(field_spec) > 2 else None
                     if default_expr is not None:
                         instance.set_field(field_spec[0], self._evaluate(default_expr))
-                for method in initializers:
-                    self._call_user_fn(method, list(args), this_obj=instance)
+                for method, actual in zip(initializers, completed, strict=True):
+                    self._call_user_fn(method, list(actual), this_obj=instance)
             finally:
                 self.env = old_env
             return instance
 
-        bound = self._bind_callable(constructor)
+        parameters = None
+        required = None
+        if len(initializers) <= 1:
+            params = initializers[0].params if initializers else []
+            parameters = self._receiver_parameters(params)
+            required = len(parameters) - (
+                len(initializers[0].defaults) if initializers else 0
+            )
+        bound = self._bind_callable(
+            constructor, parameters=parameters, required=required
+        )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -1446,7 +1588,7 @@ class Interpreter:
             return instance
 
         constructor._thirsty_struct_declaration = stmt  # type: ignore[attr-defined]
-        bound = self._bind_callable(constructor)
+        bound = self._bind_callable(constructor, parameters=tuple(names))
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -1578,7 +1720,8 @@ class Interpreter:
             callee = self._evaluate(stmt.expr.callee)
             args = [self._evaluate(a) for a in stmt.expr.args]
             if callable(callee):
-                return self._execution_domain.cascade(callee, *args)
+                ordered = self._order_call(callee, args, stmt.expr.arg_names)
+                return self._execution_domain.cascade(callee, *ordered)
             # Callee and arguments have already been evaluated in source order.
             # Falling through would evaluate them a second time before failing.
             raise TypeError(f"Cannot call non-callable: {callee}")
@@ -1589,7 +1732,9 @@ class Interpreter:
 
         def transform(*args):
             self._require_parameter_bindings(stmt.name, stmt.params)
-            self._require_call_arity(stmt.name, len(stmt.params), len(args))
+            args = self._complete_arguments(
+                stmt.name, stmt.params, stmt.defaults, args, declaration_env
+            )
             self._accept_arguments(stmt.params, args, declaration_env)
             old_env = self.env
             self.env = declaration_env.enter_scope()
@@ -1604,7 +1749,11 @@ class Interpreter:
                 self.env = old_env
             return result
 
-        bound = self._bind_callable(transform)
+        bound = self._bind_callable(
+            transform,
+            parameters=tuple(name for name, _ in stmt.params),
+            required=len(stmt.params) - len(stmt.defaults),
+        )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -1769,7 +1918,9 @@ class Interpreter:
 
         def fn(*args):
             self._require_parameter_bindings(stmt.name, stmt.params)
-            self._require_call_arity(stmt.name, len(stmt.params), len(args))
+            args = self._complete_arguments(
+                stmt.name, stmt.params, stmt.defaults, args, declaration_env
+            )
             self._accept_arguments(stmt.params, args, declaration_env)
             old_env = self.env
             self.env = declaration_env.enter_scope()
@@ -1782,7 +1933,12 @@ class Interpreter:
             finally:
                 self.env = old_env
 
-        bound = self._bind_callable(fn)
+        bound = self._bind_callable(
+            fn,
+            effects=checked_effects(stmt.effects),
+            parameters=tuple(name for name, _ in stmt.params),
+            required=len(stmt.params) - len(stmt.defaults),
+        )
         self.env.define(stmt.name, bound, is_mut=False)
         return bound
 
@@ -2294,12 +2450,19 @@ class Interpreter:
         receiver_name = None
         if this_obj is not None and params and params[0][0] in ("self", "this"):
             receiver_name = params.pop(0)[0]
-        self._require_call_arity(func_decl.name, len(params), len(args))
         old_env = self.env
         declaration_env = (
             this_obj.declaration_env
             if isinstance(this_obj, FountainInstance)
             else self.env
+        )
+        args = self._complete_arguments(
+            func_decl.name,
+            params,
+            func_decl.defaults,
+            args,
+            declaration_env,
+            (receiver_name, this_obj) if this_obj is not None else None,
         )
         self._accept_arguments(params, args, declaration_env)
         self.env = declaration_env.enter_scope()
@@ -2319,17 +2482,20 @@ class Interpreter:
             self.env.define(pname, val, is_mut=False)
             context[pname] = val
         try:
-            if isinstance(func_decl, GovernedFunctionDecl):
-                # Method contracts: DBC enforcement, no cross-mode guard.
-                return self._run_governed(func_decl, context, top_level=False)
-            result = None
-            try:
-                result = self._execute(func_decl.body)
-            except ReturnException as e:
-                result = e.value
-            return self._accept_container(
-                result, func_decl.return_type, declaration_env
-            )
+            with _execution_scope(
+                (self._execution_frame(checked_effects(func_decl.effects)),)
+            ):
+                if isinstance(func_decl, GovernedFunctionDecl):
+                    # Method contracts: DBC enforcement, no cross-mode guard.
+                    return self._run_governed(func_decl, context, top_level=False)
+                result = None
+                try:
+                    result = self._execute(func_decl.body)
+                except ReturnException as e:
+                    result = e.value
+                return self._accept_container(
+                    result, func_decl.return_type, declaration_env
+                )
         finally:
             self.env = old_env
 
@@ -2359,6 +2525,8 @@ class Interpreter:
                 "type": expr.type_param,
                 "value": self._evaluate(expr.value) if expr.value else None,
             }
+        elif isinstance(expr, ResultLiteral):
+            return ResultValue(expr.is_ok, self._evaluate(expr.value))
         elif isinstance(expr, AssignStmt):
             raise RuntimeError("assignment cannot be used as an expression")
         elif isinstance(expr, Identifier):
@@ -2381,7 +2549,10 @@ class Interpreter:
             return self._evaluate_unary(expr)
         elif isinstance(expr, LambdaExpr):
             return self._make_closure(
-                expr.params, expr.body, return_type=expr.return_type
+                expr.params,
+                expr.body,
+                return_type=expr.return_type,
+                defaults=expr.defaults,
             )
         elif isinstance(expr, CallExpr):
             return self._evaluate_call(expr)
@@ -2453,6 +2624,8 @@ class Interpreter:
         if op == TokenType.OR:
             return left or self._evaluate_impl(expr.right)
         right = self._evaluate_impl(expr.right)
+        if op in (TokenType.EQEQ, TokenType.NE) and (left is None or right is None):
+            return left is right if op == TokenType.EQEQ else left is not right
         if type(left) is bool or type(right) is bool:
             if op not in (TokenType.EQEQ, TokenType.NE) or type(left) is not type(
                 right
@@ -2494,11 +2667,32 @@ class Interpreter:
             return not operand
         raise NotImplementedError(f"unsupported unary operator: {expr.op}")
 
+    @staticmethod
+    def _order_call(callee, args, names):
+        if not names:
+            return args
+        signature = (
+            callee.__dict__.get("_thirsty_parameters")
+            if type(callee) is PythonFunction
+            else None
+        )
+        parameters, required = signature if signature is not None else (None, 0)
+        return [
+            _OMITTED_ARGUMENT if index is None else args[index]
+            for index in argument_order(parameters, len(args), names, required)
+        ]
+
+    @staticmethod
+    def _receiver_parameters(params) -> tuple[str, ...]:
+        if params and params[0][0] in ("self", "this"):
+            params = params[1:]
+        return tuple(name for name, _ in params)
+
     def _evaluate_call(self, expr: CallExpr) -> object:
         callee = self._evaluate_impl(expr.callee)
         args = [self._evaluate_impl(a) for a in expr.args]
         if callable(callee):
-            return self._invoke(callee, *args)
+            return self._invoke(callee, *self._order_call(callee, args, expr.arg_names))
         raise TypeError(f"Cannot call non-callable: {callee}")
 
     def _evaluate_pipe(self, expr: PipeExpr) -> object:
@@ -2548,6 +2742,18 @@ class Interpreter:
         """obj.member — read a fountain field, bind a method, or index a map."""
         obj = self._evaluate_impl(expr.obj)
         name = expr.member
+        if type(obj) is ResultValue:
+            if name == "is_ok":
+                return obj.is_ok
+            if name == "is_err":
+                return not obj.is_ok
+            if name == "value":
+                return obj.payload if obj.is_ok else None
+            if name == "error":
+                return None if obj.is_ok else obj.payload
+            if name in ("unwrap", "unwrap_error"):
+                return self._bind_callable(getattr(obj, name))
+            raise NameError(f"Result has no field '{name}'")
         if isinstance(obj, type) and issubclass(obj, Enum):
             if name not in obj.__members__:
                 raise NameError(f"'{obj.__name__}' has no variant '{name}'")
@@ -2564,9 +2770,12 @@ class Interpreter:
                 # Bound method: the instance is bound as `this`, and the call
                 # arguments map to the method's declared params.
                 owner = obj.interpreter or self
+                parameters = owner._receiver_parameters(method.params)
                 return owner._bind_callable(
                     lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
                     frames=obj.execution_frames or (owner._execution_frame(),),
+                    parameters=parameters,
+                    required=len(parameters) - len(method.defaults),
                 )
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
         if isinstance(obj, dict):
@@ -2577,7 +2786,9 @@ class Interpreter:
         constructor = self.env.get(expr.class_name)
         args = [self._evaluate_impl(a) for a in expr.args]
         if callable(constructor):
-            return self._invoke(constructor, *args)
+            return self._invoke(
+                constructor, *self._order_call(constructor, args, expr.arg_names)
+            )
         raise TypeError(f"Cannot instantiate non-callable: {expr.class_name}")
 
     def _evaluate_pipeline(self, expr: PipelineExpr) -> object:

@@ -48,6 +48,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -66,7 +67,9 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
+from utf.thirsty_lang.effect_bounds import MAX_EFFECTS, Effect, checked_effects
 from utf.thirsty_lang.token import KEYWORDS, Token, TokenType
 
 
@@ -544,15 +547,51 @@ class Parser:
             module_path=path_token.lexeme, alias=alias, span=self._span(start)
         )
 
+    def _parse_effects(self) -> tuple[Effect, ...] | None:
+        """Parse the contextual clause between a function signature and body."""
+        if not self._check(TokenType.IDENTIFIER) or self._peek().lexeme != "effects":
+            return None
+        start = self._advance()
+        self._expect(TokenType.LBRACKET, detail="Expected '[' after effects")
+        entries: list[Effect] = []
+        if not self._check(TokenType.RBRACKET):
+            while True:
+                if len(entries) >= MAX_EFFECTS:
+                    raise ValueError(
+                        f"An effects clause accepts at most {MAX_EFFECTS} entries"
+                    )
+                action = (
+                    self._advance()
+                    if self._check(TokenType.IMPORT)
+                    else self._expect(
+                        TokenType.IDENTIFIER, detail="Expected effect action"
+                    )
+                )
+                target = self._expect(
+                    TokenType.STRING, detail="Expected quoted effect target"
+                )
+                entries.append((action.lexeme, target.lexeme))
+                if not self._match(TokenType.COMMA):
+                    break
+        self._expect(TokenType.RBRACKET, detail="Expected ']' after effects clause")
+        try:
+            checked_effects(entries)
+        except ValueError as error:
+            self.errors.append(
+                make_error("E901", span=self._span(start), detail=str(error))
+            )
+        return tuple(entries)
+
     def _parse_function_decl(self) -> FunctionDecl | GovernedFunctionDecl:
         start = self._advance()  # glass
         name_token = self._expect(
             TokenType.IDENTIFIER, "E901", detail="Expected function name after 'glass'"
         )
-        params = self._parse_params()
+        params, defaults = self._parse_params(allow_defaults=True)
         return_type = None
         if self._match(TokenType.ARROW):
             return_type = self._parse_type_name()
+        effects = self._parse_effects()
         # Governance clauses (any order): requires / ensures / invariant.
         clauses = {}
         while self._check(TokenType.REQUIRES, TokenType.ENSURES, TokenType.INVARIANT):
@@ -577,6 +616,8 @@ class Parser:
                 ensures_expr=ens[0],
                 invariant_annotation=inv[1],
                 invariant_expr=inv[0],
+                effects=effects,
+                defaults=defaults,
                 span=self._span(start),
             )
         return FunctionDecl(
@@ -584,6 +625,8 @@ class Parser:
             params=params,
             return_type=return_type,
             body=body,
+            effects=effects,
+            defaults=defaults,
             span=self._span(start),
         )
 
@@ -645,27 +688,50 @@ class Parser:
             name += "[" + ", ".join(arguments) + "]"
         return name
 
-    def _parse_params(self) -> list:
+    def _parse_params(self, *, allow_defaults=False) -> tuple[list, tuple[Expr, ...]]:
         params = []
-        self._expect(TokenType.LPAREN, "E901", detail="Expected '(' for parameters")
+        defaults: list[Expr] = []
+        start = self._expect(
+            TokenType.LPAREN, "E901", detail="Expected '(' for parameters"
+        )
         if not self._check(TokenType.RPAREN):
-            name_token = self._expect(
-                TokenType.IDENTIFIER, "E901", detail="Expected parameter name"
-            )
-            param_type = None
-            if self._match(TokenType.COLON):
-                param_type = self._parse_type_name()
-            params.append((name_token.lexeme, param_type))
-            while self._match(TokenType.COMMA):
-                name_token = self._expect(
+            while True:
+                name = self._expect(
                     TokenType.IDENTIFIER, "E901", detail="Expected parameter name"
                 )
-                param_type = None
-                if self._match(TokenType.COLON):
-                    param_type = self._parse_type_name()
-                params.append((name_token.lexeme, param_type))
+                annotation = (
+                    self._parse_type_name() if self._match(TokenType.COLON) else None
+                )
+                params.append((name.lexeme, annotation))
+                if self._match(TokenType.ASSIGN):
+                    defaults.append(self._parse_expr())
+                    if not allow_defaults:
+                        self.errors.append(
+                            make_error(
+                                "E901",
+                                span=self._span(name),
+                                detail="Defaults require a function body",
+                            )
+                        )
+                elif defaults:
+                    self.errors.append(
+                        make_error(
+                            "E901",
+                            span=self._span(name),
+                            detail="Required parameter follows a parameter with a default",
+                        )
+                    )
+                if not self._match(TokenType.COMMA):
+                    break
         self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after parameters")
-        return params
+        result = tuple(defaults)
+        try:
+            validate_defaults(result, len(params))
+        except ValueError as error:
+            self.errors.append(
+                make_error("E901", span=self._span(start), detail=str(error))
+            )
+        return params, result
 
     def _parse_spillage_stmt(self) -> SpillageStmt:
         start = self._advance()
@@ -724,10 +790,14 @@ class Parser:
         name_token = self._expect(
             TokenType.IDENTIFIER, "E901", detail="Expected morph name"
         )
-        params = self._parse_params()
+        params, defaults = self._parse_params(allow_defaults=True)
         body = self._parse_block()
         return MorphDef(
-            name=name_token.lexeme, params=params, body=body, span=self._span(start)
+            name=name_token.lexeme,
+            params=params,
+            body=body,
+            defaults=defaults,
+            span=self._span(start),
         )
 
     def _parse_defend_strat(self) -> DefendStrat:
@@ -821,7 +891,7 @@ class Parser:
             method_token = self._expect(
                 TokenType.IDENTIFIER, "E901", detail="Expected method name"
             )
-            params = self._parse_params()
+            params, _ = self._parse_params()
             ret_type = None
             if self._match(TokenType.ARROW):
                 ret_type = self._parse_type_name()
@@ -846,16 +916,15 @@ class Parser:
         name_token = self._expect(
             TokenType.IDENTIFIER, "E901", detail="Expected class name after 'new'"
         )
-        args = []
-        if self._match(TokenType.LPAREN):
-            if not self._check(TokenType.RPAREN):
-                args.append(self._parse_expr())
-                while self._match(TokenType.COMMA):
-                    args.append(self._parse_expr())
-            self._expect(
-                TokenType.RPAREN, "E901", detail="Expected ')' after arguments"
-            )
-        return NewExpr(class_name=name_token.lexeme, args=args, span=self._span(start))
+        args, names = (
+            self._parse_call_arguments() if self._match(TokenType.LPAREN) else ([], ())
+        )
+        return NewExpr(
+            class_name=name_token.lexeme,
+            args=args,
+            arg_names=names,
+            span=self._span(start),
+        )
 
     def _parse_shadow_thirst_mutation(self) -> ShadowThirstMutation:
         start = self._advance()
@@ -1055,26 +1124,11 @@ class Parser:
                         member_token.col + len(member_token.lexeme),
                     ),
                 )
-                if self._check(TokenType.LPAREN):
-                    # method call: obj.method(args) — object carried by callee
-                    args = []
-                    self._advance()
-                    if not self._check(TokenType.RPAREN):
-                        args.append(self._parse_expr())
-                        while self._match(TokenType.COMMA):
-                            args.append(self._parse_expr())
-                    self._expect(
-                        TokenType.RPAREN, "E901", detail="Expected ')' after arguments"
-                    )
-                    span = (
-                        prefix.span[0],
-                        prefix.span[1],
-                        self._previous().line,
-                        self._previous().col + 1,
-                    )
-                    prefix = CallExpr(callee=member, args=args, span=span)
-                else:
-                    prefix = member
+                prefix = (
+                    self._parse_call_suffix(member)
+                    if self._check(TokenType.LPAREN)
+                    else member
+                )
             else:
                 break
         return prefix
@@ -1097,6 +1151,24 @@ class Parser:
             return self._parse_none_literal()
         elif t == TokenType.IDENTIFIER:
             id_token = self._advance()
+            if (
+                id_token.lexeme == "result"
+                and self._check(TokenType.IDENTIFIER)
+                and self._peek().line == id_token.line
+            ):
+                variant = self._peek().lexeme
+                if variant in ("ok", "err"):
+                    self._advance()
+                    self._expect(
+                        TokenType.LPAREN, detail="Expected '(' after Result variant"
+                    )
+                    value = self._parse_expr()
+                    self._expect(
+                        TokenType.RPAREN, detail="Expected ')' after Result payload"
+                    )
+                    return ResultLiteral(
+                        is_ok=variant == "ok", value=value, span=self._span(id_token)
+                    )
             return Identifier(name=id_token.lexeme, span=self._span(id_token))
         elif t == TokenType.LPAREN:
             self._advance()
@@ -1165,13 +1237,17 @@ class Parser:
     def _parse_lambda_expr(self) -> LambdaExpr:
         """glass(params) [-> type] { body } — anonymous function expression."""
         start = self._advance()  # glass
-        params = self._parse_params()
+        params, defaults = self._parse_params(allow_defaults=True)
         return_type = None
         if self._match(TokenType.ARROW):
             return_type = self._parse_type_name()
         body = self._parse_block()
         return LambdaExpr(
-            params=params, body=body, return_type=return_type, span=self._span(start)
+            params=params,
+            body=body,
+            return_type=return_type,
+            defaults=defaults,
+            span=self._span(start),
         )
 
     def _parse_int_literal(self) -> IntLiteral:
@@ -1270,17 +1346,49 @@ class Parser:
             span=(obj.span[0], obj.span[1], close.line, close.col + 1),
         )
 
+    def _parse_call_arguments(self) -> tuple[list[Expr], tuple[str, ...]]:
+        args = []
+        names: list[str] = []
+        seen: set[str] = set()
+        if not self._check(TokenType.RPAREN):
+            while True:
+                if (
+                    self._check(TokenType.IDENTIFIER)
+                    and self._peek_next().type == TokenType.COLON
+                ):
+                    token = self._advance()
+                    self._advance()  # colon
+                    if token.lexeme in seen:
+                        self.errors.append(
+                            make_error(
+                                "E901",
+                                span=self._span(token),
+                                detail=f"Duplicate named argument '{token.lexeme}'",
+                            )
+                        )
+                    seen.add(token.lexeme)
+                    names.append(token.lexeme)
+                elif names:
+                    self.errors.append(
+                        make_error(
+                            "E901",
+                            span=self._current_span(),
+                            detail="Positional argument follows a named argument",
+                        )
+                    )
+                args.append(self._parse_expr())
+                if not self._match(TokenType.COMMA):
+                    break
+        self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after arguments")
+        return args, tuple(names)
+
     def _parse_call_suffix(self, callee: Expr) -> Expr:
         self._advance()  # consume (
-        args = []
-        if not self._check(TokenType.RPAREN):
-            args.append(self._parse_expr())
-            while self._match(TokenType.COMMA):
-                args.append(self._parse_expr())
-        self._expect(TokenType.RPAREN, "E901", detail="Expected ')' after arguments")
+        args, names = self._parse_call_arguments()
         return CallExpr(
             callee=callee,
             args=args,
+            arg_names=names,
             span=(
                 callee.span[0],
                 callee.span[1],

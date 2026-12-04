@@ -12,9 +12,11 @@ from threading import RLock
 from typing import Any, cast
 from weakref import WeakSet
 
+from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
+    DecimalType,
     DictType,
     EnumType,
     ErrorType,
@@ -23,6 +25,7 @@ from utf.thirsty_lang.typesys import (
     IntType,
     QuenchedType,
     ReservoirType,
+    ResultType,
     StringType,
     StructType,
     Type,
@@ -50,6 +53,10 @@ def _refine(old: Type, new: Type) -> Type:
         return ReservoirType(_refine(old.inner_type, new.inner_type))
     if isinstance(old, QuenchedType) and isinstance(new, QuenchedType):
         return QuenchedType(_refine(old.inner_type, new.inner_type))
+    if isinstance(old, ResultType) and isinstance(new, ResultType):
+        return ResultType(
+            _refine(old.ok_type, new.ok_type), _refine(old.err_type, new.err_type)
+        )
     if isinstance(old, DictType) and isinstance(new, DictType):
         return DictType(
             _refine(old.key_type, new.key_type), _refine(old.value_type, new.value_type)
@@ -64,6 +71,10 @@ def _matches(value: Any, expected: Type) -> bool:
         return type(value) is int
     if isinstance(expected, FloatType):
         return type(value) in (int, float)
+    if isinstance(expected, DecimalType):
+        from utf.thirsty_lang.decimal_value import DecimalValue
+
+        return type(value) is DecimalValue
     if isinstance(expected, BoolType):
         return type(value) is bool
     if isinstance(expected, StringType):
@@ -187,6 +198,12 @@ class MutableContracts:
             if visits > _MAX_VISITS:
                 raise TypeError("mutable contract validation limit exceeded")
             if isinstance(expected, AnyType):
+                return
+            if isinstance(expected, ResultType):
+                if type(value) is not ResultValue or type(value.is_ok) is not bool:
+                    raise TypeError(f"typed value requires {expected}")
+                payload_type = expected.ok_type if value.is_ok else expected.err_type
+                visit(value.payload, payload_type, depth + 1)
                 return
             if not isinstance(expected, _CONTAINER):
                 if not _matches(value, expected):

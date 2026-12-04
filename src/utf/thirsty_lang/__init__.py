@@ -41,6 +41,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -124,7 +125,7 @@ try:
 
     __version__ = _version("thirsty-lang")
 except Exception:
-    __version__ = "0.9.3"  # fallback
+    __version__ = "0.9.4"  # fallback
 __all__ = [
     "Token",
     "TokenType",
@@ -154,6 +155,7 @@ __all__ = [
     "NoneLiteral",
     "ErrorLiteral",
     "QuenchedLiteral",
+    "ResultLiteral",
     "Identifier",
     "CallExpr",
     "PipeExpr",

@@ -19,15 +19,20 @@ from utf.thirsty_lang.js_stdlib import (
 from utf.thirsty_lang.typesys import (
     DictType,
     EnumType,
+    QuenchedType,
     ReservoirType,
+    ResultType,
     StringType,
     StructType,
     Type,
     type_from_name,
 )
 
-_SCALARS = {"Any", "Int", "Float", "Bool", "String", "Void"}
-_CollectionContract = tuple[str, "str | _CollectionContract"]
+_SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Void"}
+_CollectionContract = (
+    tuple[str, "str | _CollectionContract"]
+    | tuple[str, "str | _CollectionContract", "str | _CollectionContract"]
+)
 
 
 def collection_contract(
@@ -46,7 +51,7 @@ def collection_contract(
         descriptor = (leaves or {}).get(name)
         if descriptor is not None:
             return descriptor
-        if name not in _SCALARS:
+        if name not in _SCALARS and name.casefold() != "decimal":
             raise ValueError(unsupported)
         return None
 
@@ -58,6 +63,10 @@ def collection_contract(
             return ("Nominal", tag)
         if isinstance(descriptor, ReservoirType):
             return ("Reservoir", encode(descriptor.inner_type))
+        if isinstance(descriptor, QuenchedType):
+            return ("Quenched", encode(descriptor.inner_type))
+        if isinstance(descriptor, ResultType):
+            return ("Result", encode(descriptor.ok_type), encode(descriptor.err_type))
         if isinstance(descriptor, DictType) and isinstance(
             descriptor.key_type, StringType
         ):
@@ -70,10 +79,10 @@ def collection_contract(
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
     contract = encode(type_from_name(annotation, require_known_leaf))
-    if field:
+    if field or contract == "Decimal":
         return contract
-    # The reference runtime checks ordinary collection bindings. Scalar
-    # field checks are performed at construction and mutation instead.
+    # The reference runtime checks collection and Decimal bindings. Other
+    # scalar field checks are performed at construction and mutation.
     return (
         contract if isinstance(contract, tuple) and contract[0] != "Nominal" else None
     )
@@ -242,21 +251,30 @@ function __raiseGuest(value) {
 function __caughtValue(error) {
   return __thrownValues.has(error) ? __thrownValues.get(error) : error;
 }
-let __pure = false, __strict = false;
+let __pure = false, __strict = false, __effectBound = null;
 const __moduleModes = new WeakMap();
-function __captureMode(fn) {
-  if (__pure || __strict) __moduleModes.set(fn, [__pure, __strict]);
+function __intersectEffects(first, second) {
+  if (first === null) return second;
+  if (second === null || first === second) return first;
+  return new Set(Array.from(first).filter(effect => second.has(effect)));
+}
+function __captureMode(fn, declared = null) {
+  const explicit = declared === null ? null : new Set(declared.map(effect => JSON.stringify(effect)));
+  const bound = __intersectEffects(__effectBound, explicit);
+  if (__pure || __strict || bound !== null) __moduleModes.set(fn, [__pure, __strict, bound]);
   return fn;
 }
-function __inMode(pure, strict, evaluate) {
-  const previousPure = __pure, previousStrict = __strict;
+function __inMode(pure, strict, evaluate, bound = null) {
+  const previousPure = __pure, previousStrict = __strict, previousBound = __effectBound;
   __pure ||= pure;
   __strict ||= strict;
+  __effectBound = __intersectEffects(__effectBound, bound);
   try {
     return evaluate();
   } finally {
     __pure = previousPure;
     __strict = previousStrict;
+    __effectBound = previousBound;
   }
 }
 function __importSource(module, evaluate) {
@@ -268,9 +286,12 @@ function __broker(op, fields = {}) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
+  if (__effectBound !== null) {
+    request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
+  }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = op === 'json-parse' || op === 'json-stringify' || op === 'read-file' ||
-    op === 'read-env' || op === 'write-file';
+    op === 'read-env' || op === 'write-file' || op === 'clock-now' || op === 'clock-epoch-ms';
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
   if (reply) args.push('--private-json');
@@ -311,6 +332,12 @@ function __brokerResult(op, reply, result) {
         return BigInt(value);
       }
       if (typeof value !== 'string') throw new Error('Expected a text reply');
+      if (op === 'clock-epoch-ms') {
+        if (!/^-?(?:0|[1-9][0-9]{0,18})$/.test(value) || value.trim() !== value) {
+          throw new Error('Invalid epoch milliseconds reply');
+        }
+        return BigInt(value);
+      }
       return value;
     } catch {
       __failTerminal('Invalid private broker response');
@@ -322,11 +349,17 @@ function __brokerResult(op, reply, result) {
 }
 
 const __contracts = new WeakMap();
+function __makeResult(ok, payload) {
+  const value = Object.freeze(Object.create(null));
+  __resultValues.set(value, {ok, payload});
+  return value;
+}
 function __matches(value, type) {
   switch (type) {
     case 'Any': return true;
     case 'Int': return typeof value === 'bigint';
     case 'Float': return typeof value === 'number' || typeof value === 'bigint';
+    case 'Decimal': return __decimalValues.has(value);
     case 'String': return typeof value === 'string';
     case 'Bool': return typeof value === 'boolean';
     case 'Void': return value === null;
@@ -337,7 +370,8 @@ function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
   if (kind === 'Nominal') return member.split('@', 1)[0];
-  const prefix = kind === 'Dict' ? 'Dict[String, ' : 'Reservoir[';
+  if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
+  const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
 }
 function __refine(previous, required, loc) {
@@ -345,6 +379,10 @@ function __refine(previous, required, loc) {
   if (required === 'Any' || previous === required) return previous;
   if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
+    if (previous[0] === 'Result') {
+      const error = __refine(previous[2], required[2], loc);
+      return member === previous[1] && error === previous[2] ? previous : ['Result', member, error];
+    }
     return member === previous[1] ? previous : [previous[0], member];
   }
   throw new TypeError(loc + ': incompatible writable contracts ' + __contractName(previous) + ' and ' + __contractName(required));
@@ -364,6 +402,12 @@ function __bindValues(bindings, loc, mutate) {
       }
       return;
     }
+    if (expected[0] === 'Result') {
+      const result = __resultValues.get(value);
+      if (!result) throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
+      return;
+    }
     const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
@@ -376,7 +420,13 @@ function __bindValues(bindings, loc, mutate) {
     if (previous) expected = __refine(previous, expected, loc);
     if (staged === expected) return;
     pending.set(value, expected);
-    if (expected[1] !== 'Any') {
+    if (expected[0] === 'Quenched') {
+      if (value.size !== 2 || typeof value.get('type') !== 'string' || !value.has('value')) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected) + ' with type and value fields');
+      }
+      const payload = value.get('value');
+      if (payload !== null) visit(payload, expected[1], depth + 1);
+    } else if (expected[1] !== 'Any') {
       for (const member of value.values()) visit(member, expected[1], depth + 1);
     }
   }
@@ -407,7 +457,7 @@ function __defineEnum(name, tag, names, loc) {
 }
 function __defineStruct(name, tag, fields, loc) {
   const schema = new Map(fields);
-  return __stdlibFunction((...args) => {
+  const construct = __stdlibFunction((...args) => {
     const bindings = fields.map(([, type], index) => [args[index], type]);
     __bindValues(bindings, loc);
     const value = Object.freeze(Object.create(null));
@@ -415,6 +465,8 @@ function __defineStruct(name, tag, fields, loc) {
     __nominalValues.set(value, {name, tag, schema, record});
     return value;
   }, fields.length);
+  __callParameters.set(construct, [fields.map(([name]) => name), fields.length]);
+  return construct;
 }
 function __setMember(value, target, name, loc) {
   if (target instanceof Map) return __set(value, target, name, loc);
@@ -451,6 +503,9 @@ function __equalNominal(left, right) {
 function __stringKey(key, loc) {
   if (typeof key !== 'string') throw new TypeError(loc + ': dictionary key requires String');
   return key;
+}
+function __condense(value) {
+  return value instanceof Map ? value.get('value') ?? null : null;
 }
 function __dict(entries, loc) {
   const result = new Map();
@@ -630,7 +685,13 @@ function __set(value, target, index, loc) {
     else target[slot] = value;
   };
   const contract = __contracts.get(target);
-  if (contract) __bindValues([[value, contract[1]]], loc, assign);
+  if (contract?.[0] === 'Quenched') {
+    if (slot !== 'type' && slot !== 'value') {
+      throw new TypeError(loc + ': Quenched requires exactly type and value fields');
+    }
+    if (slot === 'value' && value === null) assign();
+    else __bindValues([[value, slot === 'type' ? 'String' : contract[1]]], loc, assign);
+  } else if (contract) __bindValues([[value, contract[1]]], loc, assign);
   else assign();
   return value;
 }

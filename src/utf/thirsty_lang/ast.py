@@ -7,6 +7,7 @@ Every node carries a span tuple (line_start, col_start, line_end, col_end).
 from dataclasses import dataclass, field
 from typing import Any
 
+from utf.thirsty_lang.effect_bounds import Effect
 from utf.thirsty_lang.token import TokenType
 
 # === Expressions ===
@@ -58,6 +59,14 @@ class QuenchedLiteral(Expr):
 
 
 @dataclass
+class ResultLiteral(Expr):
+    """An intrinsic success or recoverable failure value."""
+
+    is_ok: bool
+    value: Expr
+
+
+@dataclass
 class Identifier(Expr):
     name: str
 
@@ -93,6 +102,7 @@ class GuardExpr(Expr):
 class CallExpr(Expr):
     callee: Expr
     args: list
+    arg_names: tuple[str, ...] = ()  # Names of the trailing arguments, in source order.
 
 
 @dataclass
@@ -106,6 +116,7 @@ class LambdaExpr(Expr):
     params: list  # list of (name, type_str)
     body: Any
     return_type: str | None = None
+    defaults: tuple[Expr, ...] = ()
 
 
 @dataclass
@@ -137,6 +148,7 @@ class DictLiteral(Expr):
 class NewExpr(Expr):
     class_name: str
     args: list
+    arg_names: tuple[str, ...] = ()
 
 
 @dataclass
@@ -359,6 +371,7 @@ class MorphDef(Stmt):
     name: str
     params: list
     body: Stmt
+    defaults: tuple[Expr, ...] = ()
 
 
 @dataclass
@@ -381,6 +394,8 @@ class FunctionDecl(Stmt):
     params: list  # list of (name, type_str)
     return_type: str | None  # optional return type annotation
     body: Stmt
+    effects: tuple[Effect, ...] | None = None
+    defaults: tuple[Expr, ...] = ()
 
 
 @dataclass
@@ -432,6 +447,8 @@ class GovernedFunctionDecl(Stmt):
     # Invariant: a predicate enforced at both call entry and exit.
     invariant_annotation: str | None = None
     invariant_expr: Expr | None = None
+    effects: tuple[Effect, ...] | None = None
+    defaults: tuple[Expr, ...] = ()
 
 
 # === Module & Program ===

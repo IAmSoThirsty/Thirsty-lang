@@ -108,7 +108,7 @@ verification record determines whether integration passed.
 | Time/randomness are effects even without file/network I/O | Pure checks cover those callables. General deterministic replay still requires an injected event/clock/randomness model. |
 | Accurate Float inference for division exposed operand-order-dependent numeric checks; valid `24 / (6 / 2)` was rejected | Fixed and verified in M3.1: accept mixed Int/Float arithmetic and comparisons symmetrically. Regressions cover nested division and both operand orders. |
 | Formatter statement boundaries could merge array, parenthesized, or unary-minus expressions into preceding statements | Fixed and verified in M3.1: preserve statement separation with parse-format-execute regression tests. |
-| Scalar Boolean arithmetic and comparison inherited numeric coercion | Fixed in current M3.2 implementation: reject Bool arithmetic, ordering, arithmetic negation, and mixed Bool/non-Bool equality; retain Boolean equality and logical operators. Native container/key equality remains unchanged. Consult the separate integration record. |
+| Scalar Boolean arithmetic and comparison inherited numeric coercion | Fixed in current M3.2 implementation: reject Bool arithmetic, ordering, arithmetic negation, and mixed Bool/present non-Bool equality; allow comparisons with none and retain Boolean equality and logical operators. Native container/key equality remains unchanged. Consult the separate integration record. |
 | Nested nominal annotations became Any, same-named declarations could compare structurally equal, and some generic wrappers ignored arguments | Fixed in current M3.2 implementation: recursive lexical resolution, declaration identity, and checks of every wrapper argument/base/arity. Malformed/excess arguments report errors; unknown annotations and omitted argument defaults remain gradual. Consult the separate integration record. |
 | Resolving top-level function signatures before nominal declarations erased their parameter/return types | Fixed in current M3.2 implementation: prepare nominal descriptors and recursive struct placeholders before function signatures; preserve runtime declaration order. Resolve signatures before parameter bindings can shadow type names. |
 | Known dictionary key annotations were ignored on indexed reads and writes | Fixed in current M3.2 implementation: compare known key types with the declared key annotation. Any keys remain dynamic and runtime hashing/equality is unchanged. Consult the separate integration record. |
@@ -116,7 +116,7 @@ verification record determines whether integration passed.
 | A declaration without an initializer lost its annotation in the checker | Fixed in current M3.2 implementation: retain the declared static type. Core execution still initializes the value to none; definite-assignment analysis remains open. |
 | Z3 could equate Boolean true with integer 1 and admit stale assurance | Fixed in current M3.2 implementation: preserve Boolean/numeric result distinctions and reject invalid Boolean operations in modeled paths. Advance Shadow engine to 0.4.0 and convergence methods v4; older engines require explicit historical integrity verification and reanalysis for current assurance. |
 | Callable common-type joining could conceal different arities or erase a narrower known alternative through Any compatibility | Fixed in M3.4: flatten known alternatives and deduplicate exact descriptors; require every possible signature at direct and known pipe/pipeline calls. Keep mixed callable/noncallable heterogeneous joins explicitly gradual. |
-| Runtime call binding used zip, silently dropping excess arguments or leaving missing parameters unbound | Fixed in M3.4: exact positional arity before parameter binding, body/contract evaluation, and fountain defaults. Caller argument expressions retain their existing evaluation order. `test_callable_arity.py` covers the repair; broader default/named argument design remains open. |
+| Runtime call binding used zip, silently dropping excess arguments or leaving missing parameters unbound | Fixed in M3.4: exact positional arity before parameter binding, body/contract evaluation, and fountain defaults. Caller argument expressions retain their existing evaluation order. `test_callable_arity.py` covers the repair; named arguments and trailing data-expression defaults now have explicit binding on both hosts. |
 | TypeVariable descriptors with different names could assign or join as the same type | Fixed in M3.4: compare names consistently; different names do not assign and join to Any. This does not implement quantified generic functions. |
 | Pipe fallback typing treated nominal constructors as noncallable, rejecting valid calls and accepting incorrect result annotations | Fixed in M3.4: direct struct/enum constructor names retain nominal return types; struct fields supply argument checks. Explicit instances keep fallback behavior. Ambiguous nominal aliases remain Any until constructor identity has its own descriptor. |
 
@@ -441,6 +441,35 @@ There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
 
+[Named arguments](GENERAL_PURPOSE_LANGUAGE.md#named-arguments) bind values by
+declared names while preserving source-order evaluation on both hosts.
+Known callable descriptors carry names and both hosts verify dynamic binding
+before running the body. [Parameter defaults](GENERAL_PURPOSE_LANGUAGE.md#parameter-defaults)
+fill omitted trailing slots on both hosts after validating the call shape.
+Read-only data expressions can use earlier values and the declaration
+environment. The assembled typed arguments participate in normal contract
+and governance checks.
+
+[Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
+through Quenched[T] and condense. Reference and governed Node enforce the same
+payload and shape contracts at annotation boundaries and through aliases.
+Reads can produce the payload or none. [Recoverable results](GENERAL_PURPOSE_LANGUAGE.md#recoverable-results)
+carry an immutable success or failure variant on both hosts. Typed bindings
+validate the active payload and keep constraints on mutable aliases. Reference
+governed function proofs include the result projection. The shared checker
+[refines branch types](GENERAL_PURPOSE_LANGUAGE.md#type-narrowing-in-branches)
+for immutable optional and Result values, including short-circuit conditions
+and facts shared by every path that reaches the next statement.
+Definite assignment remains open.
+
+The portable
+[literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
+cover split, join, replace, trim, scalar indexing, and exact prefix and suffix
+checks. Both hosts validate well-formed strings and bound UTF-8 sizes and
+piece counts. The namespace import is governed while the operations can run
+inside an empty function effect bound. Locale-aware transforms, normalization,
+and grapheme segmentation remain open.
+
 The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid
 mutation, static rejection and runtime rejection through an `Any` alias. The
@@ -483,6 +512,17 @@ The reference and Node hosts publish bounded UTF-8 output through
 Tests cover preserving an existing file on denial, cancellation and failed
 staging, and concurrent creation without overwriting a successful publisher.
 
+Both hosts support bounded exact `Decimal` values with explicit rounding.
+The parity fixture calculates a report in a pure imported module, uses the
+same V2 project lock on both hosts, and publishes the result through a
+separately authorized file target.
+
+Both hosts support proleptic Gregorian dates and exact Unix-microsecond
+conversion for explicit UTC and fixed-offset timestamps. Pure calendar
+calculations require import permission. Live clock adapters use distinct
+TARL read targets for UTC text and epoch milliseconds. Time zone database
+support and deterministic replay of live inputs remain separate work.
+
 ## Distinctive security features worth pursuing
 
 These are language-specific proposals unless explicitly marked implemented.
@@ -494,11 +534,13 @@ stdout grant ledger shared by both hosts across restarts and independent
 operator stop for new stdout dispatches. Run-generation invalidation,
 required audit under failure and OS isolation remain open.
 
-1. **Effect types and capability attenuation.** Build on implemented runtime
-   gates and pure-call propagation. A function declares read/write/network/execute
-   effects; callbacks and imported closures carry a checked upper bound. Delegation
-   may narrow targets, time, and budgets but cannot manufacture authority. Test
-   higher-order functions, aliases, recursion, and inference failures.
+1. **Effect types and capability attenuation.** Local development implements
+   [exact function effect bounds](GENERAL_PURPOSE_LANGUAGE.md#function-effect-bounds)
+   on the reference and governed Node hosts. A caller and its callees, including
+   callbacks and module exports, operate within the intersection of their bounds.
+   The checker catches directly visible violations, and the hosts enforce the
+   same limit at dispatch. General effect inference, effect parameters for
+   higher-order signatures, and delegation of time and budget limits remain open.
 2. **Authority lifetime as a value property.** Current effects revalidate signed
    identity windows and live issuer trust. Extend this to single-use or affine
    capability handles with explicit transfer/revocation and request-bound receipts.

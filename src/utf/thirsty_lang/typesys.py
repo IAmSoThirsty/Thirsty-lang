@@ -6,6 +6,8 @@ Base types, generic types, unification, and assignability checking.
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from utf.thirsty_lang.effect_bounds import EffectBound, format_effects
+
 
 class Type:
     """Base class for all types."""
@@ -21,6 +23,11 @@ class IntType(Type):
 
 @dataclass
 class FloatType(Type):
+    pass
+
+
+@dataclass
+class DecimalType(Type):
     pass
 
 
@@ -153,6 +160,13 @@ class TypeVariable(Type):
 class FunctionType(Type):
     param_types: list[Type] = field(default_factory=list)
     return_type: Type = field(default_factory=VoidType)
+    effects: EffectBound | None = None
+    param_names: tuple[str, ...] | None = None
+    required: int | None = None
+
+    @property
+    def minimum_arity(self) -> int:
+        return len(self.param_types) if self.required is None else self.required
 
 
 @dataclass(eq=False)
@@ -176,7 +190,12 @@ class ConstructorType(Type):
             if isinstance(self.instance_type, StructType)
             else [AnyType()]
         )
-        return FunctionType(params, self.instance_type)
+        names = (
+            tuple(self.instance_type.field_types)
+            if isinstance(self.instance_type, StructType)
+            else None
+        )
+        return FunctionType(params, self.instance_type, param_names=names)
 
     def __eq__(self, other):
         return isinstance(other, ConstructorType) and _same_type(
@@ -261,6 +280,7 @@ class ValueChoiceType(Type):
 TYPE_NAME_MAP: "dict[str, type[Type]]" = {
     "Int": IntType,
     "Float": FloatType,
+    "Decimal": DecimalType,
     "Bool": BoolType,
     "String": StringType,
     "Void": VoidType,
@@ -362,7 +382,7 @@ def type_from_name(
             if not isinstance(resolved, Type):
                 raise TypeError("type name resolver must return a Type or None")
             return resolved
-    cls = TYPE_NAME_MAP.get(name)
+    cls = TYPE_NAME_MAP.get("Decimal" if name.casefold() == "decimal" else name)
     return cls() if cls else AnyType()
 
 
@@ -413,7 +433,10 @@ def _same_type(left: Type, right: Type) -> bool:
         )
     if isinstance(left, FunctionType) and isinstance(right, FunctionType):
         return (
-            len(left.param_types) == len(right.param_types)
+            left.effects == right.effects
+            and left.param_names == right.param_names
+            and left.minimum_arity == right.minimum_arity
+            and len(left.param_types) == len(right.param_types)
             and all(
                 _same_type(a, b)
                 for a, b in zip(left.param_types, right.param_types, strict=True)
@@ -514,6 +537,17 @@ def is_assignable(source: Type, target: Type) -> bool:
                 )
             )
         if isinstance(source, FunctionType) and isinstance(target, FunctionType):
+            if source.minimum_arity > target.minimum_arity:
+                return False
+            if (
+                target.param_names is not None
+                and source.param_names != target.param_names
+            ):
+                return False
+            if target.effects is not None and (
+                source.effects is None or not source.effects <= target.effects
+            ):
+                return False
             if len(source.param_types) != len(target.param_types):
                 return False
             for sp, tp in zip(source.param_types, target.param_types, strict=True):
@@ -537,6 +571,8 @@ def type_to_string(t: Type) -> str:
         return "Int"
     elif isinstance(t, FloatType):
         return "Float"
+    elif isinstance(t, DecimalType):
+        return "Decimal"
     elif isinstance(t, BoolType):
         return "Bool"
     elif isinstance(t, StringType):
@@ -572,7 +608,8 @@ def type_to_string(t: Type) -> str:
     elif isinstance(t, FunctionType):
         params = ", ".join(type_to_string(p) for p in t.param_types)
         ret = type_to_string(t.return_type)
-        return f"({params}) -> {ret}"
+        rendered = format_effects(sorted(t.effects)) if t.effects is not None else ""
+        return f"({params}) -> {ret}{rendered}"
     elif isinstance(t, ConstructorType):
         return f"Constructor[{type_to_string(t.instance_type)}]"
     elif isinstance(t, FunctionUnionType):

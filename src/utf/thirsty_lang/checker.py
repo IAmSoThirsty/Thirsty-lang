@@ -3,9 +3,10 @@ Thirsty-Lang Type Checker / Semantic Analyzer
 Lexical scoping, type checking, governance validation, and error reporting.
 """
 
-from typing import cast
-
+from collections.abc import Iterable
+from contextlib import contextmanager
 from enum import Enum
+from typing import cast
 
 from utf.thirsty_lang.ast import (
     ArmorExpr,
@@ -49,6 +50,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -69,12 +71,25 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
+from utf.thirsty_lang.effect_bounds import (
+    EffectBound,
+    checked_effects,
+    intersect_effects,
+)
 from utf.thirsty_lang.execution import resolve_execution_mode
+from utf.thirsty_lang.flow_facts import (
+    GuardFacts,
+    branch_continuation,
+    guard_facts,
+    merge_facts,
+)
 from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
     ConstructorType,
+    DecimalType,
     DictType,
     EnumType,
     ErrorType,
@@ -85,6 +100,7 @@ from utf.thirsty_lang.typesys import (
     IntType,
     QuenchedType,
     ReservoirType,
+    ResultType,
     StringType,
     StructType,
     TaskType,
@@ -153,24 +169,49 @@ def _nearest_match(name: str, candidates: list[str], max_dist: int = 3) -> list[
 class Scope:
     """A lexical scope with variable bindings and type information."""
 
-    def __init__(self, parent: "Scope | None" = None):
+    def __init__(self, parent: "Scope | None" = None, *, deferred: bool = False):
         self.parent = parent
+        self.deferred = deferred
         self.bindings: dict[str, dict] = {}  # name -> {type, is_mut, kind}
+        self.assumptions: dict[str, dict] = {}
+        self.pending_bindings: set[str] = set()
 
     def declare(self, name: str, info: dict) -> bool:
         """Declare a new binding. Returns False if already declared in this scope."""
         if name in self.bindings:
             return False
+        self.assumptions.pop(name, None)
         self.bindings[name] = info
         return True
 
-    def lookup(self, name: str) -> dict | None:
-        """Look up a binding in this scope or enclosing scopes."""
-        if name in self.bindings:
-            return self.bindings[name]
-        if self.parent:
-            return self.parent.lookup(name)
+    def lookup(self, name: str, *, current_activation: bool = False) -> dict | None:
+        """Resolve declarations, keeping guard facts inside their execution scope."""
+        scope: Scope | None = self
+        include_assumptions = True
+        while scope is not None:
+            if include_assumptions and name in scope.assumptions:
+                return scope.assumptions[name]
+            if name in scope.bindings:
+                return scope.bindings[name]
+            # A branch proof applies to one execution of the enclosing scope.
+            if scope.deferred:
+                if current_activation:
+                    return None
+                include_assumptions = False
+            scope = scope.parent
         return None
+
+    def pending_capture(self, name: str, *, deferred: bool = False) -> bool:
+        """Whether a delayed read or write could reach a different declaration."""
+        scope: Scope | None = self
+        while scope is not None:
+            if deferred and name in scope.pending_bindings:
+                return True
+            if name in scope.bindings:
+                return False
+            deferred = deferred or scope.deferred
+            scope = scope.parent
+        return False
 
     def is_mutable(self, name: str) -> bool:
         info = self.lookup(name)
@@ -192,6 +233,7 @@ class Checker:
         self._annotation_leaves = annotation_leaves
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
+        self._effect_bound: EffectBound | None = None
         self._requested_mode = mode
         self._allow_ungoverned = allow_ungoverned
         _, self.in_governed_mode = resolve_execution_mode(
@@ -204,9 +246,9 @@ class Checker:
         self.effect_warnings = effect_warnings
         self._literal_shapes: dict[str, Expr] = {}
 
-    def enter_scope(self):
+    def enter_scope(self, *, deferred: bool = False):
         self._literal_shapes.clear()
-        self.scope = Scope(self.scope)
+        self.scope = Scope(self.scope, deferred=deferred)
 
     def exit_scope(self):
         self._literal_shapes.clear()
@@ -216,6 +258,7 @@ class Checker:
     def check_all(self, ast: Program) -> list[Diagnostic]:
         """Type-check an entire Program AST."""
         self.errors = []
+        self.scope.assumptions.clear()
         self._literal_shapes.clear()
         self._prechecked_nominals = set()
         if getattr(ast, "parse_failed", False):
@@ -255,9 +298,7 @@ class Checker:
         self._register_builtins()
         # Hoist top-level function/class names so forward references resolve.
         self._hoist_declarations(ast.stmts)
-        # Check all statements
-        for stmt in ast.stmts:
-            self._check_stmt(stmt)
+        self._check_statements(ast.stmts, module=True)
         if self.effect_warnings:
             from utf.thirsty_lang.proof_obligations import (
                 effect_warning_diagnostics,
@@ -316,7 +357,17 @@ class Checker:
                 if not self.scope.declare(
                     stmt.name,
                     {
-                        "type": FunctionType(param_types, ret_type),
+                        "type": FunctionType(
+                            param_types,
+                            ret_type,
+                            checked_effects(stmt.effects),
+                            tuple(name for name, _ in stmt.params),
+                            (
+                                len(stmt.params) - len(stmt.defaults)
+                                if stmt.defaults
+                                else None
+                            ),
+                        ),
                         "is_mut": False,
                         "kind": "function",
                     },
@@ -391,7 +442,7 @@ class Checker:
                     return value
         return None
 
-    def _check_stmt(self, stmt: Stmt):
+    def _check_stmt(self, stmt: Stmt) -> GuardFacts | None:
         # Calls, escaping effects, unknown writes and control-flow joins end the
         # straight-line facts about literal positions. A same-kind scalar write
         # at a known position preserves the slot's type.
@@ -420,7 +471,7 @@ class Checker:
         elif isinstance(stmt, ClassDecl):
             self._check_class_decl(stmt)
         elif isinstance(stmt, IfStmt):
-            self._check_if_stmt(stmt)
+            return self._check_if_stmt(stmt)
         elif isinstance(stmt, WhileStmt):
             self._check_while_stmt(stmt)
         elif isinstance(stmt, ForStmt):
@@ -428,18 +479,23 @@ class Checker:
         elif isinstance(stmt, TimesStmt):
             self._check_times_stmt(stmt)
         elif isinstance(stmt, BlockStmt):
-            self._check_block(stmt)
+            return self._check_block(stmt)
         elif isinstance(stmt, ReturnStmt):
             self._check_return_stmt(stmt)
+            return None
         elif isinstance(stmt, PourStmt):
+            self._check_effect(stmt, "write", "stdout")
             self._check_expr(stmt.value)
         elif isinstance(stmt, SipStmt):
+            self._check_effect(stmt, "read", "stdin")
             self._check_expr(stmt.target)
         elif isinstance(stmt, AssignStmt):
             self._check_assign_stmt(stmt)
         elif isinstance(stmt, SymbolStmt):
             self._check_symbol_stmt(stmt)
         elif isinstance(stmt, ImportStmt):
+            if stmt.module_path.startswith("thirst::"):
+                self._check_effect(stmt, "import", stmt.module_path)
             self._check_import_stmt(stmt)
         elif isinstance(stmt, ExprStmt):
             self._check_expr(stmt.expr)
@@ -471,6 +527,7 @@ class Checker:
             self._check_block(stmt.finalizer)
         elif isinstance(stmt, ThrowStmt):
             self._check_expr(stmt.value)
+            return None
         elif isinstance(stmt, MorphDef):
             self._check_function_decl(
                 FunctionDecl(
@@ -479,6 +536,7 @@ class Checker:
                     params=stmt.params,
                     return_type=None,
                     body=stmt.body,
+                    defaults=stmt.defaults,
                 )
             )
         elif isinstance(stmt, DefendStrat):
@@ -501,8 +559,20 @@ class Checker:
                 self._check_block(stmt.canonical_block)
         else:
             self._unsupported(stmt, f"unsupported statement: {type(stmt).__name__}")
+        return {}
 
-    def _resolve_type(self, name: str, node: Stmt | Expr | None = None) -> Type:
+    def _check_effect(self, stmt: Stmt, action: str, target: str) -> None:
+        if (
+            self._effect_bound is not None
+            and (action, target) not in self._effect_bound
+        ):
+            self._unsupported(
+                stmt, f"Effect {action} {target} is outside the declared bound"
+            )
+
+    def _resolve_type(
+        self, name: str, node: Stmt | Expr, *, deferred: bool = False
+    ) -> Type:
         primitive = {
             "int": "Int",
             "float": "Float",
@@ -513,6 +583,8 @@ class Checker:
         }
 
         def resolve_leaf(leaf: str) -> Type | None:
+            if self._reject_pending_capture(leaf, node, deferred=deferred):
+                return ErrorType()
             info = self.scope.lookup(leaf)
             value_type = info.get("type") if info else None
             if isinstance(value_type, ConstructorType):
@@ -537,7 +609,7 @@ class Checker:
             return None
 
         try:
-            if self._annotation_leaves is None or node is None:
+            if self._annotation_leaves is None:
                 return type_from_name(name, resolve_leaf)
             leaves: dict[str, Type] = {}
 
@@ -555,7 +627,7 @@ class Checker:
                 Diagnostic(
                     "E901",
                     f"Invalid type annotation: {exc}",
-                    node.span if node is not None else (1, 1, 1, 1),
+                    node.span,
                     "error",
                 )
             )
@@ -600,15 +672,22 @@ class Checker:
             ):
                 self._literal_shapes[stmt.name] = stmt.init_expr
 
-    def _check_function_decl(self, stmt: FunctionDecl):
-        # Top-level names are pre-declared by the hoist pass; only declare (and
-        # duplicate-check) names that weren't hoisted (e.g. class methods).
+    def _check_function_decl(
+        self,
+        stmt: FunctionDecl | GovernedFunctionDecl,
+        *,
+        member_scope: Scope | None = None,
+    ):
+        # A fountain's members are reached through the receiver at runtime.
+        # Keep their declaration names out of the method's lexical environment.
+        binding_scope = member_scope if member_scope is not None else self.scope
         already_hoisted = (
-            stmt.name in self._hoisted
-            and self.scope.bindings.get(stmt.name) is not None
+            member_scope is None
+            and stmt.name in self._hoisted
+            and stmt.name in binding_scope.bindings
         )
         if not already_hoisted:
-            if not self.scope.declare(
+            if not binding_scope.declare(
                 stmt.name,
                 {
                     "type": FunctionType([], AnyType()),
@@ -618,44 +697,84 @@ class Checker:
             ):
                 self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
                 return
-        # Resolve the whole signature in the declaration scope before value
-        # parameters can shadow nominal type names used later in that signature.
+        # Runtime contracts resolve signature types in the defining environment
+        # when called, before parameters are bound.
         param_types = [
-            self._resolve_type(ptype, stmt) if ptype else AnyType()
+            self._resolve_type(ptype, stmt, deferred=True) if ptype else AnyType()
             for _, ptype in stmt.params
         ]
         ret_type = (
-            self._resolve_type(stmt.return_type, stmt)
+            self._resolve_type(stmt.return_type, stmt, deferred=True)
             if stmt.return_type
             else AnyType()
         )
-        self.enter_scope()
-        for (pname, _), parameter_type in zip(stmt.params, param_types, strict=True):
-            if not self.scope.declare(
-                pname, {"type": parameter_type, "is_mut": False, "kind": "param"}
-            ):
+        self.enter_scope(deferred=True)
+        first_default = len(stmt.params) - len(stmt.defaults)
+        for index, ((pname, _), parameter_type) in enumerate(
+            zip(stmt.params, param_types, strict=True)
+        ):
+            if index >= first_default:
+                self._check_parameter_default(
+                    stmt.defaults[index - first_default], parameter_type
+                )
+            binding = {"type": parameter_type, "is_mut": False, "kind": "param"}
+            if not self.scope.declare(pname, binding):
                 self.errors.append(make_error("E010", span=stmt.span, name=pname))
         # Set return type context. No annotation → Any (gradual default), so
         # returns are unconstrained rather than forced to Void. (review F2)
         old_return_type = self.current_function_return_type
         self.current_function_return_type = ret_type
-        # Check body
-        self._check_block(stmt.body)
-        self.current_function_return_type = old_return_type
-        self.exit_scope()
+        previous_bound = self._effect_bound
+        self._effect_bound = intersect_effects(
+            previous_bound, checked_effects(stmt.effects)
+        )
+        if isinstance(stmt, GovernedFunctionDecl):
+            # The exit contract binds result in this environment after the body.
+            self.scope.pending_bindings.add("result")
+        try:
+            self._check_block(stmt.body)
+        finally:
+            self._effect_bound = previous_bound
+            self.current_function_return_type = old_return_type
+            self.exit_scope()
         # Update binding with proper function type
-        self.scope.bindings[stmt.name] = {
-            "type": FunctionType(param_types, ret_type),
+        binding_scope.bindings[stmt.name] = {
+            "type": FunctionType(
+                param_types,
+                ret_type,
+                checked_effects(stmt.effects),
+                tuple(name for name, _ in stmt.params),
+                len(stmt.params) - len(stmt.defaults) if stmt.defaults else None,
+            ),
             "is_mut": False,
             "kind": "function",
         }
+
+    def _check_parameter_default(self, default: Expr, expected: Type) -> None:
+        actual = self._check_expr(default)
+        if not self._is_expr_assignable(default, actual, expected):
+            self.errors.append(
+                make_error(
+                    "E021",
+                    span=default.span,
+                    found=type_to_string(actual),
+                    expected=type_to_string(expected),
+                )
+            )
 
     def _is_expr_assignable(self, expr: Expr, actual: Type, expected: Type) -> bool:
         """Contextual construction may widen fresh values, never shared children."""
         if isinstance(expected, ValueChoiceType):
             if not isinstance(
                 expr,
-                (ArrayLiteral, DictLiteral, QuenchedLiteral, SliceExpr, CascadeCall),
+                (
+                    ArrayLiteral,
+                    DictLiteral,
+                    QuenchedLiteral,
+                    ResultLiteral,
+                    SliceExpr,
+                    CascadeCall,
+                ),
             ):
                 return is_assignable(actual, expected)
             # A fresh collection may use any compatible construction target.
@@ -685,6 +804,9 @@ class Checker:
             if expr.value is None or isinstance(expr.value, NoneLiteral):
                 return True
             pairs = [(expr.value, expected.inner_type)]
+        elif isinstance(expr, ResultLiteral) and isinstance(expected, ResultType):
+            payload = expected.ok_type if expr.is_ok else expected.err_type
+            pairs = [(expr.value, payload)]
         elif isinstance(expr, ArrayLiteral) and isinstance(expected, ReservoirType):
             pairs = [(element, expected.inner_type) for element in expr.elements]
         elif isinstance(expr, DictLiteral) and isinstance(expected, DictType):
@@ -693,10 +815,15 @@ class Checker:
         elif isinstance(expr, CascadeCall):
             return self._is_expr_assignable(expr.expr, actual, expected)
         elif isinstance(expr, BinaryOp) and expr.op in (TokenType.AND, TokenType.OR):
-            return all(
-                self._is_expr_assignable(operand, self._check_expr(operand), expected)
-                for operand in (expr.left, expr.right)
-            )
+            if not self._is_expr_assignable(
+                expr.left, self._check_expr(expr.left), expected
+            ):
+                return False
+            yes, no = guard_facts(expr.left)
+            with self._under_guard(yes if expr.op == TokenType.AND else no):
+                return self._is_expr_assignable(
+                    expr.right, self._check_expr(expr.right), expected
+                )
         else:
             return is_assignable(actual, expected)
         valid = True
@@ -724,11 +851,12 @@ class Checker:
                 stmt.name, {"type": AnyType(), "is_mut": False, "kind": "class"}
             ):
                 self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
-        self.enter_scope()
+        members = Scope()
+        self.enter_scope(deferred=True)
         for field_spec in stmt.fields:
             fname, ftype = field_spec[0], field_spec[1]
             t = self._resolve_type(ftype, stmt) if ftype else AnyType()
-            self.scope.declare(fname, {"type": t, "is_mut": True, "kind": "field"})
+            members.declare(fname, {"type": t, "is_mut": True, "kind": "field"})
             default_expr = field_spec[2] if len(field_spec) > 2 else None
             if default_expr is not None:
                 actual = self._check_expr(default_expr)
@@ -741,8 +869,15 @@ class Checker:
                             expected=type_to_string(t),
                         )
                     )
+        self.exit_scope()
         for method in stmt.methods:
             params = method.params
+            if (
+                method.defaults
+                and len(method.defaults) == len(params)
+                and params[0][0] in ("self", "this")
+            ):
+                self._unsupported(method, "A receiver cannot have a parameter default")
             positional = (
                 params[1:] if params and params[0][0] in ("self", "this") else params
             )
@@ -750,10 +885,73 @@ class Checker:
                 self._unsupported(
                     method, "Method parameter 'this' conflicts with the bound receiver"
                 )
-            self._check_function_decl(method)
-        self.exit_scope()
+            if method.name == "init" and method.defaults:
+                unavailable: tuple[str, ...] = ("this",)
+                if positional is not params:
+                    unavailable += (params[0][0],)
+                try:
+                    validate_defaults(
+                        method.defaults, len(params), unavailable=unavailable
+                    )
+                except ValueError as error:
+                    self._unsupported(method, str(error))
+            self._check_function_decl(method, member_scope=members)
 
-    def _check_if_stmt(self, stmt: IfStmt):
+    def _flow_assumptions(self, facts: GuardFacts) -> dict[str, dict]:
+        assumptions: dict[str, dict] = {}
+        for (name, kind), truth in facts.items():
+            info = assumptions.get(name) or self.scope.lookup(
+                name, current_activation=True
+            )
+            if (
+                not info
+                or info.get("is_mut")
+                or info.get("kind") not in ("variable", "param", "loop_var")
+            ):
+                continue
+            known = info.get("type")
+            if not isinstance(known, Type):
+                continue
+            alternatives = _alternatives(known)
+            if kind == "present":
+                if not isinstance(known, ValueChoiceType):
+                    continue
+                selected = tuple(
+                    item for item in alternatives if isinstance(item, VoidType) != truth
+                )
+                if selected and len(selected) < len(alternatives):
+                    assumptions[name] = {
+                        **info,
+                        "type": (
+                            selected[0]
+                            if len(selected) == 1
+                            else ValueChoiceType(selected)
+                        ),
+                    }
+            else:
+                results = tuple(
+                    item for item in alternatives if not isinstance(item, VoidType)
+                )
+                if results and all(isinstance(item, ResultType) for item in results):
+                    narrowed = (
+                        results[0] if len(results) == 1 else ValueChoiceType(results)
+                    )
+                    assumptions[name] = {**info, "type": narrowed, "result_ok": truth}
+        return assumptions
+
+    @contextmanager
+    def _under_guard(self, facts: GuardFacts):
+        previous = self.scope
+        assumptions = self._flow_assumptions(facts)
+        if assumptions:
+            self.scope = Scope(previous)
+            self.scope.assumptions = assumptions
+        try:
+            yield
+        finally:
+            self.scope = previous
+
+    def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
         cond_type = self._check_expr(stmt.condition)
         if not isinstance(cond_type, BoolType) and not isinstance(cond_type, AnyType):
             self.errors.append(
@@ -761,12 +959,10 @@ class Checker:
                     "E024", span=stmt.condition.span, found=type_to_string(cond_type)
                 )
             )
-        self._check_block(stmt.then_block)
-        if stmt.else_block:
-            if isinstance(stmt.else_block, IfStmt):
-                self._check_if_stmt(stmt.else_block)
-            else:
-                self._check_block(stmt.else_block)
+        yes, no = guard_facts(stmt.condition)
+        after_then = self._check_block(stmt.then_block, yes)
+        after_else = self._check_block(stmt.else_block, no) if stmt.else_block else {}
+        return branch_continuation(yes, no, after_then, after_else)
 
     def _check_while_stmt(self, stmt: WhileStmt):
         cond_type = self._check_expr(stmt.condition)
@@ -776,7 +972,8 @@ class Checker:
                     "E024", span=stmt.condition.span, found=type_to_string(cond_type)
                 )
             )
-        self._check_block(stmt.body)
+        yes, _ = guard_facts(stmt.condition)
+        self._check_block(stmt.body, yes)
 
     def _check_for_stmt(self, stmt: ForStmt):
         iterable_type = self._check_expr(stmt.iterable)
@@ -813,14 +1010,65 @@ class Checker:
         self._check_expr(stmt.count)
         self._check_block(stmt.body)
 
-    def _check_block(self, stmt: Stmt):
+    def _check_statements(
+        self, statements: list[Stmt], *, module: bool = False
+    ) -> GuardFacts | None:
+        declarations: dict[str, Stmt] = {}
+        for stmt in statements:
+            if isinstance(stmt, (VariableDecl, MorphDef)):
+                declarations[stmt.name] = stmt
+            elif isinstance(stmt, ImportStmt):
+                declarations[stmt.alias or stmt.module_path] = stmt
+            elif isinstance(stmt, SymbolStmt):
+                declarations[stmt.symbol_name] = stmt
+            elif not module and isinstance(
+                stmt,
+                (FunctionDecl, GovernedFunctionDecl, ClassDecl, EnumDecl, StructDecl),
+            ):
+                # At module level these names already have hoisted descriptors.
+                declarations[stmt.name] = stmt
+        scope = self.scope
+        previous = scope.pending_bindings
+        scope.pending_bindings = previous | declarations.keys()
+        names_by_statement = {id(stmt): name for name, stmt in declarations.items()}
+        continuing: GuardFacts | None = {}
+        try:
+            for stmt in statements:
+                name = names_by_statement.get(id(stmt))
+                if name is not None and name not in previous:
+                    scope.pending_bindings.remove(name)
+                after = self._check_stmt(stmt)
+                if after is None:
+                    continuing = None
+                elif continuing is not None and after:
+                    scope.assumptions.update(self._flow_assumptions(after))
+                    merge_facts(continuing, after)
+        finally:
+            scope.pending_bindings = previous
+        return continuing
+
+    def _check_block(
+        self, stmt: Stmt, facts: GuardFacts | None = None
+    ) -> GuardFacts | None:
         if isinstance(stmt, BlockStmt):
+            assumptions = self._flow_assumptions(facts or {})
             self.enter_scope()
-            for s in stmt.statements:
-                self._check_stmt(s)
-            self.exit_scope()
+            self.scope.assumptions = assumptions
+            try:
+                after = self._check_statements(stmt.statements)
+                if after is None:
+                    return None
+                # Facts about declarations in this block cannot describe a parent binding.
+                return {
+                    key: value
+                    for key, value in after.items()
+                    if key[0] not in self.scope.bindings
+                }
+            finally:
+                self.exit_scope()
         else:
-            self._check_stmt(stmt)
+            with self._under_guard(facts or {}):
+                return self._check_stmt(stmt)
 
     def _check_return_stmt(self, stmt: ReturnStmt):
         if stmt.value:
@@ -858,6 +1106,8 @@ class Checker:
         expected_types: list[Type] | None = None
         if isinstance(stmt.target, Identifier):
             name = stmt.target.name
+            if self._reject_pending_capture(name, stmt.target):
+                return
             info = self.scope.lookup(name)
             if info is None:
                 # Check "did you mean?"
@@ -910,9 +1160,10 @@ class Checker:
 
     def _check_import_stmt(self, stmt: ImportStmt):
         alias = stmt.alias or stmt.module_path
-        self.scope.declare(
+        if not self.scope.declare(
             alias, {"type": AnyType(), "is_mut": False, "kind": "module"}
-        )
+        ):
+            self.errors.append(make_error("E010", span=stmt.span, name=alias))
 
     def _declare_nominal(
         self, stmt: EnumDecl | StructDecl
@@ -971,7 +1222,9 @@ class Checker:
                 self._unsupported(
                     stmt, f"duplicate field '{fname}' in struct '{stmt.name}'"
                 )
-            field_types[fname] = self._resolve_type(ftype, stmt) if ftype else AnyType()
+            field_types[fname] = (
+                self._resolve_type(ftype, stmt, deferred=True) if ftype else AnyType()
+            )
         descriptor.field_types.update(field_types)
 
     def _check_interface_decl(self, stmt: InterfaceDecl):
@@ -995,15 +1248,15 @@ class Checker:
         # contract clause (requires / ensures / invariant) is present, so the
         # "missing contract" case is structurally impossible here — no runtime
         # check needed. Type-check the function body like any other.
-        self._check_function_decl(
-            FunctionDecl(
-                name=stmt.name,
-                params=stmt.params,
-                return_type=stmt.return_type,
-                body=stmt.body,
-                span=stmt.span,
-            )
-        )
+        self._check_function_decl(stmt)
+
+    def _reject_pending_capture(
+        self, name: str, node: Stmt | Expr, *, deferred: bool = False
+    ) -> bool:
+        if not self.scope.pending_capture(name, deferred=deferred):
+            return False
+        self.errors.append(make_error("E013", span=node.span, name=name))
+        return True
 
     def _check_subscript(self, expr: Subscript, *, assignment: bool = False) -> Type:
         targets = self._subscript_targets(expr, assignment=assignment)
@@ -1026,6 +1279,16 @@ class Checker:
         *,
         assignment: bool,
     ) -> Type:
+        if isinstance(collection_type, QuenchedType):
+            if not isinstance(index_type, (StringType, AnyType, ErrorType)):
+                self._unsupported(expr.index, "Quenched indices must be Strings")
+                return ErrorType()
+            if isinstance(expr.index, StringLiteral):
+                return self._quenched_field(collection_type, expr.index.value, expr)
+            if assignment:
+                # The runtime distinguishes the metadata and payload keys.
+                return AnyType()
+            return _join_types([StringType(), collection_type.inner_type, VoidType()])
         if isinstance(collection_type, DictType):
             if not self._is_expr_assignable(
                 expr.index, index_type, collection_type.key_type
@@ -1080,22 +1343,47 @@ class Checker:
                 make_error("E031", span=call.span, found=type_to_string(callee_type))
             )
             return ErrorType()
-        for expected in sorted({len(item.param_types) for item in signatures}):
-            if expected != len(args):
-                self.errors.append(
-                    make_error(
-                        "E030",
-                        span=call.span,
-                        name=str(callee),
-                        expected=expected,
-                        got=len(args),
-                    )
-                )
         result = signatures[0].return_type
+        names = call.arg_names if isinstance(call, (CallExpr, NewExpr)) else ()
+        reported_arity = set()
         for signature in signatures:
-            for arg, actual, expected_type in zip(
-                args, arg_types, signature.param_types, strict=False
-            ):
+            result = unify(result, signature.return_type)
+            minimum, maximum = signature.minimum_arity, len(signature.param_types)
+            if not minimum <= len(args) <= maximum:
+                bounds = (minimum, maximum)
+                if bounds not in reported_arity:
+                    self.errors.append(
+                        make_error(
+                            "E030",
+                            span=call.span,
+                            name=str(callee),
+                            expected=(
+                                maximum
+                                if minimum == maximum
+                                else f"{minimum} to {maximum}"
+                            ),
+                            got=len(args),
+                        )
+                    )
+                    reported_arity.add(bounds)
+                continue
+            bindings: Iterable[tuple[Expr, Type, Type]]
+            if names:
+                try:
+                    order = argument_order(
+                        signature.param_names, len(args), names, minimum
+                    )
+                except TypeError as error:
+                    self._unsupported(call, str(error))
+                    continue
+                bindings = (
+                    (args[source], arg_types[source], signature.param_types[slot])
+                    for slot, source in enumerate(order)
+                    if source is not None
+                )
+            else:
+                bindings = zip(args, arg_types, signature.param_types, strict=False)
+            for arg, actual, expected_type in bindings:
                 if not self._is_expr_assignable(arg, actual, expected_type):
                     self.errors.append(
                         make_error(
@@ -1105,15 +1393,49 @@ class Checker:
                             expected=type_to_string(expected_type),
                         )
                     )
-            result = unify(result, signature.return_type)
         return result
 
+    def _quenched_field(self, descriptor: QuenchedType, name: str, expr: Expr) -> Type:
+        if name == "type":
+            return StringType()
+        if name == "value":
+            return unify(descriptor.inner_type, VoidType())
+        self._unsupported(expr, f"Quenched has no field '{name}'")
+        return ErrorType()
+
     def _check_member_type(
-        self, object_type: Type, expr: MemberAccess, *, assignment: bool = False
+        self,
+        object_type: Type,
+        expr: MemberAccess,
+        *,
+        assignment: bool = False,
+        result_ok: bool | None = None,
     ) -> Type:
         """Member access respects constructor/instance identity through choices."""
         if isinstance(object_type, (AnyType, TaskType)):
             return AnyType()
+        if isinstance(object_type, ResultType):
+            if assignment:
+                self._unsupported(expr, "Result fields are read-only")
+                return ErrorType()
+            if expr.member in ("is_ok", "is_err"):
+                return BoolType()
+            if expr.member == "value":
+                if result_ok is not None:
+                    return object_type.ok_type if result_ok else VoidType()
+                return unify(object_type.ok_type, VoidType())
+            if expr.member == "error":
+                if result_ok is not None:
+                    return VoidType() if result_ok else object_type.err_type
+                return unify(object_type.err_type, VoidType())
+            if expr.member == "unwrap":
+                return FunctionType([], object_type.ok_type)
+            if expr.member == "unwrap_error":
+                return FunctionType([], object_type.err_type)
+            self._unsupported(expr, f"Result has no field '{expr.member}'")
+            return ErrorType()
+        if isinstance(object_type, QuenchedType):
+            return self._quenched_field(object_type, expr.member, expr)
         if isinstance(object_type, DictType):
             if not is_assignable(StringType(), object_type.key_type):
                 self._unsupported(
@@ -1129,7 +1451,9 @@ class Checker:
             return object_type
         if isinstance(object_type, (FunctionUnionType, ValueChoiceType)):
             members = [
-                self._check_member_type(item, expr, assignment=assignment)
+                self._check_member_type(
+                    item, expr, assignment=assignment, result_ok=result_ok
+                )
                 for item in object_type.alternatives
             ]
             if any(isinstance(item, ErrorType) for item in members):
@@ -1165,6 +1489,10 @@ class Checker:
     def _check_binary_types(
         self, expr: BinaryOp, left_type: Type, right_type: Type
     ) -> Type:
+        if expr.op in (TokenType.EQEQ, TokenType.NE) and any(
+            isinstance(operand, VoidType) for operand in (left_type, right_type)
+        ):
+            return BoolType()
         numeric_operands = isinstance(left_type, (IntType, FloatType)) and isinstance(
             right_type, (IntType, FloatType)
         )
@@ -1182,6 +1510,13 @@ class Checker:
                     "Bool operands support only Boolean equality and logical operators",
                 )
                 return ErrorType()
+        if expr.op == TokenType.SLASH and any(
+            isinstance(operand, DecimalType) for operand in (left_type, right_type)
+        ):
+            self._unsupported(
+                expr, "Use decimal.divide with an explicit scale and rounding mode"
+            )
+            return ErrorType()
         # Comparison ops return Bool
         if expr.op in (
             TokenType.EQEQ,
@@ -1207,6 +1542,12 @@ class Checker:
                     )
                 )
             return BoolType()
+        if isinstance(left_type, DecimalType) and isinstance(
+            right_type, (DecimalType, AnyType)
+        ):
+            return DecimalType()
+        if isinstance(right_type, DecimalType) and isinstance(left_type, AnyType):
+            return DecimalType()
         # Concatenation allocates fresh outer slots; nested references stay shared.
         if (
             expr.op == TokenType.PLUS
@@ -1259,6 +1600,13 @@ class Checker:
                 else AnyType()
             )
             return QuenchedType(inner)
+        elif isinstance(expr, ResultLiteral):
+            payload_type = self._check_expr(expr.value)
+            return (
+                ResultType(payload_type, AnyType())
+                if expr.is_ok
+                else ResultType(AnyType(), payload_type)
+            )
         elif isinstance(expr, AssignStmt):
             self.errors.append(
                 Diagnostic(
@@ -1277,6 +1625,8 @@ class Checker:
             # flagging it as an unknown identifier.
             if expr.name == "this":
                 return AnyType()
+            if self._reject_pending_capture(expr.name, expr):
+                return ErrorType()
             info = self.scope.lookup(expr.name)
             if info is None:
                 suggestions: list[str] = []
@@ -1293,9 +1643,11 @@ class Checker:
             return cast(Type, info.get("type", AnyType()))
         elif isinstance(expr, BinaryOp):
             left_type = self._check_expr(expr.left)
-            right_type = self._check_expr(expr.right)
             if expr.op in (TokenType.AND, TokenType.OR):
-                return unify(left_type, right_type)
+                yes, no = guard_facts(expr.left)
+                with self._under_guard(yes if expr.op == TokenType.AND else no):
+                    return unify(left_type, self._check_expr(expr.right))
+            right_type = self._check_expr(expr.right)
             return _join_types(
                 [
                     self._check_binary_types(expr, left, right)
@@ -1304,9 +1656,21 @@ class Checker:
                 ]
             )
         elif isinstance(expr, LambdaExpr):
-            self.enter_scope()
-            for pname, ptype in expr.params:
-                t = self._resolve_type(ptype, expr) if ptype else AnyType()
+            param_types = [
+                self._resolve_type(ptype, expr, deferred=True) if ptype else AnyType()
+                for _, ptype in expr.params
+            ]
+            if expr.return_type:
+                self._resolve_type(expr.return_type, expr, deferred=True)
+            self.enter_scope(deferred=True)
+            first_default = len(expr.params) - len(expr.defaults)
+            for index, ((pname, _), t) in enumerate(
+                zip(expr.params, param_types, strict=True)
+            ):
+                if index >= first_default:
+                    self._check_parameter_default(
+                        expr.defaults[index - first_default], t
+                    )
                 if not self.scope.declare(
                     pname, {"type": t, "is_mut": False, "kind": "param"}
                 ):
@@ -1319,10 +1683,12 @@ class Checker:
             if expr.op == TokenType.NOT:
                 return BoolType()
             if expr.op == TokenType.MINUS and not all(
-                isinstance(item, (IntType, FloatType, AnyType, ErrorType))
+                isinstance(item, (IntType, FloatType, DecimalType, AnyType, ErrorType))
                 for item in _alternatives(operand_type)
             ):
-                self._unsupported(expr, "Arithmetic negation requires Int or Float")
+                self._unsupported(
+                    expr, "Arithmetic negation requires Int, Float, or Decimal"
+                )
                 return ErrorType()
             return operand_type
         elif isinstance(expr, CallExpr):
@@ -1396,16 +1762,15 @@ class Checker:
             self._check_expr(expr.target)
             return VoidType()
         elif isinstance(expr, CondenseExpr):
-            return _join_types(
-                [
-                    (
-                        unify(item.value_type, VoidType())
-                        if isinstance(item, DictType)
-                        else item if isinstance(item, AnyType) else VoidType()
-                    )
-                    for item in _alternatives(self._check_expr(expr.target))
-                ]
-            )
+            outcomes: list[Type] = []
+            for item in _alternatives(self._check_expr(expr.target)):
+                if isinstance(item, QuenchedType):
+                    outcomes.append(unify(item.inner_type, VoidType()))
+                elif isinstance(item, DictType):
+                    outcomes.append(unify(item.value_type, VoidType()))
+                else:
+                    outcomes.append(item if isinstance(item, AnyType) else VoidType())
+            return _join_types(outcomes)
         elif isinstance(expr, ArrayLiteral):
             element_types = [self._check_expr(element) for element in expr.elements]
             elem = element_types[0] if element_types else AnyType()
@@ -1438,7 +1803,16 @@ class Checker:
             return DictType(key_type, value_type)
         elif isinstance(expr, MemberAccess):
             object_type = self._check_expr(expr.obj)
-            return self._check_member_type(object_type, expr)
+            binding = (
+                self.scope.lookup(expr.obj.name)
+                if isinstance(expr.obj, Identifier)
+                else None
+            )
+            return self._check_member_type(
+                object_type,
+                expr,
+                result_ok=binding.get("result_ok") if binding else None,
+            )
         elif isinstance(expr, Subscript):
             return self._check_subscript(expr)
         elif isinstance(expr, SliceExpr):
@@ -1468,8 +1842,10 @@ class Checker:
             self._unsupported(expr, "armor has no protection implementation")
             return self._check_expr(expr.expr)
         elif isinstance(expr, NewExpr):
-            info = self.scope.lookup(expr.class_name)
             argument_types = [self._check_expr(arg) for arg in expr.args]
+            if self._reject_pending_capture(expr.class_name, expr):
+                return ErrorType()
+            info = self.scope.lookup(expr.class_name)
             if info is None:
                 self.errors.append(
                     make_error("E011", span=expr.span, name=expr.class_name)

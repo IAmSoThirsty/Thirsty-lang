@@ -46,6 +46,7 @@ from utf.thirsty_lang.ast import (
     PourStmt,
     Program,
     QuenchedLiteral,
+    ResultLiteral,
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
@@ -64,6 +65,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
 )
+from utf.thirsty_lang.effect_bounds import format_effects
 from utf.thirsty_lang.token import TokenType
 
 INDENT = "    "
@@ -122,14 +124,14 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}drink {mut}{node.name}{var_type}{init}"
 
     elif isinstance(node, FunctionDecl):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         ret = f" -> {node.return_type}" if node.return_type else ""
         body = (
             format_block(node.body, indent + 1)
             if isinstance(node.body, BlockStmt)
             else format_stmt(node.body, indent + 1)
         )
-        return f"{prefix}glass {node.name}({params}){ret} {{\n{body}\n{prefix}}}"
+        return f"{prefix}glass {node.name}({params}){ret}{format_effects(node.effects)} {{\n{body}\n{prefix}}}"
 
     elif isinstance(node, ClassDecl):
         methods = "\n".join(format_stmt(m, indent + 1) for m in node.methods)
@@ -272,9 +274,9 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         return f"{prefix}cascade {format_expr(node.expr, 0)}"
 
     elif isinstance(node, GovernedFunctionDecl):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         ret = f" -> {node.return_type}" if node.return_type else ""
-        clauses = ""
+        clauses = format_effects(node.effects)
         if node.requires_annotation:
             clauses += f" requires {node.requires_annotation}"
         if node.ensures_annotation:
@@ -291,7 +293,7 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         )
 
     elif isinstance(node, MorphDef):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         body = (
             format_block(node.body, indent + 1)
             if isinstance(node.body, BlockStmt)
@@ -381,10 +383,27 @@ def format_else_if(node: IfStmt, indent: int = 0) -> str:
     return result
 
 
+def _format_parameters(params: list, defaults: tuple[Expr, ...]) -> str:
+    rendered = [
+        f"{name}: {annotation}" if annotation else name for name, annotation in params
+    ]
+    for index, default in enumerate(defaults, len(params) - len(defaults)):
+        rendered[index] += f" = {format_expr(default, 0)}"
+    return ", ".join(rendered)
+
+
+def _format_arguments(args: list[Expr], names: tuple[str, ...]) -> str:
+    rendered = [format_expr(arg, 0) for arg in args]
+    first_named = len(args) - len(names)
+    for index, name in enumerate(names, first_named):
+        rendered[index] = f"{name}: {rendered[index]}"
+    return ", ".join(rendered)
+
+
 def format_expr(node: Expr, precedence: int = 0) -> str:
     """Format an expression node with optional parenthesization."""
     if isinstance(node, LambdaExpr):
-        params = ", ".join(f"{n}: {t}" if t else n for n, t in node.params)
+        params = _format_parameters(node.params, node.defaults)
         ret = f" -> {node.return_type}" if node.return_type else ""
         body = (
             format_block(node.body, 1)
@@ -429,6 +448,10 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
     elif isinstance(node, QuenchedLiteral):
         val = format_expr(node.value, 0) if node.value else "none"
         return f"quenched({val})"
+
+    elif isinstance(node, ResultLiteral):
+        variant = "ok" if node.is_ok else "err"
+        return f"result {variant}({format_expr(node.value, 0)})"
 
     elif isinstance(node, Identifier):
         return node.name
@@ -483,8 +506,7 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, CallExpr):
         callee = format_expr(node.callee, 9)
-        args = ", ".join(format_expr(a, 0) for a in node.args)
-        return f"{callee}({args})"
+        return f"{callee}({_format_arguments(node.args, node.arg_names)})"
 
     elif isinstance(node, PipeExpr):
         left = format_expr(node.left, 1)
@@ -532,8 +554,7 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         return f"condense({target})"
 
     elif isinstance(node, NewExpr):
-        args = ", ".join(format_expr(a, 0) for a in node.args)
-        return f"new {node.class_name}({args})"
+        return f"new {node.class_name}({_format_arguments(node.args, node.arg_names)})"
 
     elif isinstance(node, SanitizeExpr):
         return f"sanitize({format_expr(node.expr, 0)})"

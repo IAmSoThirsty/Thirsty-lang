@@ -25,6 +25,7 @@ ERROR_CODES = {
     "E010": "Duplicate binding: '{name}' already defined in this scope",
     "E011": "Unknown identifier: '{name}'",
     "E012": "Cannot resolve module path: '{path}'",
+    "E013": "Deferred use of '{name}' can resolve to a later declaration",
     # Assignment errors (E020-E029)
     "E020": "Cannot assign to immutable variable '{name}'",
     # Type errors (E021-E029)

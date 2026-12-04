@@ -85,7 +85,6 @@ INVALID_EXPRESSIONS = [
             ("0", "false"),
             ("false", "0.0"),
             ("true", "'yes'"),
-            ("none", "false"),
             ("true", "[]"),
         ]
     ],
@@ -108,7 +107,9 @@ def test_scalar_bool_operations_reject_in_runtime_and_js(expression):
     assert "TypeError" in result.stderr and "Bool" in result.stderr
 
 
-@pytest.mark.parametrize("expression", INVALID_EXPRESSIONS)
+@pytest.mark.parametrize(
+    "expression", INVALID_EXPRESSIONS + ["none == false", "none != false"]
+)
 def test_llvm_bool_operations_reject_before_emission(expression, tmp_path):
     with pytest.raises(ValueError, match="LLVM"):
         cli._build_llvm(
@@ -126,6 +127,10 @@ def test_llvm_bool_operations_reject_before_emission(expression, tmp_path):
         "true == false",
         "false != true",
         "false != false",
+        "none == false",
+        "none != false",
+        "true == none",
+        "true != none",
         "[] or true",
         "false and (true + 1)",
         "true or (false + 1)",

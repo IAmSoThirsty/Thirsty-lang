@@ -407,9 +407,7 @@ def test_scalar_boolean_ordering_fails_in_checker_and_runtime(left, operator, ri
 
 
 @pytest.mark.parametrize("operator", ["==", "!="])
-@pytest.mark.parametrize(
-    "other", ["1", "1.0", '"true"', "none", "[true]", '{"value": true}']
-)
+@pytest.mark.parametrize("other", ["1", "1.0", '"true"', "[true]", '{"value": true}'])
 @pytest.mark.parametrize("reverse", [False, True])
 def test_scalar_bool_equality_rejects_non_bool_operands(operator, other, reverse):
     left, right = (other, "true") if reverse else ("true", other)

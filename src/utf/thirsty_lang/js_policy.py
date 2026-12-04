@@ -20,6 +20,7 @@ from utf.tarl.context import load_context_json
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlPolicy
+from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     WRITE_MODULE,
     WRITE_TARGET_PREFIX,
@@ -42,6 +43,7 @@ from utf.thirsty_lang.js_stdlib import (
     json_response,
 )
 from utf.thirsty_lang.proof_obligations import derive_context_schema
+from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
 _FIELDS = {
     "action": "string",
@@ -61,7 +63,7 @@ _STATIC_FUNCTIONS = {
     "MATCHES",
 }
 _JSON_OPS = ("json-parse", "json-stringify")
-_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS, "write-file")
+_PRIVATE_OPS = (*_JSON_OPS, *READ_TARGETS, *CLOCK_TARGETS, "write-file")
 
 
 class _OutputDeadline(TimeoutError):
@@ -184,12 +186,20 @@ def _serve(
         if type(request) is not dict:
             raise ValueError("expected an object")
         op = request.get("op")
+        if type(op) is not str:
+            raise ValueError("expected an operation name")
         keys = {"op", "policy", "authority"}
+        bound = None
+        if "effects" in request:
+            keys.add("effects")
+            if type(request["effects"]) is not list:
+                raise ValueError("expected an effect bound array")
+            bound = checked_effects(request["effects"])
         if op == "write":
             keys.add("text")
         elif op in ("import", "source-import"):
             keys.add("module")
-        elif private_json:
+        elif private_json and op not in CLOCK_TARGETS:
             keys.add("value")
             if op == "read-file":
                 keys.add("limit")
@@ -238,6 +248,9 @@ def _serve(
             action, target = "import", str(Path(root).joinpath(*parts))
         elif op in _JSON_OPS:
             action, target = "import", "thirst::json"
+        elif op in CLOCK_TARGETS:
+            operation_module = TIME_MODULE
+            action, target = "read", CLOCK_TARGETS[op]
         elif op in READ_TARGETS:
             operation_module, prefix = READ_TARGETS[op]
             action = "read"
@@ -262,6 +275,18 @@ def _serve(
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
         return 1
+
+    if (
+        bound is not None
+        and op != "bind"
+        and op not in _JSON_OPS
+        and (action, target) not in bound
+    ):
+        print(
+            f"Governance denied: {action} {target} (effect outside declared bound)",
+            file=stderr,
+        )
+        return 2
 
     runtime = TarlRuntime(policy)
     try:
@@ -296,6 +321,13 @@ def _serve(
             except (TypeError, ValueError, RecursionError):
                 print("Invalid governed Node JSON operation", file=stderr)
                 return 1
+        elif op in CLOCK_TARGETS:
+            try:
+                sample = now() if op == "clock-now" else str(epoch_ms())
+                output = json.dumps(sample, ensure_ascii=True).encode("ascii")
+            except (OSError, OverflowError, ValueError):
+                print("Governed Node clock read failed", file=stderr)
+                return GUEST_OPERATION_FAILED
         elif op in READ_TARGETS:
             try:
                 data = (
