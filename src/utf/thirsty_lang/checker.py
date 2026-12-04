@@ -246,9 +246,11 @@ class Checker:
         mode: str | None = None,
         allow_ungoverned: bool = False,
         annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None,
+        source_imports: dict[int, ModuleType] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
+        self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
         self._generator_item_type: Type | None = None
@@ -366,6 +368,18 @@ class Checker:
 
             self.errors.extend(effect_warning_diagnostics(ast))
         return self.errors
+
+    def module_type(self, name: str) -> ModuleType:
+        """Describe the final top-level namespace of this checked module instance."""
+        exports: dict[str, Type] = {}
+        for binding, info in self.scope.bindings.items():
+            if info["kind"] == "builtin" or binding == "__module__":
+                continue
+            descriptor = info["type"]
+            if "assignment" in info and info["assignment"] not in self._assigned:
+                descriptor = unify(descriptor, VoidType())
+            exports[binding] = descriptor
+        return ModuleType(name, exports, import_identity=object())
 
     def _hoist_declarations(self, stmts):
         """Pre-declare top-level functions/classes (enables forward references
@@ -1488,7 +1502,11 @@ class Checker:
     def _check_import_stmt(self, stmt: ImportStmt):
         alias = stmt.alias or stmt.module_path
         descriptor: Type = AnyType()
-        if stmt.module_path == RANGE_MODULE:
+        if self._source_imports is not None and stmt.module_path.endswith(".thirsty"):
+            descriptor = self._source_imports.get(id(stmt), ErrorType())
+            if isinstance(descriptor, ErrorType):
+                self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == RANGE_MODULE:
             descriptor = ModuleType(
                 RANGE_MODULE,
                 {

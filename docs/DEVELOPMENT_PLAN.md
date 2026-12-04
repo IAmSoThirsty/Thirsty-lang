@@ -514,6 +514,10 @@ cover independent import state and nominal identities, caller and definer
 restrictions, transitive import denial, and dependency modification after
 build. Dynamic source imports, package and dependency management, and
 separate policy bindings for individual Node modules remain open.
+The `thirsty check` command analyzes the portable local graph in dependency
+order and tracks exported signatures and per-import nominal identities.
+[The module check example](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-local-module-graph)
+shows caller diagnostics and locked checking.
 
 The reference and Node launchers accept the same V2 project lock. Node
 builds can bind the lock into the verified artifact. Locked launches

@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import os
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from utf.thirsty_lang.ast import ImportStmt, Program
+from utf.thirsty_lang.checker import Checker
 from utf.thirsty_lang.js_input import file_parts, read_file_bytes
 from utf.thirsty_lang.package_manager import content_integrity
 from utf.thirsty_lang.shield_profile import module_shield
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
+from utf.thirsty_lang.typesys import ModuleType
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.module_system import LockedImports
@@ -120,7 +123,10 @@ def compile_source_closure(
                 ) from error
             child, errors, checked_text = check_source(source)
             if errors or child.parse_failed:
-                detail = f": {errors[0].format()}" if errors else ""
+                detail = ""
+                if errors:
+                    line, column = errors[0].span[:2]
+                    detail = f":{line}:{column}: {errors[0].format()}"
                 raise ValueError(
                     f"Invalid local source import {'/'.join(parts)!r}{detail}"
                 )
@@ -136,3 +142,33 @@ def compile_source_closure(
 
     visit(root, ((os.path.normcase(entry.name),),))
     return directory, modules
+
+
+def check_source_types(modules: list[SourceModule]) -> None:
+    """Resolve checked exports in dependency order without evaluating initializers."""
+    exports: dict[int, ModuleType] = {}
+    checked_programs = set()
+    for index in reversed(range(len(modules))):
+        module = modules[index]
+        program = module.program
+        if id(program) in checked_programs:
+            # Repeated imports reuse the cached source, not the nominal types
+            # created by separately initialized module instances.
+            program = deepcopy(program)
+        checked_programs.add(id(module.program))
+        import_types = {
+            id(instance): exports[module.imports[id(original)]]
+            for original, instance in zip(
+                module.program.stmts, program.stmts, strict=True
+            )
+            if id(original) in module.imports
+        }
+        checker = Checker(source_imports=import_types)
+        diagnostics = checker.check_all(program)
+        if diagnostics:
+            details = "\n".join(
+                f"{module.path}:{issue.span[0]}:{issue.span[1]}: {issue.format()}"
+                for issue in diagnostics
+            )
+            raise ValueError(f"Source type check failed\n{details}")
+        exports[index] = checker.module_type(module.path)

@@ -2717,6 +2717,55 @@ Pure and strict restrictions from the defining and calling modules apply
 through exported functions, aliases and callbacks. Imported code shares the
 entry program's Node execution limits.
 
+### Type-check a local module graph
+
+`thirsty check FILE` reads the entry source and its module-scope local
+dependencies as data. It uses the portable source path rules and limits
+described above and reports diagnostics with the responsible file, line and
+column. Use `--locked` from the project root to require the existing lock
+and verify the exact captured source bytes.
+
+Save these three files in one directory. First, `prices.thirsty`.
+
+~~~thirsty
+glass cost(units: Int, rate: Int = 5) -> Int effects [] {
+    return units * rate
+}
+~~~
+
+Save `report.thirsty`.
+
+~~~thirsty
+import "prices.thirsty" as prices
+
+glass total(units: Int) -> Int effects [] {
+    return prices.cost(rate: 4, units: units)
+}
+~~~
+
+Save `main.thirsty`.
+
+~~~thirsty
+import "report.thirsty" as report
+drink amount: Int = report.total(3)
+pour amount
+~~~
+
+~~~text
+thirsty check main.thirsty
+~~~
+
+The check reports three source modules. Replacing `3` with `"three"` produces
+a type error in `main.thirsty`. A return-type mismatch in `report.thirsty`
+is reported there. Declared parameter and return types, named arguments,
+default arguments and re-exported members remain visible across imports.
+Two separate imports have separate nominal types. Explicitly dynamic values
+retain the existing `Any` behavior.
+
+The command checks source and exits. Initializers and guest effects run
+during `thirsty run` or `thirsty run-js` with the chosen runtime policy.
+The portable graph requires local imports at module scope.
+
 ### Locked builds and launches
 
 From the project directory containing `thirsty.lock`, use `thirsty lock` to

@@ -292,6 +292,16 @@ def main():
         help="Default governance mode",
     )
 
+    check_parser = subparsers.add_parser(
+        "check", help="Type-check a local source module and its dependencies"
+    )
+    check_parser.add_argument("file", type=Path, help="Entry .thirsty file")
+    check_parser.add_argument(
+        "--locked",
+        action="store_true",
+        help="Require the current project lock to match the source closure",
+    )
+
     # build
     build_parser = subparsers.add_parser("build", help="Build a .thirsty project")
     build_parser.add_argument(
@@ -556,6 +566,8 @@ def main():
             cmd_fmt(args)
         elif args.command == "new":
             cmd_new(args)
+        elif args.command == "check":
+            cmd_check(args)
         elif args.command == "build":
             cmd_build(args)
         elif args.command == "run-js":
@@ -665,6 +677,13 @@ def _lex_parse_check(
 def _check_source(source, *, mode=None, effect_warnings=False):
     """Check decoded text using the same newlines as an ordinary source read."""
     from utf.thirsty_lang.checker import check_ast
+
+    ast, errors, source = _parse_source(source)
+    errors.extend(check_ast(ast, effect_warnings=effect_warnings, mode=mode))
+    return ast, errors, source
+
+
+def _parse_source(source):
     from utf.thirsty_lang.lexer import Lexer
     from utf.thirsty_lang.parser import Parser
 
@@ -679,9 +698,32 @@ def _check_source(source, *, mode=None, effect_warnings=False):
     # Check for lexer/parser errors
     errors = list(lexer.errors)
     errors.extend(parser.errors)
-    errors.extend(check_ast(ast, effect_warnings=effect_warnings, mode=mode))
-
     return ast, errors, source
+
+
+def cmd_check(args) -> None:
+    """Check the local source closure as data with the portable path rules."""
+    from utf.thirsty_lang.js_modules import (
+        check_source_types,
+        compile_source_closure,
+        read_locked_source,
+    )
+
+    if args.file.suffix != ".thirsty":
+        raise ValueError("check requires a .thirsty source file")
+    lock = _node_project_lock(args.locked)
+    entry = args.file if lock is None else (lock.root / args.file).resolve()
+    text = read_source_text(entry) if lock is None else read_locked_source(entry, lock)
+    program, diagnostics, source = _parse_source(text)
+    if diagnostics:
+        locations = source.splitlines()
+        for item in diagnostics:
+            line, column = item.span[:2]
+            print(f"{entry}:{line}:{column}: {item.format(locations)}", file=sys.stderr)
+        sys.exit(1)
+    _, modules = compile_source_closure(entry, program, _parse_source, lock=lock)
+    check_source_types(modules)
+    print(f"Checked {len(modules)} source module(s).")
 
 
 def _read_signed_authority(args):
