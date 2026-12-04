@@ -2344,6 +2344,13 @@ class Checker:
                 return BoolType()
             if l_bool and r_bool:
                 return BoolType()
+            # The outer collection is fresh, while its element values may alias.
+            if isinstance(lt, ReservoirType) and isinstance(rt, ReservoirType):
+                return ReservoirType(unify(lt.inner_type, rt.inner_type))
+            if isinstance(lt, DictType) and isinstance(rt, DictType):
+                return DictType(
+                    unify(lt.key_type, rt.key_type), unify(lt.value_type, rt.value_type)
+                )
             return AnyType()
         self._unsupported(expr, f"unsupported expression: {type(expr).__name__}")
         return ErrorType()

@@ -21,6 +21,7 @@ from utf.thirsty_lang.ast import (
     BoolLiteral,
     CallExpr,
     CleanupStmt,
+    CombineExpr,
     ComprehensionClause,
     CondenseExpr,
     CStyleForStmt,
@@ -1898,6 +1899,7 @@ def _transpile_to_js(
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
+            combines=CombineExpr in runtime_features,
             local_sources=len(modules) > 1,
             context_schema=context_schema,
             governed_calls=(
@@ -1990,6 +1992,7 @@ def _emit_js_module(
             {
                 CStyleForStmt,
                 CleanupStmt,
+                CombineExpr,
                 CondenseExpr,
                 ComprehensionClause,
                 DictComprehension,
@@ -2033,7 +2036,7 @@ def _emit_js_module(
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
-        if isinstance(node, (SipStmt, TimesStmt)):
+        if isinstance(node, (CombineExpr, SipStmt, TimesStmt)):
             runtime_features.add(type(node))
         if isinstance(node, (GeneratorDecl, GeneratorExpr)):
             if not guarded:
@@ -2586,6 +2589,11 @@ def _js_expression_value(
     elif isinstance(expr, MemberAccess):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
+    elif guarded and isinstance(expr, CombineExpr):
+        if expr.op not in {"^", "||"}:
+            raise ValueError("Invalid combine operator")
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
     elif guarded and isinstance(expr, GuardExpr):
         return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):

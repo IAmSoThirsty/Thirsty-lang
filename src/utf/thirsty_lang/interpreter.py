@@ -3381,13 +3381,21 @@ class Interpreter:
                 return left and right
             if expr.op == "||":
                 return left or right
-        # Structured composition: dicts merge, reservoirs concatenate.
+        # Charge each visited element before copying it into a fresh container.
         if isinstance(left, dict) and isinstance(right, dict):
-            merged = dict(left)
-            merged.update(right)
+            merged = {}
+            for operand in (left, right):
+                for key, value in operand.items():
+                    self._execution_domain.checkpoint(step=True)
+                    merged[key] = value
             return merged
         if isinstance(left, list) and isinstance(right, list):
-            return left + right
+            concatenated = []
+            for reservoir in (left, right):
+                for value in reservoir:
+                    self._execution_domain.checkpoint(step=True)
+                    concatenated.append(value)
+            return concatenated
         # No silent drop of the left operand: an unsupported combination is a
         # hard error (governed evaluation treats it as fail-closed). (review F3)
         raise TypeError(

@@ -611,6 +611,10 @@ an optional `thirsty` filter. Each source can use earlier bindings and each
 filter runs before the next source. For a tested example on both hosts, see
 [chaining comprehension clauses](GENERAL_PURPOSE_LANGUAGE.md#chaining-comprehension-clauses).
 
+[Combine operators](GENERAL_PURPOSE_LANGUAGE.md#combine-operators) evaluate both
+operands. They support Boolean conjunction and disjunction, shallow dictionary
+merges, and reservoir concatenation on both hosts.
+
 [Guarded expressions](GENERAL_PURPOSE_LANGUAGE.md#guarded-expressions) evaluate
 one condition first and evaluate their value only on the true path. Both hosts
 return `none` on the false path.

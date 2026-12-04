@@ -448,6 +448,10 @@ this register before their milestone can close.
 both hosts through the ordinary checked call path. The formatter preserves
 mixed precedence and grouped right-hand stages.
 
+[Combine operators](GENERAL_PURPOSE_LANGUAGE.md#combine-operators) share eager
+Boolean, dictionary merge, and reservoir concatenation semantics on both hosts.
+Each visited collection item consumes an execution step.
+
 [Guarded expressions](GENERAL_PURPOSE_LANGUAGE.md#guarded-expressions) share
 short-circuit behavior and branch-aware checking on both hosts. The formatter
 preserves the boundary between the condition and enclosing operators.

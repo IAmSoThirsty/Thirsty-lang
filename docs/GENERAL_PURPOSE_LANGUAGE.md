@@ -2016,6 +2016,32 @@ group left-to-right. The arrow binds tighter than binary arithmetic and `|` bind
 more loosely than Boolean operators. Use parentheses to group mixed operators
 and right-hand pipelines. The formatter preserves those groups.
 
+### Combine operators
+
+Both the reference interpreter and governed Node support `^` and `||`.
+They evaluate both operands, once, from left to right.
+
+- Two Boolean values produce a conjunction with `^` or a disjunction with
+  `||`. Use `and` or `or` when you need short-circuit evaluation.
+- Two dictionaries produce a fresh dictionary. The right value wins on a
+  duplicate key, and that key keeps its original position.
+- Two reservoirs produce a fresh reservoir with the left elements followed
+  by the right elements.
+
+Collection copies are shallow. Nested mutable values stay shared and retain
+their existing contracts. Each copied item consumes an execution step, including
+an entry that replaces an earlier key. A mixed pair or unsupported dynamic
+operand raises a type error. Node's portable dictionary keys are strings.
+
+```thirsty
+drink defaults = {"timeout": 2, "retries": 1}
+drink overrides = {"timeout": 7}
+drink options = defaults || overrides
+pour options.timeout
+```
+
+This prints `7`.
+
 ### Guarded expressions
 
 `thirst value quench condition` evaluates the condition once. When it is

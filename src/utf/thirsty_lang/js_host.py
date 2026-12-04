@@ -177,6 +177,36 @@ function __sourceNamespace(entries) {
 """
 
 
+_COMBINE_RUNTIME = """\
+function __combine(operator, left, right, loc) {
+  if (typeof left === 'boolean' && typeof right === 'boolean') {
+    return operator === '^' ? left && right : left || right;
+  }
+  if (left instanceof Map && right instanceof Map) {
+    const merged = new Map();
+    for (const operand of [left, right]) {
+      for (const [key, value] of operand) {
+        __step(loc);
+        merged.set(key, value);
+      }
+    }
+    return merged;
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    const concatenated = [];
+    for (const operand of [left, right]) {
+      for (const value of operand) {
+        __step(loc);
+        concatenated.push(value);
+      }
+    }
+    return concatenated;
+  }
+  throw new TypeError(loc + ": operator '" + operator + "' cannot combine operand types");
+}
+"""
+
+
 def host_prelude(
     policy: str,
     *,
@@ -192,6 +222,7 @@ def host_prelude(
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
+    combines: bool = False,
     local_sources: bool = False,
     governed_calls: frozenset[str] | None = None,
     context_schema: ContextSchema | None = None,
@@ -283,6 +314,7 @@ def host_prelude(
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
         + (_SOURCE_NAMESPACES if local_sources else "")
+        + (_COMBINE_RUNTIME if combines else "")
         + host.replace(
             "/*__SOURCE_GET__*/",
             (
