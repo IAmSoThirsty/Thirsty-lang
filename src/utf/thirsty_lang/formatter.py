@@ -552,13 +552,17 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         callee = format_expr(node.callee, 9)
         return f"{callee}({_format_arguments(node.args, node.arg_names)})"
 
-    elif isinstance(node, PipeExpr):
-        left = format_expr(node.left, 1)
-        right = format_expr(node.right, 1)
-        result = f"{left} | {right}"
-        if precedence > 1:
-            result = f"({result})"
-        return result
+    elif isinstance(node, (PipeExpr, PipelineExpr, CombineExpr)):
+        if isinstance(node, PipeExpr):
+            operator, op_prec = "|", 2
+        elif isinstance(node, PipelineExpr):
+            operator, op_prec = "->", 8
+        else:
+            operator, op_prec = ("^" if node.op == "^" else "||"), 8
+        left = format_expr(node.left, op_prec)
+        right = format_expr(node.right, op_prec + 1)
+        result = f"{left} {operator} {right}"
+        return f"({result})" if precedence > op_prec else result
 
     elif isinstance(node, GuardExpr):
         expr = format_expr(node.expr, 2)
@@ -623,19 +627,6 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, SymbolExpr):
         return f"${node.symbol_name}"
-
-    elif isinstance(node, PipelineExpr):
-        left = format_expr(node.left, 1)
-        right = format_expr(node.right, 1)
-        result = f"{left} -> {right}"
-        return result
-
-    elif isinstance(node, CombineExpr):
-        op = " ^ " if node.op == "^" else " || "
-        left = format_expr(node.left, 1)
-        right = format_expr(node.right, 1)
-        result = f"{left}{op}{right}"
-        return result
 
     return f"(unknown expr: {type(node).__name__})"
 

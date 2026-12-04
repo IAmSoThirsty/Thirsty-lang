@@ -444,6 +444,10 @@ There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
 
+[Pipes and pipelines](GENERAL_PURPOSE_LANGUAGE.md#pipes-and-pipelines) run on
+both hosts through the ordinary checked call path. The formatter preserves
+mixed precedence and grouped right-hand stages.
+
 [Named arguments](GENERAL_PURPOSE_LANGUAGE.md#named-arguments) bind values by
 declared names while preserving source-order evaluation on both hosts.
 Known callable descriptors carry names and both hosts verify dynamic binding

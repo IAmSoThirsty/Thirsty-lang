@@ -1995,6 +1995,27 @@ Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
 
+### Pipes and pipelines
+
+The reference interpreter and governed Node support `value | stage` and
+`value -> stage`. Each evaluates the left operand, then the right operand,
+once. A callable stage receives the left value as one positional argument.
+Defaults, typed arguments, effect bounds, and TARL admission follow the
+ordinary call rules.
+
+```thirsty
+glass twice(n: Int) -> Int effects [] { return n * 2 }
+glass add(n: Int, step: Int = 3) -> Int effects [] { return n + step }
+pour (7 | twice | add)
+pour ((2 + 3) -> twice)
+```
+
+This prints `17` and `10`. If the stage is a noncallable value, `|` returns
+the left value and `->` returns the right value. Chains of the same operator
+group left-to-right. The arrow binds tighter than binary arithmetic and `|` binds
+more loosely than Boolean operators. Use parentheses to group mixed operators
+and right-hand pipelines. The formatter preserves those groups.
+
 ### Named arguments
 
 Supply a named argument as `parameter: expression`. Positional arguments

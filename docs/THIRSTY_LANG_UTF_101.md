@@ -487,6 +487,10 @@ the body, contracts, policy admission, or fountain field defaults execute.
 Argument expressions still evaluate once, in source order, before invocation.
 Struct constructors retain their existing exact field-count contract.
 
+Both hosts support [pipes and pipelines](GENERAL_PURPOSE_LANGUAGE.md#pipes-and-pipelines).
+The right-hand callable receives one positional argument after both operands
+evaluate in order. The call retains ordinary type, effect, and policy checks.
+
 M3.5 rejects duplicate parameter names with E010 in functions, lambdas, morphs,
 and methods. Runtime binders raise `TypeError` before parameter binding,
 contracts, or bodies, and initializers before field defaults. A duplicate

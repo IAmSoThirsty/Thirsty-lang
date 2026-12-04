@@ -43,6 +43,8 @@ from utf.thirsty_lang.ast import (
     MemberAccess,
     NewExpr,
     NoneLiteral,
+    PipeExpr,
+    PipelineExpr,
     PourStmt,
     QuenchedLiteral,
     ReservoirComprehension,
@@ -2002,6 +2004,8 @@ def _emit_js_module(
                 LoopControlStmt,
                 MemberAccess,
                 NewExpr,
+                PipeExpr,
+                PipelineExpr,
                 PourStmt,
                 QuenchedLiteral,
                 ReservoirComprehension,
@@ -2580,6 +2584,15 @@ def _js_expression_value(
     elif isinstance(expr, MemberAccess):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
+    elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        fallback = "value" if isinstance(expr, PipeExpr) else "stage"
+        # The two argument expressions are evaluated once, left-to-right.
+        return (
+            "((value, stage) => typeof stage === 'function' "
+            f"? __call(stage, [value], '{loc}') : {fallback})"
+            f"({emit(expr.left)}, {emit(expr.right)})"
+        )
     elif isinstance(expr, BinaryOp):
         op_map = {
             TokenType.PLUS: "+",
