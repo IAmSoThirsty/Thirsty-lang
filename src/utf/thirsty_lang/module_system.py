@@ -836,17 +836,17 @@ def _make_process_module() -> dict:
 def _make_log_module() -> dict:
     """thirst::log — Logging utilities."""
 
-    def info(msg: str) -> None:
-        print(f"[INFO] {msg}")
+    def info(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[INFO] {msg}")
 
-    def warn(msg: str) -> None:
-        print(f"[WARN] {msg}")
+    def warn(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[WARN] {msg}")
 
-    def error(msg: str) -> None:
-        print(f"[ERROR] {msg}")
+    def error(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[ERROR] {msg}")
 
-    def debug(msg: str) -> None:
-        print(f"[DEBUG] {msg}")
+    def debug(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[DEBUG] {msg}")
 
     return {
         "info": info,
@@ -872,11 +872,12 @@ def _make_test_module() -> dict:
             raise AssertionError(f"AssertionError: {v!r} is not truthy")
 
     def assert_raises(fn: Callable[..., Any], *args, **kwargs) -> None:
+        from utf.thirsty_lang.execution import ExecutionError
         from utf.thirsty_lang.interpreter import GovernanceViolation
 
         try:
             fn(*args, **kwargs)
-        except GovernanceViolation:
+        except (GovernanceViolation, ExecutionError):
             raise
         except Exception:
             return
@@ -884,12 +885,12 @@ def _make_test_module() -> dict:
 
     describe_results = {}
 
-    def describe(name: str) -> None:
+    def describe(name: str, *, _emit: Callable[[str], None] | None = None) -> None:
         describe_results["current"] = name
-        print(f"\n  {name}")
+        (_emit or print)(f"\n  {name}")
 
-    def it(name: str) -> None:
-        print(f"    ✓ {name}")
+    def it(name: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"    ✓ {name}")
 
     return {
         "assert_eq": assert_eq,

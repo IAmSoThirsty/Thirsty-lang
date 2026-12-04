@@ -1186,8 +1186,39 @@ source import evidence with `expected_source_import`. Rebuild Node artifacts
 that include local source imports to emit the new evidence.
 
 An import decision documents admission and checked source identity.
-Completion of the imported module, foreign dependencies, and external
-effect results still require separate evidence.
+Completion of the imported module and foreign dependencies still require
+separate evidence.
+
+### Stdout receipts
+
+Audited ordinary reference and Node runs record a stdout intent linked to
+the exact stored TARL ALLOW proof before writing. The reference host checks
+permission before evaluating a `pour` operand and checks again at
+publication. Reference logging and test-reporting imports use the same
+journal with their existing policy targets. Time-bound approvals must
+remain live after intent storage. The journal contains identifiers,
+timestamps, and status. Output text stays out of it.
+
+```text
+tarl audit stdout --db ../operator/audit.sqlite3 --json
+```
+
+`flushed` means the host accepted the complete write and its flush
+returned successfully. `uncertain` means the write or flush could not be
+confirmed and output may already exist. `not_dispatched` means the host
+canceled before attempting the write. `unresolved` means the intent has
+no terminal record. A crash or a journal failure can leave that state
+even after bytes reached stdout. Receiver delivery requires its own
+acknowledgment.
+
+With `--require-audit`, failure before the intent is committed denies
+publication. Failure to record a required result after a write halts the
+run and leaves the intent available for reconciliation. Publication is
+never retried by the audit path. Retain the stdout head in a trusted
+external checkpoint and compare it with `tarl audit stdout --checkpoint`.
+Keep the TARL decision-chain checkpoint as well. Shield stdout retains its
+own operator ledger. Filesystem, network, and foreign effect outcomes
+still require additional evidence.
 
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected

@@ -4,6 +4,7 @@ Evaluates Thirsty-Lang AST programs with full environment scoping,
 governance enforcement, tail-call optimization, and async support.
 """
 
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -15,6 +16,8 @@ from threading import RLock
 from types import FunctionType as PythonFunction
 from typing import Any
 
+from utf.tarl.broker import CapabilityBroker
+from utf.tarl.spec import TarlProof
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -111,6 +114,7 @@ from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.stdin_input import read_stdin_line
+from utf.thirsty_lang.stdout_audit import StdoutDispatch, StdoutIntentDenied
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
@@ -626,14 +630,32 @@ class Interpreter:
             self._builtin_callables[id(bound)] = bound
             self.env.define(name, bound, is_mut=False)
 
+    def _publish_stdout(self, *args, target: str = "stdout") -> None:
+        with StdoutDispatch() as dispatch:
+            try:
+                self._gate_capability("write", target, stdout_dispatch=dispatch)
+            except StdoutIntentDenied as exc:
+                raise GovernanceViolation(f"write {target}", str(exc)) from exc
+
+            if not dispatch.audited:
+                print(*args)
+                return
+
+            def write_and_flush() -> None:
+                text = " ".join(str(arg) for arg in args) + "\n"
+                stream = sys.stdout
+                if stream.write(text) != len(text):
+                    raise OSError("Short stdout write")
+                stream.flush()
+
+            dispatch.publish(write_and_flush)
+
     def _builtin_print(self, *args):
-        self._gate_capability("write", "stdout")
-        print(*args)
+        self._publish_stdout(*args)
         return args[-1] if args else None
 
     def _builtin_pour(self, *args):
-        self._gate_capability("write", "stdout")
-        print(*args)
+        self._publish_stdout(*args)
         return args[-1] if args else None
 
     def interpret(
@@ -1041,7 +1063,7 @@ class Interpreter:
             raise RuntimeError("I/O ('pour') is not allowed in a 'pure' module")
         self._gate_capability("write", "stdout")
         value = self._evaluate(stmt.value)
-        print(value)
+        self._publish_stdout(value)
         return None  # pour handles its own output — no value propagation
 
     def _execute_sip(self, stmt: SipStmt) -> object:
@@ -1121,6 +1143,7 @@ class Interpreter:
         expected_canonical: str | None = None,
         prepare_guarded_path: Callable[[str], None] | None = None,
         source_integrity: str | None = None,
+        stdout_dispatch: StdoutDispatch | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
@@ -1185,9 +1208,11 @@ class Interpreter:
 
             selected_path = canonical_path(path)
         try:
+            output_decisions = []
             for owner in owners:
+                runtime = owner.tarl_runtime
                 if selected_path is not None:
-                    owner._gate_capability_local(
+                    proof = owner._gate_capability_local(
                         action,
                         target,
                         path=selected_path,
@@ -1195,9 +1220,14 @@ class Interpreter:
                         source_integrity=source_integrity,
                     )
                 else:
-                    owner._gate_capability_local(
+                    proof = owner._gate_capability_local(
                         action, target, path=path, source_integrity=source_integrity
                     )
+                if stdout_dispatch is not None:
+                    output_decisions.append((runtime, proof))
+            if stdout_dispatch is not None:
+                for runtime, proof in output_decisions:
+                    stdout_dispatch.prepare(runtime, proof)
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
             if (
@@ -1213,8 +1243,10 @@ class Interpreter:
                 violation = changed or owner._hardened_precheck(action, target)
                 if violation is not None:
                     raise violation
-            # Credential revalidation may call trusted host code. Check every
-            # original binding again after all such callbacks have returned.
+            if stdout_dispatch is not None:
+                stdout_dispatch.check_authorization_windows()
+            # Credential and clock checks may call trusted host code. Check
+            # every original binding after all such callbacks have returned.
             for owner, snapshot in snapshots:
                 violation = owner._changed_authorization(snapshot, action, target)
                 if violation is not None:
@@ -1233,7 +1265,7 @@ class Interpreter:
         path: str | None = None,
         expected_canonical: str | None = None,
         source_integrity: str | None = None,
-    ) -> None:
+    ) -> TarlProof:
         """Capability gate for sensitive operations (imports, I/O) in governed
         mode. Fail-closed: in governed mode a gated capability is denied unless
         a TARL policy engine + authority are attached AND return ALLOW. With no
@@ -1334,6 +1366,7 @@ class Interpreter:
         changed = self._changed_authorization(authorization_snapshot, action, target)
         if changed is not None:
             raise changed
+        return decision.proof
 
     def _wrap_imported_module_capabilities(
         self, module_path: str, module: object
@@ -1454,6 +1487,11 @@ class Interpreter:
                         )
                     return __fn(*args)
                 self._gate_capability(__action, target, path=path)
+                if module_path in {"thirst::log", "thirst::test"}:
+                    return __fn(
+                        *args,
+                        _emit=lambda line: self._publish_stdout(line, target=target),
+                    )
                 return __fn(*args)
 
             wrapped[name] = self._bind_callable(guarded)
@@ -2141,7 +2179,7 @@ class Interpreter:
             self.path_guard = PathGuard(list(roots))
         return self
 
-    def make_broker(self, *, source_integrity: str | None = None):
+    def make_broker(self, *, source_integrity: str | None = None) -> CapabilityBroker:
         """Build a :class:`~utf.tarl.broker.CapabilityBroker` bound to this
         interpreter's runtime, authority, hardened posture, and path guard.
 
@@ -2149,8 +2187,6 @@ class Interpreter:
         (:meth:`_gate_capability`) and any out-of-language adapters (FFI, MCP/
         agent tools, subprocess wrappers) all broker through an identically
         configured broker, so there is one enforcement path, not two."""
-        from utf.tarl.broker import CapabilityBroker
-
         authority = (
             self._verified_authority
             if self._verified_authority is not None

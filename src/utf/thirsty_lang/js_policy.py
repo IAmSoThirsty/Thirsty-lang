@@ -61,6 +61,11 @@ from utf.thirsty_lang.js_stdlib import (
     json_response,
 )
 from utf.thirsty_lang.proof_obligations import derive_context_schema
+from utf.thirsty_lang.stdout_audit import (
+    StdoutDispatch,
+    StdoutIntentDenied,
+    StdoutOutcomeUnavailable,
+)
 from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
@@ -415,7 +420,7 @@ def _serve(
         try:
             if operation_module is not None:
                 broker.require("import", operation_module)
-            broker.require(action, target)
+            decision = broker.require(action, target)
             if op == "make-directory":
                 try:
                     missing = missing_directories(destination)
@@ -517,7 +522,27 @@ def _serve(
                 )
                 print(f"Governed Node {verb} failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        if op == "write" or private_json:
+        if op == "write":
+            try:
+                with StdoutDispatch() as dispatch:
+                    dispatch.prepare(runtime, decision.proof)
+                    dispatch.check_authorization_windows()
+                    if expired():
+                        return 124
+
+                    def write_and_flush():
+                        if stdout.write(output) != len(output):
+                            raise OSError("Short stdout write")
+                        stdout.flush()
+
+                    dispatch.publish(write_and_flush)
+            except StdoutIntentDenied as error:
+                print(f"Governance denied: {error}", file=stderr)
+                return 2
+            except StdoutOutcomeUnavailable as error:
+                print(str(error), file=stderr)
+                return 1
+        elif private_json:
             if expired():
                 return 124
             stdout.write(output)

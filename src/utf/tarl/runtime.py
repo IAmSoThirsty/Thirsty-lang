@@ -19,6 +19,7 @@ from functools import partial
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
+from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.context import (
     NORMALIZATION_ALGORITHM_ID,
     SOURCE_INJECTION_ALGORITHM_ID,
@@ -170,6 +171,12 @@ class TarlRuntime:
                 state=ContextResolutionState.TYPE_ERROR,
             )
         return current.astimezone(datetime.UTC)
+
+    def stdout_audit(self) -> tuple[TarlAuditArchive | None, bool] | None:
+        """Return capture settings for an ordinary audited launch."""
+        if self._launch_binding is None:
+            return None
+        return self._archive, self._require_audit
 
     def set_require_audit(self, required: bool = True) -> "TarlRuntime":
         """When True, a missing archive or a failure to persist a proof
