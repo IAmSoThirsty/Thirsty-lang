@@ -534,6 +534,61 @@ argument. Ordinary Node uses a single static policy and a host-asserted
 subject. Registered sources and fountain method contracts require the
 reference host.
 
+### Tuple data in governed calls
+
+Both hosts project a tuple into an object with a native `tuple` marker and an
+ordered `items` array. A TARL policy can require the marker and inspect the
+members. The archived entry hash commits to their order and projected values.
+Nested members use the same rules as ordinary arguments, including SHA-256
+for `Bytes` and live snapshot rechecks for mutable lists or dictionaries.
+
+Save this program as `review.thirsty`.
+
+~~~thirsty
+import "thirst::collections" as collections
+
+glass review(batch: Tuple[Int]) -> Tuple[Int] effects []
+    requires batch[0] == 7 ensures result[0] == 8 {
+    return batch[::-1]
+}
+drink reviewed = review(collections.tuple([7, 8]))
+pour reviewed[0]
+~~~
+
+Save this policy as `review.tarl`.
+
+~~~tarl
+when action == "import" and VALUE_OR(target, "") == "thirst::collections" => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
+when action == "review" and VALUE_OR(batch.__thirsty_native__.kind, "") == "tuple" and LEN(batch.items) == 2 => ALLOW
+when true => DENY
+~~~
+
+Save the policy's field types as `review.schema.json`. The tuple fields are
+optional because import and stdout requests do not carry call arguments.
+
+~~~json
+{
+  "fields": [
+    {"name": "action", "kinds": ["string"]},
+    {"name": "target", "kinds": ["string"], "required": false},
+    {"name": "batch.__thirsty_native__.kind", "kinds": ["string"], "required": false},
+    {"name": "batch.items", "kinds": ["list"], "required": false}
+  ]
+}
+~~~
+
+~~~text
+thirsty run review.thirsty --policy review.tarl --context-schema review.schema.json --authority reviewer
+thirsty build review.thirsty --policy review.tarl --context-schema review.schema.json
+thirsty run-js review.js --policy review.tarl --context-schema review.schema.json --authority reviewer
+~~~
+
+Both runs print `8`. Tuple and Reservoir remain distinct in the policy context
+even when their members are identical. Older verified Node artifacts keep the
+governed value support from their original compiler. Rebuild such an artifact
+to admit tuples in governed calls.
+
 ### Binary data in governed calls
 
 Both hosts can inspect immutable `Bytes` at governed call boundaries. A

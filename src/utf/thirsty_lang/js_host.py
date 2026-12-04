@@ -366,12 +366,12 @@ def _verified_node(
     with artifact.open("rb") as stream:
         actual = stream.read(len(code) + 1)
     if actual != code:
-        from utf.thirsty_lang.js_governed import previous_governed_projection
+        from utf.thirsty_lang.js_governed import previous_governed_projections
 
-        previous = (
-            previous_governed_projection(expected) if previous_projection else None
-        )
-        if previous is None or actual != previous.encode("utf-8"):
+        if not previous_projection or not any(
+            actual == previous.encode("utf-8")
+            for previous in previous_governed_projections(expected)
+        ):
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )

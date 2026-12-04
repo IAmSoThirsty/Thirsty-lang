@@ -694,6 +694,12 @@ The call prints `13`. Indexing and iteration use the element type. Slices keep
 the tuple type. A tuple's slots are immutable. Mutable values stored in those
 slots keep their identity and obey any nested type constraint.
 
+In a governed call, TARL sees the tuple under a distinct native marker and
+can inspect its ordered `items` array. Both hosts include the projection in
+the call snapshot and its proof hash. See
+[tuple data in governed calls](GENERAL_PURPOSE_LANGUAGE.md#tuple-data-in-governed-calls)
+for a portable example and its policy.
+
 Current limits retained from 0.9.0:
 
 - An unannotated function return type is `Any`.

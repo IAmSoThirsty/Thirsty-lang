@@ -374,7 +374,9 @@ def test_nonfinite_floats_reject(value):
         project_governed_context({"value": value})
 
 
-@pytest.mark.parametrize("value", [(1, 2), {1, 2}, bytearray(b"bytes"), object()])
+@pytest.mark.parametrize(
+    "value", [frozenset({1, 2}), {1, 2}, bytearray(b"bytes"), object()]
+)
 def test_non_json_host_values_reject(value):
     with pytest.raises(GovernedValueError):
         project_governed_context({"value": value})

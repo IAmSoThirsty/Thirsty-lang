@@ -28,23 +28,27 @@ MAX_UTF8_BYTES = 1_048_576
 MAX_BINARY_BYTES = 1_048_576
 MAX_INTEGER_BITS = 4096
 BINARY_FIELDS = frozenset({"byte_length", "sha256"})
+TUPLE_FIELDS = frozenset({"items"})
 
 
 class GovernedValueError(ValueError):
     """A value cannot be represented by the governed native-value profile."""
 
 
-def validate_normalized_binary_values(context: dict[str, Any]) -> None:
-    """Reject extra fields merged into native Bytes by dotted-path expansion."""
+def validate_normalized_native_values(context: dict[str, Any]) -> None:
+    """Preserve the exact Bytes and Tuple envelopes after dotted-path merging."""
     pending: list[Any] = [context]
     while pending:
         item = pending.pop()
         if type(item) is dict:
             marker = item.get(NATIVE_MARKER)
-            if type(marker) is dict and marker.get("kind") == "bytes":
+            kind = marker.get("kind") if type(marker) is dict else None
+            if kind == "bytes":
                 if item.keys() != BINARY_FIELDS | {NATIVE_MARKER}:
                     raise GovernedValueError("unexpected field in governed Bytes")
             else:
+                if kind == "tuple" and item.keys() != TUPLE_FIELDS | {NATIVE_MARKER}:
+                    raise GovernedValueError("unexpected field in governed Tuple")
                 pending.extend(item.values())
         elif type(item) is list:
             pending.extend(item)
@@ -134,7 +138,7 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
     nodes = 0
     utf8_bytes = 0
     binary_bytes_left = MAX_BINARY_BYTES
-    has_binary = False
+    has_exact_native_fields = False
     has_dotted_key = False
     active: set[int] = set()
 
@@ -169,7 +173,7 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
         return value
 
     def walk(value: Any, depth: int) -> Any:
-        nonlocal binary_bytes_left, has_binary
+        nonlocal binary_bytes_left, has_exact_native_fields
         if depth > MAX_DEPTH:
             raise GovernedValueError("governed value exceeds depth budget")
         node()
@@ -187,7 +191,7 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
         if value_type is str:
             return string(value)
         if value_type is bytes:
-            has_binary = True
+            has_exact_native_fields = True
             size = len(value)
             if size > binary_bytes_left:
                 raise GovernedValueError("governed binary byte budget exceeded")
@@ -209,6 +213,17 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 if len(value) > MAX_NODES - nodes:
                     raise GovernedValueError("governed value exceeds node budget")
                 return [walk(item, depth + 1) for item in value]
+            if value_type is tuple:
+                has_exact_native_fields = True
+                if len(value) > MAX_NODES - nodes:
+                    raise GovernedValueError("governed value exceeds node budget")
+                return {
+                    object_key(NATIVE_MARKER, generated=True): walk(
+                        {"profile": NATIVE_PROFILE, "kind": "tuple", "name": "Tuple"},
+                        depth + 1,
+                    ),
+                    object_key("items"): walk(list(value), depth + 1),
+                }
             if value_type is dict:
                 if len(value) * 2 > MAX_NODES - nodes:
                     raise GovernedValueError("governed value exceeds node budget")
@@ -295,10 +310,10 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
             active.remove(address)
 
     projected = cast(dict[str, Any], walk(context, 0))
-    if has_binary and has_dotted_key:
+    if has_exact_native_fields and has_dotted_key:
         try:
             canonical = prepare_context(projected).canonical
         except ContextResolutionError as exc:
             raise GovernedValueError(str(exc)) from exc
-        validate_normalized_binary_values(canonical)
+        validate_normalized_native_values(canonical)
     return projected
