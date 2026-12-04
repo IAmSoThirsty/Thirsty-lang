@@ -297,6 +297,13 @@ retained under independent control is the trust anchor for ordinary unsigned
 proofs. Signed Ed25519 proofs also require a trusted public proof-signer key.
 See the executable packet example in the language reference.
 
+An Ed25519 `audit-checkpoint` key can authenticate the independently
+retained checkpoint. Its signed payload binds the archive identifier, proof
+chain head, and record count. The verifier takes the expected identifier
+and public checkpoint key separately. Proof-signer keys and checkpoint
+keys have separate roles. A signed prefix authenticates the captured
+archive state. Use a trusted latest checkpoint to establish freshness.
+
 ## Policy paths and schema
 
 Policies retain ordinary JSON paths and read projected native data at explicit

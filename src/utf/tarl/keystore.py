@@ -3,7 +3,8 @@ Deployment key management for the T.A.R.L. trust roots.
 
 A hardened deployment depends on three Ed25519 trust roots — the **authority
 issuer** (signs authority claims), the **proof signer** (signs decision proofs),
-and the **time authority** (signs trusted time). Before this module those keys
+and the **time authority** (signs trusted time). The optional audit-checkpoint
+role signs decision archive checkpoints for handoff. Before this module those keys
 existed only as raw 32-byte seeds passed as hex on the command line: there was
 no generation tool, no on-disk format, and no rotation story, and a hex seed on
 an argv line is exposed to anything that can read the process table.
@@ -39,11 +40,17 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import (
 
 KEY_FORMAT = "tarl-key/v1"
 
-# The three trust roots a hardened deployment must provision.
+# Trust-root roles supported by the shared key format.
 ROLE_AUTHORITY_ISSUER = "authority-issuer"
 ROLE_PROOF_SIGNER = "proof-signer"
 ROLE_TIME_AUTHORITY = "time-authority"
-ROLES = (ROLE_AUTHORITY_ISSUER, ROLE_PROOF_SIGNER, ROLE_TIME_AUTHORITY)
+ROLE_AUDIT_CHECKPOINT = "audit-checkpoint"
+ROLES = (
+    ROLE_AUTHORITY_ISSUER,
+    ROLE_PROOF_SIGNER,
+    ROLE_TIME_AUTHORITY,
+    ROLE_AUDIT_CHECKPOINT,
+)
 
 
 @dataclass
@@ -176,6 +183,7 @@ __all__ = [
     "ROLE_AUTHORITY_ISSUER",
     "ROLE_PROOF_SIGNER",
     "ROLE_TIME_AUTHORITY",
+    "ROLE_AUDIT_CHECKPOINT",
     "ROLES",
     "KeyFile",
     "generate",

@@ -7,6 +7,7 @@ from re import fullmatch, search
 from typing import Any
 
 from utf.tarl.archive import TarlAuditArchive
+from utf.tarl.checkpoint import read_audit_checkpoint
 from utf.tarl.context import load_context_json, prepare_context
 from utf.tarl.keystore import KEY_FORMAT, ROLE_PROOF_SIGNER
 from utf.tarl.verifier import ProofVerifier, positive_context_authority_admissible
@@ -159,13 +160,15 @@ def verify_binary_admission(
     call: Path,
     files: list[tuple[str, Path]],
     ed25519_key_files: tuple[Path, ...] = (),
+    checkpoint_key: Path | None = None,
+    archive_id: str | None = None,
 ) -> dict[str, Any]:
     """Verify a historical admission and return its archive and launch identity."""
     if fullmatch(r"[0-9a-f]{32}", run_id) is None:
         raise ValueError("Invalid launch run identifier")
-    head = _read_regular_file(checkpoint, 80).decode("ascii").strip()
-    if fullmatch(r"sha256:[0-9a-f]{64}", head) is None:
-        raise ValueError("Invalid trusted TARL checkpoint")
+    head, records = read_audit_checkpoint(
+        checkpoint, public_key=checkpoint_key, archive_id=archive_id
+    )
     policy_source = normalize_source(
         _read_regular_file(policy, MAX_UTF8_BYTES).decode("utf-8")
     )
@@ -178,6 +181,7 @@ def verify_binary_admission(
             run_id=run_id,
             policy_hash=policy_hash,
             original_context_hash=original_hash,
+            expected_records=records,
         )
     if admission is None:
         raise ValueError("No matching governed ALLOW in the trusted archive prefix")

@@ -637,6 +637,28 @@ admission at the archived evaluation time. File transfer and external output
 completion require their own receipts. Supplying changed bytes or a different
 call, policy, or launch returns a failure status.
 
+### Authenticate an audit checkpoint at handoff
+
+Use a dedicated `audit-checkpoint` key to sign a verified proof archive
+head. The signature covers the archive identifier, head hash, and number
+of records. Keep the private key with the archive operator. Give the verifier
+the public key and expected archive identifier through an independently
+trusted channel.
+
+~~~text
+tarl keygen audit-checkpoint --key-id packet-officer --out checkpoint.key --pub checkpoint.pub
+tarl audit checkpoint --db ../packet-audit.sqlite3 --sign-with checkpoint.key --archive-id packet-review --out ../packet-audit.json
+tarl audit verify-chain --db ../packet-audit.sqlite3 --checkpoint ../packet-audit.json --checkpoint-key checkpoint.pub --archive-id packet-review
+~~~
+
+Add `--checkpoint-key checkpoint.pub --archive-id packet-review` to
+`thirsty verify-binary-admission` and use the signed JSON for `--checkpoint`.
+The binary verifier checks the signed prefix even after later appends.
+`tarl audit verify-chain` compares the full current archive with the signed
+checkpoint. Keep a separately trusted latest checkpoint when freshness
+matters. The signer must have a valid chain and writes signed output to a
+new file when `--out` is used.
+
 ## Collection library
 
 Import with `import "thirst::collections" as c`. Arguments are positional.

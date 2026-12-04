@@ -494,6 +494,12 @@ def main():
         type=Path,
         help="Independently retained TARL checkpoint",
     )
+    binary_verify_parser.add_argument(
+        "--checkpoint-key", type=Path, help="Trusted audit-checkpoint public key"
+    )
+    binary_verify_parser.add_argument(
+        "--archive-id", help="Expected identifier of the signed archive"
+    )
     binary_verify_parser.add_argument("--run-id", required=True)
     binary_verify_parser.add_argument("--policy", required=True, type=Path)
     binary_verify_parser.add_argument(
@@ -598,6 +604,8 @@ def cmd_verify_binary_admission(args):
         call=args.call,
         files=[(pointer, Path(path)) for pointer, path in args.binary],
         ed25519_key_files=tuple(args.ed25519_key_file),
+        checkpoint_key=args.checkpoint_key,
+        archive_id=args.archive_id,
     )
     print(json.dumps(result, indent=2))
 
