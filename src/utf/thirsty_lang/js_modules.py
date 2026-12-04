@@ -15,7 +15,7 @@ from utf.thirsty_lang.js_input import file_parts, read_file_bytes
 from utf.thirsty_lang.package_manager import content_integrity
 from utf.thirsty_lang.shield_profile import module_shield
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
-from utf.thirsty_lang.typesys import ModuleType
+from utf.thirsty_lang.typesys import ModuleType, Type
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.module_system import LockedImports
@@ -30,6 +30,7 @@ class SourceModule:
     digest: str
     imports: dict[int, int] = field(default_factory=dict)
     source_integrity: str = ""
+    annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None
 
     @property
     def path(self) -> str:
@@ -152,23 +153,28 @@ def check_source_types(modules: list[SourceModule]) -> None:
         module = modules[index]
         program = module.program
         if id(program) in checked_programs:
-            # Repeated imports reuse the cached source, not the nominal types
-            # created by separately initialized module instances.
-            program = deepcopy(program)
-        checked_programs.add(id(module.program))
+            # Repeated imports reuse the cached source, not the declaration
+            # identities of independently initialized module instances.
+            instance = deepcopy(program)
+            module.imports = {
+                id(cloned): module.imports[id(original)]
+                for original, cloned in zip(program.stmts, instance.stmts, strict=True)
+                if id(original) in module.imports
+            }
+            module.program = instance
+        checked_programs.add(id(program))
         import_types = {
-            id(instance): exports[module.imports[id(original)]]
-            for original, instance in zip(
-                module.program.stmts, program.stmts, strict=True
-            )
-            if id(original) in module.imports
+            statement: exports[dependency]
+            for statement, dependency in module.imports.items()
         }
-        checker = Checker(source_imports=import_types)
-        diagnostics = checker.check_all(program)
+        resolved: dict[tuple[int, str], dict[str, Type]] = {}
+        checker = Checker(source_imports=import_types, annotation_leaves=resolved)
+        diagnostics = checker.check_all(module.program)
         if diagnostics:
             details = "\n".join(
                 f"{module.path}:{issue.span[0]}:{issue.span[1]}: {issue.format()}"
                 for issue in diagnostics
             )
             raise ValueError(f"Source type check failed\n{details}")
+        module.annotation_leaves = resolved
         exports[index] = checker.module_type(module.path)

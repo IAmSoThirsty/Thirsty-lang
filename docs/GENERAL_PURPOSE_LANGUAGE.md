@@ -2766,6 +2766,49 @@ The command checks source and exits. Initializers and guest effects run
 during `thirsty run` or `thirsty run-js` with the chosen runtime policy.
 The portable graph requires local imports at module scope.
 
+### Imported types in governed Node builds
+
+`thirsty build --policy` and `thirsty run-js` type-check local dependency
+closures with the same rules as `thirsty check`. An invalid call or export
+reference fails with its file and source position before a build writes an
+artifact or a launch starts Node. The code generator uses the checked types
+from the exact captured dependency bytes.
+
+On governed Node, bind an imported constructor to an immutable local name to
+use its nominal type in annotations. Save `rows.thirsty` beside the entry.
+
+~~~thirsty
+struct Row { count: Int }
+glass make(n: Int) -> Row { return new Row(n) }
+~~~
+
+Save `main.thirsty`.
+
+~~~thirsty
+import "rows.thirsty" as rows
+drink Item = rows.Row
+
+glass read(row: Item) -> Int effects [] {
+    return row.count
+}
+
+pour read(rows.make(7))
+~~~
+
+Authorize the exact absolute `rows.thirsty` import and `stdout` in the local
+TARL policy, then build and run.
+
+~~~text
+thirsty build main.thirsty --policy local.tarl
+thirsty run-js main.js --policy local.tarl --authority reviewer
+~~~
+
+The artifact prints `7`. Importing the same source a second time creates
+another nominal identity. A `Row` made by that second import cannot satisfy
+the first import's `Item` contract. The static checker rejects a known
+mismatch, and the Node runtime checks a mismatch arriving through `Any`
+at the annotated parameter.
+
 ### Locked builds and launches
 
 From the project directory containing `thirsty.lock`, use `thirsty lock` to

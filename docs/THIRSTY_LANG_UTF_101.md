@@ -437,7 +437,10 @@ Use `thirsty check main.thirsty` to analyze a portable local source graph.
 Its diagnostics use the declaring module's file and line. The checker uses
 typed exports from each analyzed dependency at the call site.
 See [type-check a local module graph](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-local-module-graph)
-for a three-file example and the locked option.
+for a three-file example and the locked option. Governed Node builds and
+artifact verification use the same dependency-aware check. See
+[imported types in governed Node builds](GENERAL_PURPOSE_LANGUAGE.md#imported-types-in-governed-node-builds)
+for an imported nominal annotation.
 
 ### 7.2 Bindings and mutation
 

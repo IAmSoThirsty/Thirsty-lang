@@ -517,7 +517,9 @@ separate policy bindings for individual Node modules remain open.
 The `thirsty check` command analyzes the portable local graph in dependency
 order and tracks exported signatures and per-import nominal identities.
 [The module check example](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-local-module-graph)
-shows caller diagnostics and locked checking.
+shows caller diagnostics and locked checking. Governed Node builds and
+artifact verification apply the same check and use per-import nominal
+identities when emitting annotations.
 
 The reference and Node launchers accept the same V2 project lock. Node
 builds can bind the lock into the verified artifact. Locked launches

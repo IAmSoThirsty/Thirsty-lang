@@ -1419,7 +1419,9 @@ def cmd_build(args):
     if locked and (target != "js" or opt_out):
         raise ValueError("--locked build requires the policy-bound Node target")
     lock = _node_project_lock(locked)
-    entry, ast, source = _checked_node_entry(Path(args.file), lock)
+    entry, ast, source = _checked_node_entry(
+        Path(args.file), lock, check_source_graph=target == "js" and not opt_out
+    )
     if module_shield(ast) is not None and (target != "js" or opt_out):
         raise ValueError(
             "a shield requires a policy-bound host that enforces its one-use grant"
@@ -1507,7 +1509,9 @@ def cmd_run_js(args):
     if artifact.suffix != ".js":
         raise ValueError("run-js requires a compiled .js artifact")
     lock = _node_project_lock(getattr(args, "locked", False))
-    source, ast, text = _checked_node_entry(artifact.with_suffix(".thirsty"), lock)
+    source, ast, text = _checked_node_entry(
+        artifact.with_suffix(".thirsty"), lock, check_source_graph=True
+    )
     policy = Path(args.policy).read_text(encoding="utf-8")
     context_schema, _ = _node_context_schema(getattr(args, "context_schema", None))
     source_root, modules = _governed_js_sources(source, ast, lock=lock)
@@ -1644,22 +1648,32 @@ def _node_project_lock(locked: bool):
     return LockedImports(os.getcwd())
 
 
-def _checked_node_entry(path: Path, lock):
+def _checked_node_entry(path: Path, lock, *, check_source_graph: bool = False):
     if lock is not None:
         path = (lock.root / path).resolve()
-    ast, source = _checked_build_source(path, lock=lock)
+    ast, source = _checked_build_source(
+        path, lock=lock, check_source_graph=check_source_graph
+    )
     return path, ast, source
 
 
-def _governed_js_sources(path, ast, *, lock=None):
-    from utf.thirsty_lang.js_modules import compile_source_closure
-
-    if any(
+def _has_local_imports(ast) -> bool:
+    return any(
         isinstance(stmt, ImportStmt) and stmt.module_path.endswith(".thirsty")
         for stmt in ast.stmts
-    ):
-        return compile_source_closure(Path(path), ast, _check_source, lock=lock)
-    return None, ()
+    )
+
+
+def _governed_js_sources(path, ast, *, lock=None):
+    from utf.thirsty_lang.js_modules import check_source_types, compile_source_closure
+
+    if not _has_local_imports(ast):
+        return None, ()
+    source_root, modules = compile_source_closure(
+        Path(path), ast, _parse_source, lock=lock
+    )
+    check_source_types(modules)
+    return source_root, modules
 
 
 def _node_context_schema(
@@ -1696,14 +1710,18 @@ def _compile_governed_js(
     )
 
 
-def _checked_build_source(path, *, lock=None):
+def _checked_build_source(path, *, lock=None, check_source_graph: bool = False):
+    from utf.thirsty_lang.checker import check_ast
+
     if lock is None:
-        ast, diagnostics, source = _lex_parse_check(str(path))
+        text = read_source_text(path)
     else:
         from utf.thirsty_lang.js_modules import read_locked_source
 
         text = read_locked_source(path, lock)
-        ast, diagnostics, source = _check_source(text)
+    ast, diagnostics, source = _parse_source(text)
+    if diagnostics or not (check_source_graph and _has_local_imports(ast)):
+        diagnostics.extend(check_ast(ast))
     if diagnostics or ast.parse_failed:
         locations = source.splitlines()
         for item in diagnostics:
@@ -1813,6 +1831,10 @@ def _transpile_to_js(
     reads = bool(imported_paths & input_modules)
     runtime_features: set[type] = set()
     call_fields: set[str] = set()
+    closure_tags: dict[int, str] = {}
+    if modules and modules[0].annotation_leaves is not None:
+        for index, module in enumerate(modules):
+            closure_tags.update(_js_nominal_tags(module.program, index))
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -1837,6 +1859,7 @@ def _transpile_to_js(
                     module.imports,
                     index,
                     call_fields,
+                    closure_tags,
                 )
             )
             _emit_js_exports(module.program, lines)
@@ -1852,6 +1875,7 @@ def _transpile_to_js(
             modules[0].imports if modules else {},
             0,
             call_fields,
+            closure_tags,
         )
     )
     if policy is not None:
@@ -1912,7 +1936,18 @@ def _transpile_to_js(
     return "\n".join(lines)
 
 
-def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fields):
+def _js_nominal_tags(ast, index: int) -> dict[int, str]:
+    prefix = f"{index}:" if index else ""
+    return {
+        id(stmt): f"{stmt.name}@{prefix}{stmt.span[0]}:{stmt.span[1]}"
+        for stmt in ast.stmts
+        if isinstance(stmt, (EnumDecl, StructDecl))
+    }
+
+
+def _emit_js_module(
+    ast, lines, guarded, modules, local_imports, index, call_fields, closure_tags
+):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.generator_support import generator_paths
@@ -1921,7 +1956,6 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
 
     _validate_build_mode(ast)
     pure = bool(ast.header and ast.header.mode == "pure")
-    tag_prefix = f"{index}:" if index else ""
     # Governed Node also accepts anonymous callable values.
     import dataclasses
 
@@ -1985,11 +2019,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
         )
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
-    nominal_tags = {
-        id(stmt): f"{stmt.name}@{tag_prefix}{stmt.span[0]}:{stmt.span[1]}"
-        for stmt in ast.stmts
-        if guarded and isinstance(stmt, (EnumDecl, StructDecl))
-    }
+    nominal_tags = _js_nominal_tags(ast, index) if guarded else {}
 
     visited = 0
     runtime_features: set[type] = set()
@@ -2090,7 +2120,10 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
 
     validate_scope(ast.stmts)
     resolved: dict[tuple[int, str], dict[str, Type]] = {}
-    if nominal_tags:
+    source_leaves = modules[index].annotation_leaves if modules else None
+    if source_leaves is not None:
+        resolved = source_leaves
+    elif nominal_tags:
         from utf.thirsty_lang.checker import Checker
 
         if Checker(annotation_leaves=resolved).check_all(ast):
@@ -2100,7 +2133,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
         contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
-            nominal_tags=nominal_tags,
+            nominal_tags=closure_tags or nominal_tags,
             field=field,
         )
         pending = [contract]
