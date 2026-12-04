@@ -111,6 +111,36 @@ def test_upgrade_rejects_old_signed_release_and_recovers_explicitly(deployment):
     assert _ok(launch(first)) == b"first\n"
     _refused(launch(second), b"not the active Node release")
 
+    suspended = json.loads(
+        _ok(run("node-release", "suspend", store, *operator, "--reason", "review"))
+    )
+    assert (suspended["generation"], suspended["operation"], suspended["reason"]) == (
+        4,
+        "suspend",
+        "review",
+    )
+    _refused(launch(first), b"channel is suspended")
+    _refused(launch(second), b"channel is suspended")
+    _refused(run("verify-js", first, *release), b"channel is suspended")
+    _refused(approve(first, 4), b"use explicit resume")
+    resume = [
+        "node-release",
+        "resume",
+        store,
+        first,
+        *operator,
+        "--sha256",
+        _digest(first),
+    ]
+    _refused(run(*resume, "--previous", 3), b"stale previous generation")
+    active = json.loads(_ok(run(*resume, "--previous", 4)))
+    assert (active["generation"], active["operation"], active["sha256"]) == (
+        5,
+        "resume",
+        _digest(first),
+    )
+    assert _ok(launch(first)) == b"first\n"
+
 
 def test_shield_release_gate_refuses_before_one_use_dispatch(deployment):
     _require_node()
@@ -160,6 +190,25 @@ def test_shield_release_gate_refuses_before_one_use_dispatch(deployment):
             "stable",
             "--previous",
             0,
+            "--sha256",
+            _digest(artifact),
+        )
+    )
+    _ok(
+        run("node-release", "suspend", store, "--channel", "stable", "--reason", "hold")
+    )
+    _refused(run(*launch), b"channel is suspended")
+    assert not (store.parent / "shield-state").exists()
+    _ok(
+        run(
+            "node-release",
+            "resume",
+            store,
+            artifact,
+            "--channel",
+            "stable",
+            "--previous",
+            2,
             "--sha256",
             _digest(artifact),
         )
@@ -262,3 +311,133 @@ def test_wrong_channel_and_wrong_restore_preserve_head(signed_channel):
     with pytest.raises(ValueError, match="already exists"):
         ReleaseChannel.initialize(path, "stable", public)
     assert channel.status() == current
+
+
+@pytest.mark.parametrize("existing_approval", [False, True])
+def test_suspend_during_upgrade_latches_until_explicit_recovery(
+    signed_channel, existing_approval
+):
+    channel, path, _, sign = signed_channel
+    first, second, recovery = sign("first"), sign("second"), sign("recovery")
+    previous = 0
+    if existing_approval:
+        previous = channel.approve(first, previous=0, sha256=_digest(first)).generation
+    barrier = Barrier(2)
+
+    def approve_in_other_transaction():
+        other = ReleaseChannel(path, "stable")
+        barrier.wait(timeout=10)
+        try:
+            return other.approve(second, previous=previous, sha256=_digest(second))
+        except ValueError as error:
+            assert "stale previous generation" in str(error)
+            return None
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        upgrade = pool.submit(approve_in_other_transaction)
+        barrier.wait(timeout=10)
+        stop = channel.suspend(reason="operator review")
+        advanced = upgrade.result()
+
+    assert stop.operation == "suspend"
+    assert stop.generation == (previous + (1 if advanced is None else 2))
+    assert channel.suspend(reason="idempotent retry") == stop
+    for artifact in (first, second, recovery):
+        with pytest.raises(ValueError, match="channel is suspended"):
+            channel.verify(artifact)
+
+    with pytest.raises(ValueError, match="reviewed SHA-256"):
+        channel.approve(
+            recovery, previous=stop.generation, sha256=_digest(first), resume=True
+        )
+    approved = channel.approve(
+        recovery, previous=stop.generation, sha256=_digest(recovery), resume=True
+    )
+    assert approved.generation == stop.generation + 1
+    assert approved.operation == "resume"
+    assert channel.verify(recovery) == approved
+
+
+def test_suspending_empty_channel_blocks_initial_approval(signed_channel):
+    channel, path, _, sign = signed_channel
+    first = sign("first")
+    stop = channel.suspend(previous=0, reason="Hold initial release")
+    assert stop.generation == 1
+    assert stop.sha256 is None
+    reopened = ReleaseChannel(path, "stable")
+    assert reopened.status() == stop
+    with pytest.raises(ValueError, match="channel is suspended"):
+        reopened.verify(first)
+    with pytest.raises(ValueError, match="stale previous generation"):
+        reopened.approve(first, previous=0, sha256=_digest(first))
+    with pytest.raises(ValueError, match="use explicit resume"):
+        reopened.approve(first, previous=1, sha256=_digest(first))
+    active = reopened.approve(first, previous=1, sha256=_digest(first), resume=True)
+    assert active.operation == "resume"
+    assert active.generation == 2
+    assert reopened.verify(first) == active
+
+
+def test_v1_channel_reads_and_transactionally_migrates_on_suspend(signed_channel):
+    _, path, _, sign = signed_channel
+    first, second = sign("first"), sign("second")
+    legacy = path.with_name("legacy.sqlite3")
+    with closing(sqlite3.connect(path)) as db:
+        metadata = db.execute("SELECT * FROM channel").fetchone()
+    with closing(sqlite3.connect(legacy)) as db, db:
+        db.executescript("""
+            PRAGMA application_id = 0x54524C31;
+            PRAGMA user_version = 1;
+            CREATE TABLE channel (
+                singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
+                store_id TEXT NOT NULL, name TEXT NOT NULL,
+                key_id TEXT NOT NULL, public_key BLOB NOT NULL
+            );
+            CREATE TABLE approvals (
+                generation INTEGER PRIMARY KEY CHECK (generation > 0),
+                sha256 TEXT NOT NULL,
+                restored_from INTEGER REFERENCES approvals(generation),
+                CHECK (restored_from IS NULL OR restored_from < generation)
+            );
+            CREATE INDEX approval_digest ON approvals (sha256);
+            CREATE TRIGGER fail_suspend BEFORE INSERT ON approvals
+            WHEN NEW.generation = 4 BEGIN SELECT RAISE(ABORT, 'stop failed'); END;
+            """)
+        db.execute("INSERT INTO channel VALUES (?, ?, ?, ?, ?)", metadata)
+        db.executemany(
+            "INSERT INTO approvals VALUES (?, ?, ?)",
+            [
+                (1, _digest(first), None),
+                (2, _digest(second), None),
+                (3, _digest(first), 1),
+            ],
+        )
+    original = ReleaseChannel(legacy, "stable")
+    restored = original.verify(first)
+    assert (restored.generation, restored.restored_from, restored.operation) == (
+        3,
+        1,
+        "restore",
+    )
+    with pytest.raises(ValueError, match="I/O could not be confirmed"):
+        original.suspend(reason="review", previous=3)
+    assert original.verify(first) == restored
+    with closing(sqlite3.connect(legacy)) as db, db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 1
+        db.execute("DROP TRIGGER fail_suspend")
+    assert original.suspend(reason="review", previous=3).generation == 4
+    with closing(sqlite3.connect(legacy)) as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] == 2
+        assert db.execute(
+            "SELECT operation, restored_from FROM approvals ORDER BY generation"
+        ).fetchall() == [
+            ("approve", None),
+            ("approve", None),
+            ("restore", 1),
+            ("suspend", None),
+        ]
+    state = original.approve(
+        second, previous=4, sha256=_digest(second), restore=2, resume=True
+    )
+    assert (state.generation, state.operation, state.restored_from) == (5, "resume", 2)
+    assert original.verify(second) == state

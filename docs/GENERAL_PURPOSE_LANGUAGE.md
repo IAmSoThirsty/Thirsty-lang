@@ -2998,6 +2998,32 @@ shield requires its own authority claim. This local profile trusts the
 operator's database and directory. Replacing that store with an older
 backup replaces its approval history.
 
+#### Suspend and resume a release channel
+
+An operator can stop new launches without access to the artifact or its
+signing key, including before a channel has its first approval. A suspension
+records a reason and advances the channel
+generation. Get the new generation with node-release status.
+
+~~~text
+thirsty node-release suspend ../operator/releases.sqlite3 --channel stable --reason "Reviewing release integrity"
+thirsty node-release resume ../operator/releases.sqlite3 app.js --channel stable --previous SUSPENSION_GENERATION --sha256 REVIEWED_DIGEST
+~~~
+
+Ordinary approval leaves the suspension in force. Resume requires the
+exact suspension generation, a valid signature under the pinned key, and
+the SHA-256 of the reviewed build. Choose the last active build or a
+reviewed replacement. Use --restore GENERATION when returning to a
+different historical build. An optional --previous on suspend limits it
+to a particular generation. Leaving that option out lets the operator
+suspend the channel even while another operator is approving a release.
+
+The suspension changes future admission for ordinary and shield launches.
+Use shield-stop for effects in an already admitted shield run. Existing
+channel databases retain their history and upgrade transactionally on a
+successful write. Use a version of the launcher that supports the upgraded
+store schema.
+
 ### Locked builds and launches
 
 From the project directory containing `thirsty.lock`, use `thirsty lock` to

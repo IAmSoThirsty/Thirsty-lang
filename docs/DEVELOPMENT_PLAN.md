@@ -550,6 +550,8 @@ artifact. The launch checks the signature over the bytes it passes to Node.
 An [operator-approved release channel](GENERAL_PURPOSE_LANGUAGE.md#operator-approved-node-release-channels)
 now records the active signed digest, rejects superseded artifacts on
 new launches, and records explicit restoration as a new generation.
+Operators can suspend future admissions without the artifact or signing
+key and resume explicitly with a reviewed signed build.
 Remote resolution, release-store key rotation, protected backup recovery,
 and a pinned Node toolchain remain open.
 

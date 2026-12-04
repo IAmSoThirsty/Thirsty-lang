@@ -397,16 +397,27 @@ def main():
     approve = release_actions.add_parser(
         "approve", help="Activate a signed Node release"
     )
-    for action in (initialize, inspect_release, approve):
+    suspend = release_actions.add_parser(
+        "suspend", help="Stop new launches through the release channel"
+    )
+    resume = release_actions.add_parser(
+        "resume", help="Explicitly reenable the channel with a reviewed signed release"
+    )
+    for action in (initialize, inspect_release, approve, suspend, resume):
         action.add_argument("store", type=Path, metavar="FILE")
         action.add_argument("--channel", required=True, metavar="NAME")
     initialize.add_argument(
         "--artifact-key-file", required=True, type=Path, metavar="FILE"
     )
-    approve.add_argument("artifact", type=Path)
-    approve.add_argument("--previous", required=True, type=int, metavar="GENERATION")
-    approve.add_argument("--sha256", required=True, metavar="DIGEST")
-    approve.add_argument("--restore", type=int, metavar="GENERATION")
+    suspend.add_argument("--reason", required=True)
+    suspend.add_argument("--previous", type=int, metavar="GENERATION")
+    for activation in (approve, resume):
+        activation.add_argument("artifact", type=Path)
+        activation.add_argument(
+            "--previous", required=True, type=int, metavar="GENERATION"
+        )
+        activation.add_argument("--sha256", required=True, metavar="DIGEST")
+        activation.add_argument("--restore", type=int, metavar="GENERATION")
 
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
     js_runner.add_argument(
@@ -1640,12 +1651,15 @@ def cmd_node_release(args):
         state = store.status()
     else:
         store = ReleaseChannel(args.store, args.channel)
-        if args.release_action == "approve":
+        if args.release_action == "suspend":
+            state = store.suspend(reason=args.reason, previous=args.previous)
+        elif args.release_action in {"approve", "resume"}:
             state = store.approve(
                 args.artifact,
                 previous=args.previous,
                 sha256=args.sha256,
                 restore=args.restore,
+                resume=args.release_action == "resume",
             )
         else:
             state = store.status()

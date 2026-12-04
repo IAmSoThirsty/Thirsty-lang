@@ -1523,6 +1523,11 @@ and expected previous generation. The channel refuses other builds, and
 restoring an earlier approval creates a new recorded generation. See
 [operator-approved Node release channels](GENERAL_PURPOSE_LANGUAGE.md#operator-approved-node-release-channels).
 
+The deployment operator can suspend future launches through a release
+channel and later resume with an exact reviewed signed build. A suspension
+records its reason and generation. See
+[suspension and recovery](GENERAL_PURPOSE_LANGUAGE.md#suspend-and-resume-a-release-channel).
+
 Additional target limits:
 
 - `llvm-ir` emits a constant entrypoint for the `closed-scalar-i32/v1` profile.

@@ -8,7 +8,7 @@ import sqlite3
 import stat
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
@@ -20,14 +20,29 @@ from utf.thirsty_lang.artifact_signature import (
 )
 
 _APPLICATION_ID = 0x54524C31
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 _CHANNEL = re.compile(r"[a-z0-9][a-z0-9.-]{0,63}")
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _STORE_ID = re.compile(r"[0-9a-f]{32}")
 _KEY_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 _MAX_GENERATION = (1 << 63) - 1
+_OPERATION_COLUMN = (
+    "operation TEXT NOT NULL DEFAULT 'approve' "
+    "CHECK (operation IN ('approve', 'restore', 'suspend', 'resume'))"
+)
+_OPERATIONS = {"approve", "restore", "suspend", "resume"}
 
-_SCHEMA = """
+
+def _valid_reason(reason: object) -> bool:
+    return (
+        isinstance(reason, str)
+        and bool(reason.strip())
+        and reason.isprintable()
+        and len(reason.encode("utf-8")) <= 256
+    )
+
+
+_SCHEMA = f"""
 CREATE TABLE channel (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     store_id TEXT NOT NULL,
@@ -39,6 +54,8 @@ CREATE TABLE approvals (
     generation INTEGER PRIMARY KEY CHECK (generation > 0),
     sha256 TEXT NOT NULL,
     restored_from INTEGER REFERENCES approvals(generation),
+    {_OPERATION_COLUMN},
+    reason TEXT,
     CHECK (restored_from IS NULL OR restored_from < generation)
 );
 CREATE INDEX approval_digest ON approvals (sha256);
@@ -53,6 +70,12 @@ class ReleaseState:
     generation: int
     sha256: str | None
     restored_from: int | None
+    operation: str = "uninitialized"
+    reason: str | None = None
+
+    @property
+    def suspended(self) -> bool:
+        return self.operation == "suspend"
 
 
 class ReleaseChannel:
@@ -108,10 +131,13 @@ class ReleaseChannel:
                 if write:
                     db.execute("PRAGMA synchronous = EXTRA")
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-                if (
-                    db.execute("PRAGMA application_id").fetchone()[0] != _APPLICATION_ID
-                    or db.execute("PRAGMA user_version").fetchone()[0]
-                    != _SCHEMA_VERSION
+                if db.execute("PRAGMA application_id").fetchone()[
+                    0
+                ] != _APPLICATION_ID or db.execute("PRAGMA user_version").fetchone()[
+                    0
+                ] not in (
+                    1,
+                    _SCHEMA_VERSION,
                 ):
                     raise ValueError("Unrecognized Node release store format")
                 yield db
@@ -137,24 +163,44 @@ class ReleaseChannel:
         ):
             raise ValueError("Invalid Node release channel metadata")
         key = KeyFile(signer, ROLE_ARTIFACT_SIGNER, public_key.hex())
+        # Schema v1 has only approvals and explicit restores.
+        if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+            columns = "CASE WHEN restored_from IS NULL THEN 'approve' ELSE 'restore' END, NULL"
+        else:
+            columns = "operation, reason"
         row = db.execute(
-            "SELECT generation, sha256, restored_from FROM approvals "
+            f"SELECT generation, sha256, restored_from, {columns} FROM approvals "
             "ORDER BY generation DESC LIMIT 1"
         ).fetchone()
         if row is None:
             return ReleaseState(channel, store_id, signer, 0, None, None), key
-        generation, digest, restored = row
+        generation, digest, restored, operation, reason = row
+        empty_suspension = operation == "suspend" and digest == ""
         if (
             type(generation) is not int
             or not 1 <= generation <= _MAX_GENERATION
             or not isinstance(digest, str)
-            or _SHA256.fullmatch(digest) is None
+            or (not empty_suspension and _SHA256.fullmatch(digest) is None)
+            or operation not in _OPERATIONS
+            or (operation == "suspend" and not _valid_reason(reason))
+            or (operation != "suspend" and reason is not None)
+            or (operation in {"approve", "suspend"} and restored is not None)
+            or (operation == "restore" and restored is None)
             or restored is not None
             and (type(restored) is not int or not 1 <= restored < generation)
         ):
             raise ValueError("Invalid Node release approval record")
         return (
-            ReleaseState(channel, store_id, signer, generation, digest, restored),
+            ReleaseState(
+                channel,
+                store_id,
+                signer,
+                generation,
+                None if empty_suspension else digest,
+                restored,
+                operation,
+                reason,
+            ),
             key,
         )
 
@@ -183,6 +229,8 @@ class ReleaseChannel:
             state, current_key = self._read(db)
             if state.store_id != store_id or current_key != key:
                 raise ValueError("Node release channel changed during verification")
+            if state.suspended:
+                raise ValueError("Node release channel is suspended")
             if state.sha256 is None:
                 raise ValueError("Node release channel has no active approval")
             if state.sha256 != digest:
@@ -191,6 +239,69 @@ class ReleaseChannel:
                 )
             return state
 
+    @staticmethod
+    def _upgrade(db: sqlite3.Connection) -> None:
+        if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+            db.execute(f"ALTER TABLE approvals ADD COLUMN {_OPERATION_COLUMN}")
+            db.execute("ALTER TABLE approvals ADD COLUMN reason TEXT")
+            db.execute(
+                "UPDATE approvals SET operation = 'restore' WHERE restored_from IS NOT NULL"
+            )
+            db.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
+
+    @staticmethod
+    def _record(
+        db: sqlite3.Connection,
+        state: ReleaseState,
+        digest: str | None,
+        *,
+        operation: str,
+        restored_from: int | None = None,
+        reason: str | None = None,
+    ) -> ReleaseState:
+        if state.generation >= _MAX_GENERATION:
+            raise ValueError("Node release generation limit reached")
+        generation = state.generation + 1
+        # The v1 column is NOT NULL. Only a pre-approval suspension has no digest.
+        stored_digest = "" if digest is None else digest
+        db.execute(
+            "INSERT INTO approvals (generation, sha256, restored_from, operation, reason) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (generation, stored_digest, restored_from, operation, reason),
+        )
+        db.commit()
+        return replace(
+            state,
+            generation=generation,
+            sha256=digest,
+            restored_from=restored_from,
+            operation=operation,
+            reason=reason,
+        )
+
+    def suspend(self, *, reason: str, previous: int | None = None) -> ReleaseState:
+        """Record an operator stop for future admissions, even during an upgrade."""
+        if not _valid_reason(reason):
+            raise ValueError(
+                "Suspension requires a printable reason of at most 256 UTF-8 bytes"
+            )
+        if previous is not None and (
+            type(previous) is not int or not 0 <= previous <= _MAX_GENERATION
+        ):
+            raise ValueError("Invalid previous Node release generation")
+        with self._db(write=True) as db:
+            state, _ = self._read(db)
+            if previous is not None and previous != state.generation:
+                raise ValueError(
+                    "Node release suspension has a stale previous generation"
+                )
+            if state.suspended:
+                return state
+            self._upgrade(db)
+            return self._record(
+                db, state, state.sha256, operation="suspend", reason=reason
+            )
+
     def approve(
         self,
         artifact: Path,
@@ -198,8 +309,9 @@ class ReleaseChannel:
         previous: int,
         sha256: str,
         restore: int | None = None,
+        resume: bool = False,
     ) -> ReleaseState:
-        """Require the exact prior generation and record a forward approval."""
+        """Approve the exact signed release, or explicitly resume a suspension."""
         if type(previous) is not int or not 0 <= previous < _MAX_GENERATION:
             raise ValueError("Invalid previous Node release generation")
         if not isinstance(sha256, str) or _SHA256.fullmatch(sha256) is None:
@@ -221,27 +333,34 @@ class ReleaseChannel:
                 raise ValueError(
                     "Node release approval has a stale previous generation"
                 )
-            if state.sha256 == digest:
+            if state.suspended and not resume:
+                raise ValueError(
+                    "Node release channel is suspended; use explicit resume"
+                )
+            if resume and not state.suspended:
+                raise ValueError("Node release channel must be suspended before resume")
+            if not resume and state.sha256 == digest:
                 raise ValueError("Artifact is already the active Node release")
-            if restore is None:
-                if db.execute(
-                    "SELECT 1 FROM approvals WHERE sha256 = ? LIMIT 1", (digest,)
-                ).fetchone():
-                    raise ValueError("Prior Node release requires explicit restoration")
-            else:
+            self._upgrade(db)
+            if restore is not None:
                 record = db.execute(
-                    "SELECT sha256 FROM approvals WHERE generation = ?", (restore,)
+                    "SELECT sha256 FROM approvals WHERE generation = ? AND operation != 'suspend'",
+                    (restore,),
                 ).fetchone()
                 if record is None or record[0] != digest:
                     raise ValueError(
                         "Restore artifact differs from the approved history"
                     )
-            generation = previous + 1
-            db.execute(
-                "INSERT INTO approvals VALUES (?, ?, ?)",
-                (generation, digest, restore),
+            elif (
+                not (resume and state.sha256 == digest)
+                and db.execute(
+                    "SELECT 1 FROM approvals WHERE sha256 = ? LIMIT 1", (digest,)
+                ).fetchone()
+            ):
+                raise ValueError("Prior Node release requires explicit restoration")
+            operation = (
+                "resume" if resume else "restore" if restore is not None else "approve"
             )
-            db.commit()
-            return ReleaseState(
-                state.channel, state.store_id, state.signer, generation, digest, restore
+            return self._record(
+                db, state, digest, operation=operation, restored_from=restore
             )
