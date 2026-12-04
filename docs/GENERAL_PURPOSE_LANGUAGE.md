@@ -1126,6 +1126,37 @@ With `write stdout` allowed, this prints `[10, 11]` on both hosts. The producer
 body starts when the comprehension asks for its first item. Fountain
 generator methods remain future work.
 
+## Exhaustive enum dispatch
+
+Use `match (value) as EnumName` to select a branch for an enum variant:
+
+```thirsty
+enum Decision { Admit, Defer, Refuse }
+
+glass status(decision: Decision) -> String {
+    match (decision) as Decision {
+        case Admit { return "continue" }
+        case Defer { return "hold" }
+        case Refuse { return "stop" }
+    }
+}
+
+pour status(Decision.Defer)
+```
+
+Declare each variant exactly once. A case label is relative to the enum
+constructor after `as`, which may be qualified through a source import. The
+checker reports missing, duplicate, or unknown labels when it knows the enum.
+Both hosts verify coverage and the subject's exact enum identity before
+entering any case, including when the subject or constructor arrives through
+`Any`. The subject and constructor are evaluated once in source order.
+
+Each case has a lexical scope. Exactly one case runs, and its block supplies
+the statement's result. Return, loop transfer, and generator suspension work
+inside a case. The checker carries forward assignments shared by all cases
+that can continue. The selected case runs under the active authorization and
+effect restrictions.
+
 ## Leaving or skipping a loop
 
 Use `break` to leave the innermost loop, or `continue` to advance to

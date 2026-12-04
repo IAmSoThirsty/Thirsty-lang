@@ -256,6 +256,7 @@ statement        = variable_decl
                  | pour_stmt
                  | sip_stmt
                  | if_stmt
+                 | match_stmt
                  | refill_stmt
                  | times_stmt
                  | return_stmt
@@ -294,6 +295,10 @@ sip_stmt         = "sip" expression [ ";" ] ;
 if_stmt          = "thirsty" "(" expression ")" block
                    [ "hydrated" ( if_stmt | block ) ] ;
 
+match_stmt       = "match" "(" expression ")" "as" identifier
+                   { "." identifier } "{" match_case { match_case } "}" [ ";" ] ;
+match_case       = "case" identifier block ;
+
 refill_stmt      = "refill" "(" identifier "in" expression ")" block
                  | "refill" "(" expression ")" block
                  | c_style_refill ;
@@ -316,6 +321,11 @@ Most statement forms accept, but do not require, a trailing semicolon. There is
 no automatic semicolon insertion because newlines are discarded by the lexer;
 the parser instead recognizes the end of an expression or declaration from the
 following token. Empty `;` is not a statement.
+
+In a match statement, the qualified name after `as` identifies an enum
+constructor. Case labels name variants of that enum and must cover each variant
+exactly once. The selected block has its own lexical scope. `match` and `case`
+remain identifiers in ordinary expressions.
 
 A separator is also necessary when a new statement could otherwise continue
 the preceding expression, for example `drink x = [1]; [2][:]`. A newline

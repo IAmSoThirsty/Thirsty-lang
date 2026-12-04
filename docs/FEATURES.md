@@ -37,6 +37,9 @@ checker, a type system, and a formatter.
 ### 1.2 Statements
 
 - **Conditionals:** `thirsty (c) { … } hydrated thirsty (c) { … } hydrated { … }`
+- **Enum dispatch:** `match (value) as EnumName { case Variant { … } }` checks
+  nominal identity and exhaustive coverage on the reference and governed Node
+  hosts. See [exhaustive enum dispatch](GENERAL_PURPOSE_LANGUAGE.md#exhaustive-enum-dispatch).
   (if / else-if / else).
 - **Loops:** `refill (item in iterable) { … }` (for-each),
   `refill (cond) { … }` (while). Loop bodies accumulate into mutable bindings.

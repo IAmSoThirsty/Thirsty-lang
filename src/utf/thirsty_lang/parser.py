@@ -47,6 +47,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     ModuleHeader,
     MorphDef,
@@ -1100,6 +1101,15 @@ class Parser:
     def _parse_expr_statement(self) -> Stmt:
         start = self._peek()
         expr = self._parse_expr()
+        if (
+            start.type == TokenType.IDENTIFIER
+            and start.lexeme == "match"
+            and isinstance(expr, CallExpr)
+            and isinstance(expr.callee, Identifier)
+            and expr.callee.name == "match"
+            and self._match(TokenType.AS)
+        ):
+            return self._parse_enum_match(start, expr)
         self._match(TokenType.SEMICOLON)
         # `x = y` parses as an AssignStmt; return it directly so it dispatches
         # to _execute_assign. Wrapping it in an ExprStmt would route it through
@@ -1125,6 +1135,53 @@ class Parser:
                 )
             )
         return ExprStmt(expr=expr, span=self._span(start))
+
+    def _parse_enum_match(self, start: Token, call: CallExpr) -> MatchStmt:
+        if len(call.args) != 1 or call.arg_names:
+            self.errors.append(
+                make_error(
+                    "E901",
+                    span=call.span,
+                    detail="match requires one positional subject",
+                )
+            )
+        subject = (
+            call.args[0] if call.args else Identifier(name="__error__", span=call.span)
+        )
+        identifier = self._expect(TokenType.IDENTIFIER)
+        constructor: Expr = Identifier(
+            name=identifier.lexeme, span=self._span(identifier)
+        )
+        while self._match(TokenType.DOT):
+            member = self._expect(TokenType.IDENTIFIER)
+            constructor = MemberAccess(
+                obj=constructor, member=member.lexeme, span=self._span(identifier)
+            )
+        self._expect(TokenType.LBRACE)
+        cases = []
+        while self._check(TokenType.IDENTIFIER) and self._peek().lexeme == "case":
+            self._advance()
+            label = self._expect(TokenType.IDENTIFIER)
+            if not self._check(TokenType.LBRACE):
+                self._expect(TokenType.LBRACE)
+                break
+            cases.append((label.lexeme, self._parse_block()))
+        if not cases:
+            self.errors.append(
+                make_error(
+                    "E901",
+                    span=self._current_span(),
+                    detail="match requires at least one case",
+                )
+            )
+        self._expect(TokenType.RBRACE)
+        self._match(TokenType.SEMICOLON)
+        return MatchStmt(
+            subject=subject,
+            constructor=constructor,
+            cases=cases,
+            span=self._span(start),
+        )
 
     # === Expression Parsing with Precedence ===
 

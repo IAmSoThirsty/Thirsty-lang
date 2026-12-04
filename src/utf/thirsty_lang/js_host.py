@@ -166,6 +166,29 @@ _INTERFACE_HOOKS = {
     "/*__INTERFACE_EQUALITY__*/": "  if (left.kind === 'interface') return false;\n",
 }
 
+_ENUM_MATCH_RUNTIME = r"""
+function __matchEnum(value, constructor, labels, loc) {
+  const declared = __enumMembers.get(constructor);
+  if (!declared) throw new TypeError(loc + ": match requires an enum constructor after 'as'");
+  const member = __nominalValues.get(value);
+  if (member?.kind !== 'enum' || declared.variants.get(member.variant) !== value) {
+    throw new TypeError(loc + ': match subject must be a value of the selected enum');
+  }
+  if (labels.length !== declared.variants.size) {
+    throw new Error(loc + ': match cases must cover every enum variant');
+  }
+  const seen = new Set();
+  for (const label of labels) {
+    __step(loc);
+    if (!declared.variants.has(label) || seen.has(label)) {
+      throw new Error(loc + ': match cases must cover every enum variant exactly once');
+    }
+    seen.add(label);
+  }
+  return member.variant;
+}
+"""
+
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
@@ -331,6 +354,7 @@ def host_prelude(
     ranges: bool = False,
     tscgb: bool = False,
     binary: bool = False,
+    enum_matches: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
@@ -484,6 +508,7 @@ def host_prelude(
         + (RANGE_RUNTIME if ranges else "")
         + (TSCGB_RUNTIME if tscgb else "")
         + (BINARY_RUNTIME if binary else "")
+        + (_ENUM_MATCH_RUNTIME if enum_matches else "")
         + (_INTERFACE_RUNTIME if interfaces else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")

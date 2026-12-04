@@ -41,6 +41,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     ModuleHeader,
     MorphDef,
@@ -183,6 +184,16 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
                 )
                 result += f" hydrated {{\n{else_block}\n{prefix}}}"
         return result
+
+    elif isinstance(node, MatchStmt):
+        subject = format_expr(node.subject)
+        constructor = format_expr(node.constructor)
+        arm_prefix = INDENT * (indent + 1)
+        arms = "\n".join(
+            f"{arm_prefix}case {label} {{\n{format_block(body, indent + 2)}\n{arm_prefix}}}"
+            for label, body in node.cases
+        )
+        return f"{prefix}match ({subject}) as {constructor} {{\n{arms}\n{prefix}}}"
 
     elif isinstance(node, WhileStmt):
         cond = format_expr(node.condition, 0)

@@ -46,6 +46,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -557,6 +558,8 @@ class Checker:
             self._check_class_decl(stmt)
         elif isinstance(stmt, IfStmt):
             return self._check_if_stmt(stmt)
+        elif isinstance(stmt, MatchStmt):
+            return self._check_match_stmt(stmt)
         elif isinstance(stmt, WhileStmt):
             self._check_while_stmt(stmt)
         elif isinstance(stmt, CStyleForStmt):
@@ -1205,6 +1208,71 @@ class Checker:
         elif after_then is not None:
             self._assigned.intersection_update(then_assigned)
         return branch_continuation(yes, no, after_then, after_else)
+
+    def _check_match_stmt(self, stmt: MatchStmt) -> GuardFacts | None:
+        subject = self._check_expr(stmt.subject)
+        constructor = self._check_expr(stmt.constructor)
+        domains: list[EnumType] = []
+        dynamic_domain = False
+        for option in _alternatives(constructor):
+            if isinstance(option, ConstructorType) and isinstance(
+                option.instance_type, EnumType
+            ):
+                domains.append(option.instance_type)
+            elif isinstance(option, (AnyType, ErrorType)):
+                dynamic_domain = True
+            else:
+                self._unsupported(
+                    stmt.constructor, "match requires an enum constructor after 'as'"
+                )
+        if any(
+            not isinstance(option, (EnumType, AnyType, ErrorType))
+            or (
+                isinstance(option, EnumType)
+                and domains
+                and not dynamic_domain
+                and not any(is_assignable(option, domain) for domain in domains)
+            )
+            for option in _alternatives(subject)
+        ):
+            self._unsupported(
+                stmt.subject, "match subject must be a value of the selected enum"
+            )
+
+        labels = {label for label, _ in stmt.cases}
+        if len(labels) != len(stmt.cases):
+            self._unsupported(stmt, "match contains duplicate case labels")
+        for domain in domains:
+            variants = set(domain.variants)
+            if invalid := labels - variants:
+                self._unsupported(
+                    stmt,
+                    f"Unknown cases in {domain.name}: {', '.join(sorted(invalid))}",
+                )
+            if missing := variants - labels:
+                self._unsupported(
+                    stmt,
+                    f"Non-exhaustive match for {domain.name}: missing {', '.join(sorted(missing))}",
+                )
+
+        incoming = self._assigned.copy()
+        normal_assignments: set[object] | None = None
+        normal_facts: GuardFacts | None = None
+        for _, block in stmt.cases:
+            self._assigned = incoming.copy()
+            self._literal_shapes.clear()
+            after = self._check_block(block)
+            if after is not None:
+                if normal_assignments is None:
+                    normal_assignments = self._assigned
+                else:
+                    normal_assignments.intersection_update(self._assigned)
+                normal_facts = branch_continuation({}, {}, normal_facts, after)
+        self._assigned = (
+            normal_assignments if normal_assignments is not None else incoming
+        )
+        self._literal_shapes.clear()
+        return normal_facts
 
     def _check_spillage_stmt(self, stmt: SpillageStmt) -> GuardFacts | None:
         incoming = self._assigned.copy()

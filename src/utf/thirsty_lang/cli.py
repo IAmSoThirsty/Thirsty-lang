@@ -46,6 +46,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -2176,6 +2177,7 @@ def _transpile_to_js(
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
             binary=BINARY_MODULE in imported_paths,
+            enum_matches=MatchStmt in runtime_features,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
@@ -2299,6 +2301,7 @@ def _emit_js_module(
                 InterfaceDecl,
                 LambdaExpr,
                 LoopControlStmt,
+                MatchStmt,
                 MemberAccess,
                 MorphDef,
                 NewExpr,
@@ -2329,7 +2332,7 @@ def _emit_js_module(
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
-        if isinstance(node, (CombineExpr, SipStmt, TimesStmt)):
+        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt)):
             runtime_features.add(type(node))
         if isinstance(node, (GeneratorDecl, GeneratorExpr)):
             if not guarded:
@@ -3243,6 +3246,7 @@ def _js_stmt(
         (
             VariableDecl,
             IfStmt,
+            MatchStmt,
             WhileStmt,
             CStyleForStmt,
             ForStmt,
@@ -3359,6 +3363,19 @@ def _js_stmt(
         if stmt.else_block is not None:
             lines.append(f"{prefix}}} else {{")
             scoped(stmt.else_block)
+        lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, MatchStmt):
+        labels = json.dumps([label for label, _ in stmt.cases])
+        lines.append(f"{prefix}{{")
+        lines.append(
+            f"{prefix}  const __matched = __matchEnum("
+            f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {labels}, '{loc}');"
+        )
+        for index, (label, block) in enumerate(stmt.cases):
+            branch = "if" if index == 0 else "else if"
+            lines.append(f"{prefix}  {branch} (__matched === {json.dumps(label)}) {{")
+            scoped(block, level=indent + 2)
+            lines.append(f"{prefix}  }}")
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, WhileStmt):
         lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")

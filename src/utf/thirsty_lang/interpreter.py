@@ -59,6 +59,7 @@ from utf.thirsty_lang.ast import (
     IntLiteral,
     LambdaExpr,
     LoopControlStmt,
+    MatchStmt,
     MemberAccess,
     MorphDef,
     NewExpr,
@@ -892,6 +893,8 @@ class Interpreter:
             return self._execute_symbol_stmt(stmt)
         elif isinstance(stmt, IfStmt):
             return self._execute_if(stmt)
+        elif isinstance(stmt, MatchStmt):
+            return self._execute(self._match_branch(stmt))
         elif isinstance(stmt, WhileStmt):
             return self._execute_conditional_loop(stmt.condition, stmt.body)
         elif isinstance(stmt, CStyleForStmt):
@@ -1027,6 +1030,26 @@ class Interpreter:
     def _execute_symbol_stmt(self, stmt: SymbolStmt) -> object:
         self.env.define(stmt.symbol_name, stmt.symbol_name, is_mut=False)
         return None
+
+    def _match_branch(self, stmt: MatchStmt) -> BlockStmt:
+        subject = self._evaluate(stmt.subject)
+        constructor = self._evaluate(stmt.constructor)
+        if not isinstance(constructor, type) or not issubclass(constructor, Enum):
+            raise TypeError("match requires an enum constructor after 'as'")
+        if type(subject) is not constructor:
+            raise TypeError("match subject must be a value of the selected enum")
+        variants = constructor.__members__
+        if len(stmt.cases) != len(variants):
+            raise ValueError("match cases must cover every enum variant")
+        branches: dict[str, BlockStmt] = {}
+        for label, block in stmt.cases:
+            self._execution_domain.checkpoint(step=True)
+            if label not in variants or label in branches:
+                raise ValueError(
+                    "match cases must cover every enum variant exactly once"
+                )
+            branches[label] = block
+        return branches[subject.name]
 
     def _execute_if(self, stmt: IfStmt) -> object:
         condition = self._evaluate(stmt.condition)
