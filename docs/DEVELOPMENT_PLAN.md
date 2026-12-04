@@ -662,7 +662,9 @@ can capture one bounded, digest-verified UTF-8 file using held-path reads and
 obtain separate authority to deliver it to the data-report consumer. The
 [offline disclosure review](DEFENSIVE_COMPARTMENTS.md#review-widening-of-a-disclosure-policy)
 replays concrete TARL decision changes against exact sources and schemas.
-OS worker isolation remains open.
+The [disposable promotion store](DEFENSIVE_COMPARTMENTS.md#qualify-promotion-in-a-disposable-source-store)
+qualifies independent review of exact source changes and atomic promotion
+under live authority. OS worker isolation remains open.
 
 1. **Effect types and capability attenuation.** Local development implements
    [exact function effect bounds](GENERAL_PURPOSE_LANGUAGE.md#function-effect-bounds)

@@ -440,6 +440,15 @@ def main():
         operation.add_argument("--json", "-j", action="store_true")
     replay.add_argument("review", help="JSON output from disclosure compare")
 
+    from utf.tarl.source_promotion_cli import register as register_source_store
+
+    register_source_store(
+        subparsers.add_parser(
+            "source-store",
+            help="Qualify exact draft promotion in a disposable local store",
+        )
+    )
+
     args = parser.parse_args()
 
     if args.command is None:
@@ -468,6 +477,10 @@ def main():
         _cmd_analyze(args)
     elif args.command == "disclosure":
         _cmd_disclosure(args)
+    elif args.command == "source-store":
+        from utf.tarl.source_promotion_cli import run as run_source_store
+
+        run_source_store(args)
 
 
 # ── eval ──────────────────────────────────────────────────────────────────────

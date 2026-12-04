@@ -1499,7 +1499,8 @@ The [read-only shield file adapter](DEFENSIVE_COMPARTMENTS.md#read-only-shield-f
 can pass approved UTF-8 snapshots to the data-report program under separate
 read and release grants. Use the [disclosure policy review](DEFENSIVE_COMPARTMENTS.md#review-widening-of-a-disclosure-policy)
 to compare the old and proposed authorization rules and replay a wider
-decision.
+decision. The [disposable source store](DEFENSIVE_COMPARTMENTS.md#qualify-promotion-in-a-disposable-source-store)
+qualifies exact draft promotion with separate worker and reviewer grants.
 Compatibility builds require explicit `--allow-governance-loss` and reject shields.
 
 The manifest is mandatory and is persisted before executable output or

@@ -364,6 +364,56 @@ An agent that observes a possible fault in a peer can use a separately granted r
 
 A maintenance agent can prepare a patch in a private draft. Updating the protected codebase requires a separate promotion grant held by a reviewer or release operator independent of that worker. Bind approval and test evidence to the exact base revision and candidate bytes. At promotion, recheck both digests and the live grant before changing the protected revision atomically. A stale review or a failed update leaves the last approved revision available. The draft worker has no write authority over the supervisor, its policy or its signing keys.
 
+### Qualify promotion in a disposable source store
+
+`tarl source-store` qualifies the draft and promotion authority boundary in
+a local database managed by a trusted operator. A source snapshot is a bounded
+JSON map from portable relative paths to UTF-8 text. The canonical snapshot
+digest binds the names and exact file text, including line endings. The
+store starts with one approved revision.
+
+```sh
+tarl source-store init disposable.sqlite3 --snapshot initial.json --policy store.tarl --draft-issuer draft.pub.json --review-issuer review.pub.json
+tarl source-store head disposable.sqlite3 > base.json
+tarl source-store draft-grant base.json
+tarl source-store stage disposable.sqlite3 --base base.json --snapshot draft.json --claim worker.json
+tarl source-store inspect-draft disposable.sqlite3 DRAFT_ID
+tarl source-store promotion-grant review.json
+tarl source-store promote disposable.sqlite3 --review review.json --claim reviewer.json
+tarl source-store head disposable.sqlite3 --include-source
+```
+
+The operator selects two independent Ed25519 authority issuer keys and a
+TARL policy at initialization. Keep the private keys outside the store.
+The draft issuer signs the scope printed by `draft-grant` for the worker
+with a finite expiry. `stage` stores an immutable copy and returns its draft
+receipt. The existing head still serves the previous bytes.
+
+The reviewer checks the stored candidate and records a review document with
+the exact draft receipt in the `draft` field. Its `checks` field lists
+distinct entries with a `name`, `passed` set to `true`, and
+`receipt_sha256` for the corresponding test evidence. The promotion issuer
+signs the scope printed by `promotion-grant` for the independent reviewer
+or release operator. Use the usual `AuthorityIssuer.issue` API for both
+claims. The reviewer is responsible for running or verifying the tests and
+retaining the check receipts.
+
+TARL admits the `draft` and `promote` actions separately on
+`shield-source:STORE_ID`. Its context includes `base_revision`,
+`base_digest`, `candidate_digest`, `draft_author`, and `review_digest`.
+The store pins the policy and public keys. The final transaction verifies
+the live credential, receipt, candidate bytes, and the exact current base,
+then records the one-use spend, approved revision, and reviewer decision
+before advancing the head. A previous revision ID stays stale even if its
+bytes are restored in a later revision. `source-store halt` closes both
+admission lanes from the operator process.
+
+The fixture is limited to 64 files and 1 MiB per snapshot, 64 drafts, and 64
+revisions. Directory permissions protect configuration and storage. Use a
+trusted process to receive worker requests and hold the database. Promotion
+in this profile updates only the disposable store's revision pointer. Work
+trees, checkout, deployment, and execution require separate integration.
+
 ## Human stop and recovery
 
 1. An authorized operator can stop a specific run over a separate control channel. A host policy may also contain a run on a hard limit or a specified event. An ordinary denial affects the requested operation. Fleet-wide shutdown requires separately authorized scope.
@@ -392,4 +442,4 @@ Measure the cost to the defender, the work an untrusted run can complete, and ho
 1. **Included in 0.9.1.** The reference and Node hosts support the one-use stdout shield, fixed public literals, authenticated host grants, a shared budget, effect bounds, voluntary surrender and stop at dispatch. The first profile admits no file, network or process operations.
 2. **Local development.** The hosts can count policy refusals, stop a shared run at a configured limit, reject a spent stdout grant after a restart, and stop stdout admission for a selected run from a separate operator process. Trusted operators can also replace a run generation, invalidate its unspent grants, and require durable audit before dispatch. Operator stop remains available during an audit archive outage when the shield ledger is available. OS worker isolation is a later milestone.
 3. **Local development.** The managed shield supervisor supports opaque release, a bounded peer-report inbox and a held read-only file adapter for the packaged data-report workload on both hosts. The offline disclosure comparison emits a runnable witness when a supported rule change widens access. Each added adapter needs its own bounds, cancellation behavior and outcome tests.
-4. Qualify draft and promotion grants against a disposable source store before allowing a maintenance agent to propose changes to a protected codebase.
+4. **Local development.** The disposable source store qualifies draft and promotion grants with separate issuer keys, exact reviewed content, and atomic revision and spend updates.
