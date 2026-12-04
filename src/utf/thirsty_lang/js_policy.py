@@ -64,6 +64,8 @@ from utf.thirsty_lang.js_path import (
     path_read_target,
     path_response,
 )
+from utf.thirsty_lang.js_sqlite_snapshot import OPERATION as SQLITE_SNAPSHOT_OPERATION
+from utf.thirsty_lang.js_sqlite_snapshot import snapshot_response
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
     JSON_WIRE_LIMIT,
@@ -73,6 +75,7 @@ from utf.thirsty_lang.js_stdlib import (
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.proof_obligations import derive_context_schema
+from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
 from utf.thirsty_lang.stdout_audit import (
     PublicationDispatch,
     PublicationIntentDenied,
@@ -107,6 +110,7 @@ _DATA_IMPORTS = {
     "json-parse-checked": "thirst::json",
     "json-stringify": "thirst::json",
     "normalize-text": TEXT_MODULE,
+    SQLITE_SNAPSHOT_OPERATION: SQLITE_MODULE,
     **dict.fromkeys(_CSV_OPERATIONS, csv_codec.MODULE),
     **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
 }
@@ -129,6 +133,10 @@ _PRIVATE_OPS = (
 
 class _OutputDeadline(TimeoutError):
     """Execution expired before a filesystem change could occur."""
+
+
+class _SnapshotDeadline(TimeoutError):
+    """Execution expired while evaluating a bounded in-memory SQL query."""
 
 
 class _DelimitedExpression(SafeExpr):
@@ -258,6 +266,10 @@ def _serve(
             print("execution stopped: Node deadline exceeded", file=stderr)
             return True
         return False
+
+    def snapshot_checkpoint() -> None:
+        if expired():
+            raise _SnapshotDeadline
 
     if expired():
         return 124
@@ -617,6 +629,14 @@ def _serve(
             try:
                 csv_result = _CSV_OPERATIONS[op](request["value"])
                 output = json.dumps(csv_result, ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == SQLITE_SNAPSHOT_OPERATION:
+            try:
+                output = snapshot_response(request["value"], snapshot_checkpoint)
+            except _SnapshotDeadline:
+                return 124
             except (TypeError, ValueError) as error:
                 print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED

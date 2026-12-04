@@ -12,6 +12,7 @@ from utf.thirsty_lang.js_time import TIME_RUNTIME
 from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
 from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
+from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
 from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
     MAX_TEXT_BYTES,
@@ -32,6 +33,7 @@ NODE_MODULES = (
     "thirst::collections",
     "thirst::json",
     CSV_MODULE,
+    SQLITE_MODULE,
     TSCGB_MODULE,
     *dict.fromkeys(module for module, _ in READ_TARGETS.values()),
 )

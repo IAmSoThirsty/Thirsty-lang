@@ -209,7 +209,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
         }
     ),
     "thirst::net": frozenset(),
-    "thirst::sqlite": frozenset(),
+    "thirst::sqlite": frozenset({"query_snapshot"}),
     "thirst::yaml": frozenset({"parse", "dump"}),
     "thirst::tscgb": frozenset({"encode", "decode"}),
     "thirst::toml": frozenset({"parse", "dump"}),
@@ -1451,41 +1451,10 @@ def _make_sqlite_module() -> dict:
     import sqlite3
     import threading
 
+    from utf.thirsty_lang.sqlite_snapshot import authorizer, query_snapshot
+
     _connections: dict[str, tuple[sqlite3.Connection, Any]] = {}
     _registry_lock = threading.RLock()
-    # Deny unknown functions as well as extension loading: a SELECT may call
-    # a function with external effects. These are SQLite's built-in readers.
-    read_functions = frozenset(
-        "abs avg char coalesce concat concat_ws count format glob group_concat "
-        "hex ifnull iif instr julianday length like likelihood likely lower "
-        "ltrim max min nullif printf quote replace round rtrim sign soundex "
-        "strftime substr substring sum time date datetime total trim typeof "
-        "unicode unixepoch unlikely upper zeroblob json json_array json_extract "
-        "json_object json_quote json_type json_valid json_array_length "
-        "json_group_array json_group_object rank dense_rank row_number lag lead "
-        "first_value last_value nth_value ntile percent_rank cume_dist".split()
-    )
-
-    def authorizer(read_only: bool):
-        def authorize(action, arg1, arg2, database, trigger):
-            if action in (sqlite3.SQLITE_ATTACH, sqlite3.SQLITE_DETACH):
-                return sqlite3.SQLITE_DENY
-            if action == sqlite3.SQLITE_FUNCTION:
-                name = (arg2 or "").lower()
-                if name == "load_extension" or (
-                    read_only and name not in read_functions
-                ):
-                    return sqlite3.SQLITE_DENY
-            if not read_only or action in (
-                sqlite3.SQLITE_SELECT,
-                sqlite3.SQLITE_READ,
-                sqlite3.SQLITE_RECURSIVE,
-                sqlite3.SQLITE_FUNCTION,
-            ):
-                return sqlite3.SQLITE_OK
-            return sqlite3.SQLITE_DENY
-
-        return authorize
 
     def connection(conn_id: str):
         with _registry_lock:
@@ -1549,6 +1518,7 @@ def _make_sqlite_module() -> dict:
         "query": query,
         "execute": execute,
         "close": close,
+        "query_snapshot": query_snapshot,
     }
 
 

@@ -1190,6 +1190,66 @@ services were not contacted to establish these results.
   A lock is integrity evidence relative to its trusted baseline, not proof that
   an attacker-controlled replacement lock or runtime should be trusted.
 
+### Portable SQLite snapshot queries
+
+Both hosts offer `thirst::sqlite.query_snapshot(image, sql[, parameters])`.
+Pass immutable bytes from a standalone SQLite database in rollback format.
+Use a closed database or a separately exported backup. A WAL-format main
+file and images with incomplete pages are rejected. The snapshot is loaded
+into a fresh in-memory connection for each query.
+
+The result is a reservoir of dictionaries keyed by result column name.
+Integers retain their full signed 64-bit value. Blobs remain immutable bytes,
+and SQL NULL becomes `none`. Use aliases for repeated column names. An empty
+query result is an empty reservoir. Bind parameters with a reservoir, a tuple,
+or a dictionary with string keys.
+
+The connection permits a single read statement. It blocks writes, attachment,
+extensions, guest PRAGMAs, clock and randomness functions, and virtual tables.
+The host bounds the database image to 1 MiB, SQL text to 16 KiB, parameter data
+to 128 KiB across at most 64 parameters, and results to 1,024 rows, 32 columns,
+and 256 KiB of counted result data. The query has a finite SQLite instruction
+budget and observes the host's execution checkpoints. A failed or over-limit
+query releases no rows. The installed Python runtime needs SQLite deserialization,
+table-list and connection controls. [Python SQLite API](https://docs.python.org/3.11/library/sqlite3.html) · [SQLite deserialization](https://www.sqlite.org/c3ref/deserialize.html)
+
+Save this as `ledger-report.thirsty`. Use a local `ledger.sqlite3` with an
+`entries(state TEXT, amount INTEGER)` table.
+
+~~~thirsty
+import "thirst::sqlite" as db
+import "thirst::fs" as fs
+
+glass total(image) effects [] {
+    drink sql = "SELECT SUM(amount) AS total FROM entries WHERE state = :state"
+    drink rows = db.query_snapshot(image, sql, {"state": "approved"})
+    return rows[0].total
+}
+
+drink image = fs.read_bytes("ledger.sqlite3", 1048576)
+pour total(image)
+~~~
+
+Save this as `ledger-report.tarl`.
+
+~~~tarl
+when action == "import" and target in ["thirst::sqlite", "thirst::fs"] => ALLOW
+when action == "read" and target == "thirst::fs.read_bytes:ledger.sqlite3" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run ledger-report.thirsty --policy ledger-report.tarl --authority reviewer
+thirsty build ledger-report.thirsty --policy ledger-report.tarl
+thirsty run-js ledger-report.js --policy ledger-report.tarl --authority reviewer
+~~~
+
+An imported snapshot function operates on the bytes it receives and can run
+inside `effects []`. Reading the database file and publishing the report each
+require their own grant. The reference host also offers the separate existing
+connection API documented above.
+
 ### Schema-checked JSON input
 
 Use `thirst::json.parse_checked(document, schema)` when a program needs to check an

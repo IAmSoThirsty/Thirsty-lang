@@ -1675,6 +1675,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.js_times import times_runtime
     from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
     from utf.thirsty_lang.range_value import RANGE_MODULE
+    from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
     from utf.thirsty_lang.typesys import UnfoldType
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
@@ -1755,6 +1756,7 @@ def _transpile_to_js(
             pure=mode == "pure",
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
+            sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
             unfolds=UNFOLD_MODULE in imported_paths
