@@ -275,3 +275,120 @@ def test_verification_does_not_create_a_missing_archive(tmp_path):
             run_id="0" * 32,
         )
     assert not absent.exists()
+
+
+TUPLE_CALL = {
+    **CALL,
+    "arguments": {"packet": [None, [{"a/b~c": [None]}]], "purpose": "sample"},
+    "tuple_paths": ["/packet", "/packet/1/0/a~1b~0c"],
+}
+TUPLE_PROGRAM = """import "thirst::collections" as collections
+import "thirst::fs" as fs
+
+glass admit(packet: Tuple, purpose: String) -> Int effects [] requires purpose == "sample" {
+    return packet[0][1]
+}
+
+drink inner = collections.tuple([fs.read_bytes("witness.bin")])
+drink outer = collections.tuple([fs.read_bytes("packet.bin"), [{"a/b~c": inner}]])
+pour admit(outer, "sample")
+"""
+
+
+@pytest.mark.parametrize("host", ["run", "run-js"])
+def test_cli_verifies_nested_tuples_from_real_archives(tmp_path, host):
+    if host == "run-js" and not which("node"):
+        pytest.skip("Node is required to capture a governed tuple admission")
+    root = tmp_path / "guest"
+    root.mkdir()
+    config = verification_files(root)
+    call = config["call"]
+    policy = config["policy"]
+    call.write_text(json.dumps(TUPLE_CALL), encoding="utf-8")
+    policy.write_text(
+        'when action == "import" and VALUE_OR(target, "") == "thirst::collections" => ALLOW\n'
+        + RULES,
+        encoding="utf-8",
+    )
+    source = write(root / "entry.thirsty", TUPLE_PROGRAM)
+    if host == "run-js":
+        launch(root, "build", source, "--policy", policy)
+        source = source.with_suffix(".js")
+    archive = tmp_path / "archive.sqlite3"
+    launch(
+        root,
+        host,
+        source,
+        "--policy",
+        policy,
+        "--authority",
+        "reviewer",
+        "--audit-db",
+        archive,
+        "--require-audit",
+        output="255\n",
+    )
+    run_id, head = run_id_and_checkpoint(archive)
+    config.update(
+        audit_db=archive,
+        checkpoint=write(tmp_path / "head.txt", head),
+        run_id=run_id,
+        files=[
+            ("/packet/0", root / "packet.bin"),
+            ("/packet/1/0/a~1b~0c/0", root / "witness.bin"),
+        ],
+    )
+    before = archive.read_bytes()
+    result = json.loads(cli(root, config).stdout)
+    assert result["verified"] and result["launch"]["run_id"] == run_id
+
+    # Path order has no bearing on the reconstructed native values.
+    call.write_text(
+        json.dumps({**TUPLE_CALL, "tuple_paths": TUPLE_CALL["tuple_paths"][::-1]}),
+        encoding="utf-8",
+    )
+    assert verify_binary_admission(**config) == result
+
+    # Without the inner annotation the same data projects as a list at that slot.
+    for paths in ([], ["/packet"], ["/packet/1/0/a~1b~0c"]):
+        call.write_text(
+            json.dumps({**TUPLE_CALL, "tuple_paths": paths}), encoding="utf-8"
+        )
+        cli(root, config, code=1, output="", error="no matching governed allow")
+
+    call.write_text(json.dumps(TUPLE_CALL), encoding="utf-8")
+    (root / "witness.bin").write_bytes(WITNESS[::-1])
+    cli(root, config, code=1, output="", error="no matching governed allow")
+    assert archive.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    ("paths", "error"),
+    [
+        (None, "bounded list of JSON Pointers"),
+        ("/packet/parts", "bounded list of JSON Pointers"),
+        ([True], "Invalid argument JSON Pointer"),
+        ([""], "Invalid argument JSON Pointer"),
+        (["/packet/parts~2"], "Invalid argument JSON Pointer"),
+        (["/packet/parts/00"], "existing argument value"),
+        (["/packet/missing"], "existing argument value"),
+        (["/packet/parts/0"], "select a JSON array"),
+        (["/packet"], "select a JSON array"),
+        (["/packet/parts", "/packet/parts"], "Duplicate JSON Pointer"),
+    ],
+)
+def test_invalid_tuple_paths_fail_before_opening_input_files(tmp_path, paths, error):
+    config = verification_files(tmp_path)
+    config["call"].write_text(
+        json.dumps({**CALL, "tuple_paths": paths}), encoding="utf-8"
+    )
+    config["files"] = [("/packet/parts/0", tmp_path / "missing.bin")]
+    archive = tmp_path / "missing.sqlite3"
+    with pytest.raises(ValueError, match=error):
+        verify_binary_admission(
+            **config,
+            audit_db=archive,
+            checkpoint=write(tmp_path / "head.txt", "sha256:" + "0" * 64),
+            run_id="0" * 32,
+        )
+    assert not archive.exists()

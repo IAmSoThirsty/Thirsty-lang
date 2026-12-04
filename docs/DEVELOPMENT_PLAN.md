@@ -444,6 +444,18 @@ There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
 this register before their milestone can close.
 
+[Pipes and pipelines](GENERAL_PURPOSE_LANGUAGE.md#pipes-and-pipelines) run on
+both hosts through the ordinary checked call path. The formatter preserves
+mixed precedence and grouped right-hand stages.
+
+[Combine operators](GENERAL_PURPOSE_LANGUAGE.md#combine-operators) share eager
+Boolean, dictionary merge, and reservoir concatenation semantics on both hosts.
+Each visited collection item consumes an execution step.
+
+[Guarded expressions](GENERAL_PURPOSE_LANGUAGE.md#guarded-expressions) share
+short-circuit behavior and branch-aware checking on both hosts. The formatter
+preserves the boundary between the condition and enclosing operators.
+
 [Named arguments](GENERAL_PURPOSE_LANGUAGE.md#named-arguments) bind values by
 declared names while preserving source-order evaluation on both hosts.
 Known callable descriptors carry names and both hosts verify dynamic binding
@@ -514,6 +526,12 @@ cover independent import state and nominal identities, caller and definer
 restrictions, transitive import denial, and dependency modification after
 build. Dynamic source imports, package and dependency management, and
 separate policy bindings for individual Node modules remain open.
+The `thirsty check` command analyzes the portable local graph in dependency
+order and tracks exported signatures and per-import nominal identities.
+[The module check example](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-local-module-graph)
+shows caller diagnostics and locked checking. Governed Node builds and
+artifact verification apply the same check and use per-import nominal
+identities when emitting annotations.
 
 The reference and Node launchers accept the same V2 project lock. Node
 builds can bind the lock into the verified artifact. Locked launches
@@ -692,8 +710,9 @@ the caller's control.
 | Database reporting depended on reference-only connection handles | Fixed for detached SQLite snapshots in local development | Both hosts query immutable database bytes with bounded read-only SQL, exact portable values, and separate file-read authorization. See [portable SQLite snapshot queries](GENERAL_PURPOSE_LANGUAGE.md#portable-sqlite-snapshot-queries) and `test_portable_sqlite_snapshot.py`. |
 | Hashing and signatures accepted only text on the reference host | Fixed in local development | Both hosts hash, authenticate, sign, and verify bounded raw bytes or UTF-8 text. OS entropy requires dedicated per-operation TARL reads. See [portable crypto and entropy](GENERAL_PURPOSE_LANGUAGE.md#portable-crypto-and-entropy) and `test_portable_crypto.py`. |
 | Immutable byte values could not be declared in function and data contracts | Fixed in local development | `Bytes` supports typed bindings, parameters, returns, struct fields, and nested collection contracts on both hosts. Indexing and iteration infer `Int`. Tests exercise runtime rejection of wrong values flowing through `Any`. |
+| Governed call snapshots denied immutable tuples | Fixed in local development | Both hosts project ordered members under a distinct native marker. Context budgets, live rechecks, and archived entry proof hashes include the tuple envelope. See `test_governed_tuple_values.py`. |
 | Governed call snapshots denied immutable binary values | Fixed in local development | Both hosts project the exact byte length and SHA-256 under the reserved native marker. TARL admission and archived decision proofs bind that projection. Bound binary work, deny forged shape and added dotted fields, and detect equal-length substitutions at live checks. |
-| Operators could not verify original binary arguments directly against a retained call proof | Fixed for binary and JSON call contexts in local development | Reconstruct file-backed Bytes arguments, select the governed ALLOW under the expected run, and verify the exact context and policy against an independent archive checkpoint. |
+| Operators could not verify original binary arguments directly against a retained call proof | Fixed for JSON, tuples and file-backed Bytes in local development | Reconstruct file-backed Bytes arguments at JSON Pointer paths, including inside declared tuples. Select the governed ALLOW under the expected run and verify the exact context and policy against an independent archive checkpoint. |
 | A checkpoint shared during handoff required separate authentication | Fixed in local development | Sign the checked proof archive head, record count, and archive identifier with a dedicated Ed25519 key and verify against an independently trusted public key. |
 | Guarded reference reads opened a separate path after policy authorization | Fixed in local development | `thirsty run --path-guard-root DIR` and embedded guards bind `thirst::fs.read_file` to one canonical name across governing frames. Linux and Windows open the regular file through held handles. See `test_confined_file_read.py`. |
 | Guarded reference atomic writes could authorize a different path than they published | Fixed in local development | Both authority checks use the absolute path selected before staging. `test_file_output.py` covers an intervening working-directory change and terminal denial after staging. |
@@ -708,10 +727,11 @@ the caller's control.
 | Runtime loops, arbitrary allocations, thread pools, DNS/total HTTP elapsed time, and subprocess descendants lack one global execution budget | Requires separate follow-up work | M4 cancellation/resource-accounting API, bounded adapters, process-isolated hostile workload tests. HTTP/process/network/Shadow limits are local, not whole-runtime containment. |
 | Guest writes through aliases of annotated native collections | Fixed for supported reference-interpreter writes in 0.9.1 | The runtime checks annotated elements, keys and values before mutation, including across guest calls and optional wrappers. Direct host mutation is a trusted embedding operation. Portable targets still need conformance tests. |
 | Named functions accepted wrong scalar or nominal types through dynamic calls | Fixed in local development | Reference and governed Node validate supported declared types after argument assembly and after finalizers, even through Any. Reference entry and exit predicates only see checked values. Fountain constructor inputs are checked before field initializers run. |
+| Local module exports could be overwritten through `Any` | Fixed in local development | Reference and governed Node enforce read-only export snapshots on member and indexed assignment. Source namespaces cannot satisfy ordinary dictionary contracts, while exported mutable containers retain their identity and constraints. |
 | General static typing is incomplete for dynamic Any and foreign values | Requires separate follow-up work | M3 inference and runtime boundary validation; no claim of whole-program type soundness. |
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
-| Filtering and projection required temporary loops or standard-library callbacks | Reservoir and dictionary comprehensions work on reference and governed Node | Verify lexical bindings, single source evaluation, conditional projection, fresh result contracts, budget and policy denials. Dictionary key errors must precede value effects. |
+| Filtering and projection required temporary loops or standard-library callbacks | Reservoir and dictionary comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
 | Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Lambda inference, source callable annotations, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |

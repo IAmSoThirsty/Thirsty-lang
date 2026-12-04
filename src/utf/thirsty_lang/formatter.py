@@ -71,6 +71,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.effect_bounds import format_effects
 from utf.thirsty_lang.token import TokenType
@@ -551,29 +552,39 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         callee = format_expr(node.callee, 9)
         return f"{callee}({_format_arguments(node.args, node.arg_names)})"
 
-    elif isinstance(node, PipeExpr):
-        left = format_expr(node.left, 1)
-        right = format_expr(node.right, 1)
-        result = f"{left} | {right}"
-        if precedence > 1:
-            result = f"({result})"
-        return result
+    elif isinstance(node, (PipeExpr, PipelineExpr, CombineExpr)):
+        if isinstance(node, PipeExpr):
+            operator, op_prec = "|", 2
+        elif isinstance(node, PipelineExpr):
+            operator, op_prec = "->", 8
+        else:
+            operator, op_prec = ("^" if node.op == "^" else "||"), 8
+        left = format_expr(node.left, op_prec)
+        right = format_expr(node.right, op_prec + 1)
+        result = f"{left} {operator} {right}"
+        return f"({result})" if precedence > op_prec else result
 
     elif isinstance(node, GuardExpr):
-        expr = format_expr(node.expr, 2)
-        cond = format_expr(node.condition, 2)
+        expr = format_expr(node.expr)
+        cond = format_expr(node.condition)
         result = f"thirst {expr} quench {cond}"
-        return result
+        # quench consumes a full condition; keep enclosing operators outside it.
+        return f"({result})" if precedence > 0 else result
 
     elif isinstance(node, ArrayLiteral):
         return "[" + ", ".join(format_expr(e, 0) for e in node.elements) + "]"
 
     elif isinstance(node, (ReservoirComprehension, DictComprehension)):
-        iterable = format_expr(node.iterable, 0)
-        condition = (
-            f" thirsty {format_expr(node.condition, 0)}" if node.condition else ""
-        )
-        clauses = f"for {node.variable} in {iterable}{condition}"
+        parts = []
+        for clause in comprehension_clauses(node):
+            iterable = format_expr(clause.iterable, 0)
+            condition = (
+                f" thirsty {format_expr(clause.condition, 0)}"
+                if clause.condition is not None
+                else ""
+            )
+            parts.append(f"for {clause.variable} in {iterable}{condition}")
+        clauses = " ".join(parts)
         if isinstance(node, ReservoirComprehension):
             return f"[{format_expr(node.projection, 0)} {clauses}]"
         return f"{{{format_expr(node.key, 0)}: {format_expr(node.value, 0)} {clauses}}}"
@@ -617,19 +628,6 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, SymbolExpr):
         return f"${node.symbol_name}"
-
-    elif isinstance(node, PipelineExpr):
-        left = format_expr(node.left, 1)
-        right = format_expr(node.right, 1)
-        result = f"{left} -> {right}"
-        return result
-
-    elif isinstance(node, CombineExpr):
-        op = " ^ " if node.op == "^" else " || "
-        left = format_expr(node.left, 1)
-        right = format_expr(node.right, 1)
-        result = f"{left}{op}{right}"
-        return result
 
     return f"(unknown expr: {type(node).__name__})"
 

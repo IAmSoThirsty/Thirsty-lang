@@ -20,7 +20,8 @@ from utf.thirsty_lang.governed_values import (
     MAX_UTF8_BYTES,
     NATIVE_MARKER,
     NATIVE_PROFILE,
-    validate_normalized_binary_values,
+    TUPLE_FIELDS,
+    validate_normalized_native_values,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
 
@@ -68,6 +69,13 @@ def _validate_native(value: dict[str, Any]) -> int:
             and value["variant"] in {"ok", "err"}
         ):
             return 0
+        if (
+            kind == "tuple"
+            and name == "Tuple"
+            and payload == TUPLE_FIELDS
+            and type(value["items"]) is list
+        ):
+            return 0
         if kind == "bytes" and name == "Bytes" and payload == BINARY_FIELDS:
             count, digest = value["byte_length"], value["sha256"]
             if (
@@ -89,7 +97,7 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
     nodes = 0
     utf8_bytes = 0
     binary_bytes_left = MAX_BINARY_BYTES
-    has_binary = False
+    has_exact_native_fields = False
 
     def count_node() -> None:
         nonlocal nodes
@@ -106,7 +114,7 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
             raise ValueError("Governed UTF-8 budget exceeded")
 
     def visit(value: Any, depth: int) -> None:
-        nonlocal binary_bytes_left, has_binary
+        nonlocal binary_bytes_left, has_exact_native_fields
         count_node()
         if depth > MAX_DEPTH:
             raise ValueError("Governed depth budget exceeded")
@@ -126,7 +134,10 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
                 if depth == 0:
                     raise ValueError("Governed parameters cannot be native metadata")
                 binary_bytes_left -= _validate_native(value)
-                has_binary |= value[NATIVE_MARKER]["kind"] == "bytes"
+                has_exact_native_fields |= value[NATIVE_MARKER]["kind"] in {
+                    "bytes",
+                    "tuple",
+                }
                 if binary_bytes_left < 0:
                     raise ValueError("Governed binary byte budget exceeded")
             for key, item in value.items():
@@ -140,16 +151,21 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
 
     visit(context, 0)
     canonical = prepare_context(context).canonical
-    if has_binary:
-        validate_normalized_binary_values(canonical)
+    if has_exact_native_fields:
+        validate_normalized_native_values(canonical)
     return context
 
 
-def previous_governed_projection(expected: str) -> str | None:
-    """Derive the exact prior compiler output from current trusted output."""
-    if expected.count(_BINARY_STATE) != 1 or expected.count(_BINARY_VALUE) != 1:
-        return None
-    return expected.replace(_BINARY_STATE, "", 1).replace(_BINARY_VALUE, "", 1)
+def previous_governed_projections(expected: str) -> tuple[str, ...]:
+    """Derive both exact historical compiler outputs from trusted current code."""
+    if any(
+        expected.count(part) != 1
+        for part in (_TUPLE_VALUE, _BINARY_STATE, _BINARY_VALUE)
+    ):
+        return ()
+    previous = expected.replace(_TUPLE_VALUE, "", 1)
+    before_bytes = previous.replace(_BINARY_STATE, "", 1).replace(_BINARY_VALUE, "", 1)
+    return previous, before_bytes
 
 
 def governed_runtime(call_fields: frozenset[str]) -> str:
@@ -164,9 +180,9 @@ def governed_runtime(call_fields: frozenset[str]) -> str:
         f"const __governedMaxUtf8 = {MAX_UTF8_BYTES};\n"
         f"const __governedIntMagnitude = 1n << {MAX_INTEGER_BITS}n;\n"
         f"const __governedReserved = new Set({json.dumps(sorted(RESERVED_CONTEXT_IDENTIFIERS))});\n"
-        + _RUNTIME.replace("/*__GOVERNED_BINARY_STATE__*/", _BINARY_STATE).replace(
-            "/*__GOVERNED_BINARY_VALUE__*/", _BINARY_VALUE
-        )
+        + _RUNTIME.replace("/*__GOVERNED_BINARY_STATE__*/", _BINARY_STATE)
+        .replace("/*__GOVERNED_BINARY_VALUE__*/", _BINARY_VALUE)
+        .replace("/*__GOVERNED_TUPLE_VALUE__*/", _TUPLE_VALUE)
     )
 
 
@@ -192,6 +208,13 @@ _BINARY_VALUE = r"""      const binary = __immutableSequences.get(item);
         return native('bytes', 'Bytes', [
           ['byte_length', BigInt(octets.length)], ['sha256', hash.digest('hex')]
         ], depth);
+      }
+"""
+
+
+_TUPLE_VALUE = r"""      const tuple = __immutableSequences.get(item);
+      if (tuple?.kind === 'tuple') {
+        return native('tuple', 'Tuple', [['items', tuple.items]], depth);
       }
 """
 
@@ -273,7 +296,7 @@ function __governedProjection(values) {
         return '[' + item.map(value => visit(value, depth + 1)).join(',') + ']';
       }
       if (item instanceof Map) return object(item, depth);
-/*__GOVERNED_BINARY_VALUE__*/      const result = __resultValues.get(item);
+/*__GOVERNED_BINARY_VALUE__*//*__GOVERNED_TUPLE_VALUE__*/      const result = __resultValues.get(item);
       if (result) {
         return native('result', 'Result', [
           ['variant', result.ok ? 'ok' : 'err'], ['payload', result.payload]

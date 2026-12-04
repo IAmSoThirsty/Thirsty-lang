@@ -278,6 +278,21 @@ effects are not rolled back. Governed functions, morphs, and fountain methods
 capture their lexical declaration environment; caller policy restrictions
 remain active even though caller local variables do not replace free names.
 
+### Immutable tuple contracts
+
+`Tuple[T]` describes a native immutable sequence of any length whose elements
+each satisfy `T`. A bare `Tuple` means `Tuple[Any]`. Construct one explicitly
+with `thirst::collections.tuple`. The reference and governed Node hosts check
+the tuple kind and element types at bindings, assignments, fields, function
+boundaries, and inside checked collection contracts. Writable values inside
+a tuple keep their identities and receive their constraints together after the
+whole validation succeeds.
+
+Indexing and iteration produce `T`. Slicing and repetition preserve
+`Tuple[T]`. Concatenation joins the two element types. An indexed write fails
+even through an `Any` alias. Tuple element types are covariant and existing
+writable collection types inside tuples retain their invariance.
+
 ### Callable and iteration contracts (M3.4)
 
 Known callable assignment requires equal arity, contravariant parameters, and

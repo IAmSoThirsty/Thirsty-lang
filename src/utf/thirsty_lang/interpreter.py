@@ -15,6 +15,7 @@ from functools import partial, wraps
 from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
+from types import MappingProxyType
 from typing import Any
 
 from utf.tarl.broker import CapabilityBroker
@@ -87,6 +88,7 @@ from utf.thirsty_lang.ast import (
     UnaryOp,
     VariableDecl,
     WhileStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.effect_bounds import (
@@ -221,6 +223,21 @@ class StructInstance:
     fields: dict[str, Any]
     type_environment: "Environment"
     native_identity: Any = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True, slots=True, eq=False, repr=False)
+class _SourceNamespace:
+    """A local module's export snapshot, with identity per import instance."""
+
+    exports: MappingProxyType[str, object]
+
+    def __getitem__(self, name: object) -> object:
+        if type(name) is not str:
+            raise TypeError("Module export name must be a String")
+        return self.exports[name]
+
+    def __repr__(self) -> str:
+        return "<module>"
 
 
 class _LoopTransfer(Exception):
@@ -959,6 +976,8 @@ class Interpreter:
                 obj.set_field(stmt.target.member, value)
             elif isinstance(obj, StructInstance):
                 self._set_struct_field(obj, stmt.target.member, value)
+            elif isinstance(obj, _SourceNamespace):
+                raise TypeError("Module exports are read-only")
             elif isinstance(obj, dict):
                 checked_setitem(obj, stmt.target.member, value)
             else:
@@ -969,6 +988,8 @@ class Interpreter:
         elif isinstance(stmt.target, Subscript):
             obj = self._evaluate(stmt.target.obj)
             index = self._evaluate(stmt.target.index)
+            if isinstance(obj, _SourceNamespace):
+                raise TypeError("Module exports are read-only")
             set_index(obj, index, value)
         else:
             raise TypeError(f"invalid assignment target: {type(stmt.target).__name__}")
@@ -1037,18 +1058,30 @@ class Interpreter:
         expr: ReservoirComprehension | DictComprehension,
         collect: Callable[[], None],
     ) -> None:
-        iterable = self._evaluate(expr.iterable)
-        with managed_iteration(iterable) as cursor:
-            for item in cursor:
-                self._execution_domain.checkpoint(step=True)
-                outer = self.env
-                self.env = outer.enter_scope()
-                self.env.define(expr.variable, item, is_mut=False)
-                try:
-                    if expr.condition is None or self._evaluate(expr.condition):
-                        collect()
-                finally:
-                    self.env = outer
+        clauses = comprehension_clauses(expr)
+
+        def evaluate_clause(index: int) -> None:
+            clause = clauses[index]
+            iterable = self._evaluate(clause.iterable)
+            with managed_iteration(iterable) as cursor:
+                for item in cursor:
+                    self._execution_domain.checkpoint(step=True)
+                    outer = self.env
+                    self.env = outer.enter_scope()
+                    try:
+                        self.env.define(clause.variable, item, is_mut=False)
+                        if clause.condition is not None and not self._evaluate(
+                            clause.condition
+                        ):
+                            continue
+                        if index + 1 == len(clauses):
+                            collect()
+                        else:
+                            evaluate_clause(index + 1)
+                    finally:
+                        self.env = outer
+
+        evaluate_clause(0)
 
     def _add_dictionary_entry(
         self, result: dict, key_expr: Expr, value_expr: Expr
@@ -1605,7 +1638,7 @@ class Interpreter:
             wrapped[name] = self._bind_callable(guarded)
         return wrapped
 
-    def _import_thirsty_file(self, path: str) -> dict:
+    def _import_thirsty_file(self, path: str) -> _SourceNamespace:
         """Import a ``.thirsty`` source file under the caller's governance.
 
         Run source on a child interpreter sharing live caller restrictions and
@@ -1623,7 +1656,9 @@ class Interpreter:
         with self._execution_domain.importing_source() as budget:
             return self._load_thirsty_file(path, budget)
 
-    def _load_thirsty_file(self, path: str, budget: SourceImportBudget) -> dict:
+    def _load_thirsty_file(
+        self, path: str, budget: SourceImportBudget
+    ) -> _SourceNamespace:
         from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.module_system import read_guarded_source
@@ -1728,11 +1763,12 @@ class Interpreter:
         # The active caller frame retains its restrictions while the child's
         # declared pure/strict semantics can strengthen them.
         child.interpret(ast, mode=self.mode)
-        return {
+        exports = {
             name: value
             for name, value in child.env.vars.items()
             if name not in baseline
         }
+        return _SourceNamespace(MappingProxyType(exports))
 
     def _execute_import(self, stmt: ImportStmt) -> object:
         try:
@@ -1785,7 +1821,14 @@ class Interpreter:
             return None
         base, opening, _ = annotation.partition("[")
         base = base.strip().lower()
-        container = base in ("reservoir", "dict", "quenched", "result", "unfold")
+        container = base in (
+            "reservoir",
+            "dict",
+            "quenched",
+            "result",
+            "tuple",
+            "unfold",
+        )
         if opening and not container:
             return None
         if not (container or base in ("bytes", "decimal", "range") or check_scalars):
@@ -3107,7 +3150,9 @@ class Interpreter:
         """obj[index] — index a reservoir (list), dict, or string."""
         obj = self._evaluate_impl(expr.obj)
         index = self._evaluate_impl(expr.index)
-        return get_index(obj, index)
+        return (
+            obj[index] if isinstance(obj, _SourceNamespace) else get_index(obj, index)
+        )
 
     def _evaluate_slice(self, expr: SliceExpr) -> object:
         """Evaluate receiver and provided bounds once, then validate and slice."""
@@ -3289,6 +3334,8 @@ class Interpreter:
                     required=len(parameters) - len(method.defaults),
                 )
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
+        if isinstance(obj, _SourceNamespace):
+            return obj.exports.get(name)
         if isinstance(obj, dict):
             return obj.get(name)
         raise TypeError(f"Cannot access member '{name}' on {type(obj).__name__}")
@@ -3334,13 +3381,21 @@ class Interpreter:
                 return left and right
             if expr.op == "||":
                 return left or right
-        # Structured composition: dicts merge, reservoirs concatenate.
+        # Charge each visited element before copying it into a fresh container.
         if isinstance(left, dict) and isinstance(right, dict):
-            merged = dict(left)
-            merged.update(right)
+            merged = {}
+            for operand in (left, right):
+                for key, value in operand.items():
+                    self._execution_domain.checkpoint(step=True)
+                    merged[key] = value
             return merged
         if isinstance(left, list) and isinstance(right, list):
-            return left + right
+            concatenated = []
+            for reservoir in (left, right):
+                for value in reservoir:
+                    self._execution_domain.checkpoint(step=True)
+                    concatenated.append(value)
+            return concatenated
         # No silent drop of the left operand: an unsupported combination is a
         # hard error (governed evaluation treats it as fail-closed). (review F3)
         raise TypeError(

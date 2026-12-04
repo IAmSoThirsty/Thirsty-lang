@@ -14,6 +14,7 @@ from utf.tarl.verifier import ProofVerifier, positive_context_authority_admissib
 from utf.thirsty_lang.governed_values import (
     MAX_BINARY_BYTES,
     MAX_DEPTH,
+    MAX_NODES,
     MAX_UTF8_BYTES,
     governed_call_context,
     project_governed_context,
@@ -44,7 +45,48 @@ def _slot(container: Any, token: str) -> str | int:
         index = int(token)
         if index < len(container):
             return index
-    raise ValueError("Binary pointer does not select an existing argument value")
+    raise ValueError("JSON Pointer does not select an existing argument value")
+
+
+def _argument_slot(
+    arguments: dict[str, Any], pointer: str
+) -> tuple[int, Any, str | int]:
+    if (
+        type(pointer) is not str
+        or not pointer.startswith("/")
+        or pointer.count("/") > MAX_DEPTH
+        or search(r"~(?![01])", pointer) is not None
+    ):
+        raise ValueError("Invalid argument JSON Pointer")
+    tokens = [
+        token.replace("~1", "/").replace("~0", "~") for token in pointer[1:].split("/")
+    ]
+    parent: Any = arguments
+    for token in tokens[:-1]:
+        parent = parent[_slot(parent, token)]
+    return len(tokens), parent, _slot(parent, tokens[-1])
+
+
+def _tuple_slots(
+    arguments: dict[str, Any], pointers: Any
+) -> list[tuple[int, Any, str | int]]:
+    """Validate each original array and order conversions from leaves to root."""
+    if type(pointers) is not list or len(pointers) > MAX_NODES:
+        raise ValueError("tuple_paths must be a bounded list of JSON Pointers")
+    seen = set()
+    slots = []
+    for pointer in pointers:
+        depth, parent, key = _argument_slot(arguments, pointer)
+        if pointer in seen:
+            raise ValueError("Duplicate JSON Pointer in tuple_paths")
+        seen.add(pointer)
+        value = parent[key]
+        if type(value) is not list:
+            raise ValueError("Each tuple_paths pointer must select a JSON array")
+        if len(value) > MAX_NODES:
+            raise ValueError("Tuple array exceeds the governed node budget")
+        slots.append((depth, parent, key))
+    return sorted(slots, key=lambda slot: slot[0], reverse=True)
 
 
 def _apply_binary_inputs(
@@ -54,20 +96,7 @@ def _apply_binary_inputs(
         raise ValueError("Supply at least one binary argument file")
     remaining = MAX_BINARY_BYTES
     for pointer, path in files:
-        if (
-            not pointer.startswith("/")
-            or pointer.count("/") > MAX_DEPTH
-            or search(r"~(?![01])", pointer) is not None
-        ):
-            raise ValueError("Invalid binary argument JSON Pointer")
-        tokens = [
-            token.replace("~1", "/").replace("~0", "~")
-            for token in pointer[1:].split("/")
-        ]
-        parent: Any = arguments
-        for token in tokens[:-1]:
-            parent = parent[_slot(parent, token)]
-        key = _slot(parent, tokens[-1])
+        _, parent, key = _argument_slot(arguments, pointer)
         if parent[key] is not None:
             raise ValueError(
                 "Each binary pointer must select a distinct null placeholder"
@@ -81,8 +110,14 @@ def _expected_context(call_file: Path, files: list[tuple[str, Path]]) -> dict[st
     call = load_context_json(
         _read_regular_file(call_file, _MAX_CALL_FILE_BYTES).decode("utf-8")
     )
-    if type(call) is not dict or call.keys() != {"action", "authority", "arguments"}:
-        raise ValueError("Expected action, authority and arguments in the call file")
+    if type(call) is not dict or call.keys() - {"tuple_paths"} != {
+        "action",
+        "authority",
+        "arguments",
+    }:
+        raise ValueError(
+            "Expected action, authority, arguments and optional tuple_paths in the call file"
+        )
     action, authority, arguments = call["action"], call["authority"], call["arguments"]
     if not is_identifier_spelling(action):
         raise ValueError("Invalid governed function action in the call file")
@@ -113,9 +148,13 @@ def _expected_context(call_file: Path, files: list[tuple[str, Path]]) -> dict[st
     ):
         raise ValueError("Expected named arguments in the call file")
 
-    # The ordinary projector checks budgets and prevents callers from supplying
-    # precomputed Bytes envelopes in place of independently read files.
+    tuple_slots = _tuple_slots(arguments, call.get("tuple_paths", []))
     _apply_binary_inputs(arguments, files)
+    for _, parent, key in tuple_slots:
+        parent[key] = tuple(parent[key])
+
+    # Derive all native metadata from reconstructed values with the same
+    # projector used for live call admission on both hosts.
     authority_fields = project_governed_context(
         {
             "authority": subject,

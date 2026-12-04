@@ -21,6 +21,8 @@ from utf.thirsty_lang.ast import (
     BoolLiteral,
     CallExpr,
     CleanupStmt,
+    CombineExpr,
+    ComprehensionClause,
     CondenseExpr,
     CStyleForStmt,
     DictComprehension,
@@ -33,6 +35,7 @@ from utf.thirsty_lang.ast import (
     GeneratorDecl,
     GeneratorExpr,
     GovernedFunctionDecl,
+    GuardExpr,
     Identifier,
     IfStmt,
     ImportStmt,
@@ -42,6 +45,8 @@ from utf.thirsty_lang.ast import (
     MemberAccess,
     NewExpr,
     NoneLiteral,
+    PipeExpr,
+    PipelineExpr,
     PourStmt,
     QuenchedLiteral,
     ReservoirComprehension,
@@ -59,6 +64,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
@@ -290,6 +296,16 @@ def main():
         help="Default governance mode",
     )
 
+    check_parser = subparsers.add_parser(
+        "check", help="Type-check a local source module and its dependencies"
+    )
+    check_parser.add_argument("file", type=Path, help="Entry .thirsty file")
+    check_parser.add_argument(
+        "--locked",
+        action="store_true",
+        help="Require the current project lock to match the source closure",
+    )
+
     # build
     build_parser = subparsers.add_parser("build", help="Build a .thirsty project")
     build_parser.add_argument(
@@ -506,7 +522,7 @@ def main():
         "--call",
         required=True,
         type=Path,
-        help="JSON with the action, authority and original arguments",
+        help="JSON with the action, authority, arguments and optional tuple_paths",
     )
     binary_verify_parser.add_argument(
         "--binary",
@@ -554,6 +570,8 @@ def main():
             cmd_fmt(args)
         elif args.command == "new":
             cmd_new(args)
+        elif args.command == "check":
+            cmd_check(args)
         elif args.command == "build":
             cmd_build(args)
         elif args.command == "run-js":
@@ -663,6 +681,13 @@ def _lex_parse_check(
 def _check_source(source, *, mode=None, effect_warnings=False):
     """Check decoded text using the same newlines as an ordinary source read."""
     from utf.thirsty_lang.checker import check_ast
+
+    ast, errors, source = _parse_source(source)
+    errors.extend(check_ast(ast, effect_warnings=effect_warnings, mode=mode))
+    return ast, errors, source
+
+
+def _parse_source(source):
     from utf.thirsty_lang.lexer import Lexer
     from utf.thirsty_lang.parser import Parser
 
@@ -677,9 +702,32 @@ def _check_source(source, *, mode=None, effect_warnings=False):
     # Check for lexer/parser errors
     errors = list(lexer.errors)
     errors.extend(parser.errors)
-    errors.extend(check_ast(ast, effect_warnings=effect_warnings, mode=mode))
-
     return ast, errors, source
+
+
+def cmd_check(args) -> None:
+    """Check the local source closure as data with the portable path rules."""
+    from utf.thirsty_lang.js_modules import (
+        check_source_types,
+        compile_source_closure,
+        read_locked_source,
+    )
+
+    if args.file.suffix != ".thirsty":
+        raise ValueError("check requires a .thirsty source file")
+    lock = _node_project_lock(args.locked)
+    entry = args.file if lock is None else (lock.root / args.file).resolve()
+    text = read_source_text(entry) if lock is None else read_locked_source(entry, lock)
+    program, diagnostics, source = _parse_source(text)
+    if diagnostics:
+        locations = source.splitlines()
+        for item in diagnostics:
+            line, column = item.span[:2]
+            print(f"{entry}:{line}:{column}: {item.format(locations)}", file=sys.stderr)
+        sys.exit(1)
+    _, modules = compile_source_closure(entry, program, _parse_source, lock=lock)
+    check_source_types(modules)
+    print(f"Checked {len(modules)} source module(s).")
 
 
 def _read_signed_authority(args):
@@ -1375,7 +1423,9 @@ def cmd_build(args):
     if locked and (target != "js" or opt_out):
         raise ValueError("--locked build requires the policy-bound Node target")
     lock = _node_project_lock(locked)
-    entry, ast, source = _checked_node_entry(Path(args.file), lock)
+    entry, ast, source = _checked_node_entry(
+        Path(args.file), lock, check_source_graph=target == "js" and not opt_out
+    )
     if module_shield(ast) is not None and (target != "js" or opt_out):
         raise ValueError(
             "a shield requires a policy-bound host that enforces its one-use grant"
@@ -1463,7 +1513,9 @@ def cmd_run_js(args):
     if artifact.suffix != ".js":
         raise ValueError("run-js requires a compiled .js artifact")
     lock = _node_project_lock(getattr(args, "locked", False))
-    source, ast, text = _checked_node_entry(artifact.with_suffix(".thirsty"), lock)
+    source, ast, text = _checked_node_entry(
+        artifact.with_suffix(".thirsty"), lock, check_source_graph=True
+    )
     policy = Path(args.policy).read_text(encoding="utf-8")
     context_schema, _ = _node_context_schema(getattr(args, "context_schema", None))
     source_root, modules = _governed_js_sources(source, ast, lock=lock)
@@ -1600,22 +1652,32 @@ def _node_project_lock(locked: bool):
     return LockedImports(os.getcwd())
 
 
-def _checked_node_entry(path: Path, lock):
+def _checked_node_entry(path: Path, lock, *, check_source_graph: bool = False):
     if lock is not None:
         path = (lock.root / path).resolve()
-    ast, source = _checked_build_source(path, lock=lock)
+    ast, source = _checked_build_source(
+        path, lock=lock, check_source_graph=check_source_graph
+    )
     return path, ast, source
 
 
-def _governed_js_sources(path, ast, *, lock=None):
-    from utf.thirsty_lang.js_modules import compile_source_closure
-
-    if any(
+def _has_local_imports(ast) -> bool:
+    return any(
         isinstance(stmt, ImportStmt) and stmt.module_path.endswith(".thirsty")
         for stmt in ast.stmts
-    ):
-        return compile_source_closure(Path(path), ast, _check_source, lock=lock)
-    return None, ()
+    )
+
+
+def _governed_js_sources(path, ast, *, lock=None):
+    from utf.thirsty_lang.js_modules import check_source_types, compile_source_closure
+
+    if not _has_local_imports(ast):
+        return None, ()
+    source_root, modules = compile_source_closure(
+        Path(path), ast, _parse_source, lock=lock
+    )
+    check_source_types(modules)
+    return source_root, modules
 
 
 def _node_context_schema(
@@ -1652,14 +1714,18 @@ def _compile_governed_js(
     )
 
 
-def _checked_build_source(path, *, lock=None):
+def _checked_build_source(path, *, lock=None, check_source_graph: bool = False):
+    from utf.thirsty_lang.checker import check_ast
+
     if lock is None:
-        ast, diagnostics, source = _lex_parse_check(str(path))
+        text = read_source_text(path)
     else:
         from utf.thirsty_lang.js_modules import read_locked_source
 
         text = read_locked_source(path, lock)
-        ast, diagnostics, source = _check_source(text)
+    ast, diagnostics, source = _parse_source(text)
+    if diagnostics or not (check_source_graph and _has_local_imports(ast)):
+        diagnostics.extend(check_ast(ast))
     if diagnostics or ast.parse_failed:
         locations = source.splitlines()
         for item in diagnostics:
@@ -1738,7 +1804,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
-    from utf.thirsty_lang.typesys import BytesType, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -1769,6 +1835,10 @@ def _transpile_to_js(
     reads = bool(imported_paths & input_modules)
     runtime_features: set[type] = set()
     call_fields: set[str] = set()
+    closure_tags: dict[int, str] = {}
+    if modules and modules[0].annotation_leaves is not None:
+        for index, module in enumerate(modules):
+            closure_tags.update(_js_nominal_tags(module.program, index))
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -1793,6 +1863,7 @@ def _transpile_to_js(
                     module.imports,
                     index,
                     call_fields,
+                    closure_tags,
                 )
             )
             _emit_js_exports(module.program, lines)
@@ -1808,6 +1879,7 @@ def _transpile_to_js(
             modules[0].imports if modules else {},
             0,
             call_fields,
+            closure_tags,
         )
     )
     if policy is not None:
@@ -1818,6 +1890,7 @@ def _transpile_to_js(
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
             crypto=CRYPTO_MODULE in imported_paths,
+            tuple_contracts=TupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
@@ -1826,6 +1899,7 @@ def _transpile_to_js(
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
+            combines=CombineExpr in runtime_features,
             local_sources=len(modules) > 1,
             context_schema=context_schema,
             governed_calls=(
@@ -1867,7 +1941,18 @@ def _transpile_to_js(
     return "\n".join(lines)
 
 
-def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fields):
+def _js_nominal_tags(ast, index: int) -> dict[int, str]:
+    prefix = f"{index}:" if index else ""
+    return {
+        id(stmt): f"{stmt.name}@{prefix}{stmt.span[0]}:{stmt.span[1]}"
+        for stmt in ast.stmts
+        if isinstance(stmt, (EnumDecl, StructDecl))
+    }
+
+
+def _emit_js_module(
+    ast, lines, guarded, modules, local_imports, index, call_fields, closure_tags
+):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.generator_support import generator_paths
@@ -1876,12 +1961,11 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
 
     _validate_build_mode(ast)
     pure = bool(ast.header and ast.header.mode == "pure")
-    tag_prefix = f"{index}:" if index else ""
     # Governed Node also accepts anonymous callable values.
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import BytesType, Type, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, TupleType, Type, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -1908,7 +1992,9 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
             {
                 CStyleForStmt,
                 CleanupStmt,
+                CombineExpr,
                 CondenseExpr,
+                ComprehensionClause,
                 DictComprehension,
                 DictLiteral,
                 EnumDecl,
@@ -1916,12 +2002,15 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
                 GeneratorDecl,
                 GeneratorExpr,
                 GovernedFunctionDecl,
+                GuardExpr,
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
                 LoopControlStmt,
                 MemberAccess,
                 NewExpr,
+                PipeExpr,
+                PipelineExpr,
                 PourStmt,
                 QuenchedLiteral,
                 ReservoirComprehension,
@@ -1939,11 +2028,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
         )
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
-    nominal_tags = {
-        id(stmt): f"{stmt.name}@{tag_prefix}{stmt.span[0]}:{stmt.span[1]}"
-        for stmt in ast.stmts
-        if guarded and isinstance(stmt, (EnumDecl, StructDecl))
-    }
+    nominal_tags = _js_nominal_tags(ast, index) if guarded else {}
 
     visited = 0
     runtime_features: set[type] = set()
@@ -1951,7 +2036,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
-        if isinstance(node, (SipStmt, TimesStmt)):
+        if isinstance(node, (CombineExpr, SipStmt, TimesStmt)):
             runtime_features.add(type(node))
         if isinstance(node, (GeneratorDecl, GeneratorExpr)):
             if not guarded:
@@ -2044,7 +2129,10 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
 
     validate_scope(ast.stmts)
     resolved: dict[tuple[int, str], dict[str, Type]] = {}
-    if nominal_tags:
+    source_leaves = modules[index].annotation_leaves if modules else None
+    if source_leaves is not None:
+        resolved = source_leaves
+    elif nominal_tags:
         from utf.thirsty_lang.checker import Checker
 
         if Checker(annotation_leaves=resolved).check_all(ast):
@@ -2054,7 +2142,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
         contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
-            nominal_tags=nominal_tags,
+            nominal_tags=closure_tags or nominal_tags,
             field=field,
         )
         pending = [contract]
@@ -2065,6 +2153,8 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fie
             elif isinstance(part, tuple):
                 if part[0] == "Unfold":
                     runtime_features.add(UnfoldType)
+                if part[0] == "Tuple":
+                    runtime_features.add(TupleType)
                 pending.extend(part[1:])
         return contract
 
@@ -2136,7 +2226,7 @@ def _emit_js_exports(ast, lines):
         if name not in BUILTINS and name not in {"print", "pour"}:
             names.append(name)
     entries = ", ".join(f"[{json.dumps(name)}, {_js_name(name)}]" for name in names)
-    lines.append(f"return new Map([{entries}]);")
+    lines.append(f"return __sourceNamespace([{entries}]);")
 
 
 _JS_PRIMITIVES = (
@@ -2411,9 +2501,9 @@ def _js_expression_value(
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
     elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
-        local_names = {**(names or {}), expr.variable: binding}
-        local_contracts = {**(contracts or {}), expr.variable: None}
+        base_binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
+        local_names = dict(names or {})
+        local_contracts = dict(contracts or {})
 
         def emit_iteration(child):
             return _js_expression(
@@ -2425,26 +2515,36 @@ def _js_expression_value(
                 pure=pure,
             )
 
-        condition = (
-            f"if (__truth({emit_iteration(expr.condition)})) "
-            if expr.condition is not None
-            else ""
-        )
-        loop = (
-            f"for (const {binding} of __iterate({emit(expr.iterable)}, '{loc}')) {{ "
-            f"__step('{loc}'); {condition}"
-        )
+        loops = []
+        for index, clause in enumerate(comprehension_clauses(expr)):
+            iterable = (
+                emit(clause.iterable) if index == 0 else emit_iteration(clause.iterable)
+            )
+            binding = base_binding if index == 0 else f"{base_binding}_{index}"
+            local_names[clause.variable] = binding
+            local_contracts[clause.variable] = None
+            condition = (
+                f"if (__truth({emit_iteration(clause.condition)})) "
+                if clause.condition is not None
+                else ""
+            )
+            loops.append(
+                f"for (const {binding} of __iterate({iterable}, '{loc}')) {{ "
+                f"__step('{loc}'); {condition}"
+            )
+        loop = "".join(loops)
+        close = "} " * len(loops)
         if isinstance(expr, DictComprehension):
             key = emit_iteration(expr.key)
             value = emit_iteration(expr.value)
             return (
                 f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
-                f"}} }})(), '{loc}')"
+                f"{close}}})(), '{loc}')"
             )
         return (
             "(() => { const __items = []; "
             f"{loop}__items.push({emit_iteration(expr.projection)}); "
-            "} return __items; })()"
+            f"{close}return __items; }})()"
         )
     elif guarded and isinstance(expr, LambdaExpr):
         lines = ["(() => {"]
@@ -2489,6 +2589,22 @@ def _js_expression_value(
     elif isinstance(expr, MemberAccess):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
+    elif guarded and isinstance(expr, CombineExpr):
+        if expr.op not in {"^", "||"}:
+            raise ValueError("Invalid combine operator")
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
+    elif guarded and isinstance(expr, GuardExpr):
+        return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
+    elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        fallback = "value" if isinstance(expr, PipeExpr) else "stage"
+        # The two argument expressions are evaluated once, left-to-right.
+        return (
+            "((value, stage) => typeof stage === 'function' "
+            f"? __call(stage, [value], '{loc}') : {fallback})"
+            f"({emit(expr.left)}, {emit(expr.right)})"
+        )
     elif isinstance(expr, BinaryOp):
         op_map = {
             TokenType.PLUS: "+",

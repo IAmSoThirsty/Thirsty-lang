@@ -4,15 +4,18 @@ from __future__ import annotations
 
 import hashlib
 import os
+from copy import deepcopy
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from utf.thirsty_lang.ast import ImportStmt, Program
+from utf.thirsty_lang.checker import Checker
 from utf.thirsty_lang.js_input import file_parts, read_file_bytes
 from utf.thirsty_lang.package_manager import content_integrity
 from utf.thirsty_lang.shield_profile import module_shield
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
+from utf.thirsty_lang.typesys import ModuleType, Type
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.module_system import LockedImports
@@ -27,6 +30,7 @@ class SourceModule:
     digest: str
     imports: dict[int, int] = field(default_factory=dict)
     source_integrity: str = ""
+    annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None
 
     @property
     def path(self) -> str:
@@ -120,7 +124,10 @@ def compile_source_closure(
                 ) from error
             child, errors, checked_text = check_source(source)
             if errors or child.parse_failed:
-                detail = f": {errors[0].format()}" if errors else ""
+                detail = ""
+                if errors:
+                    line, column = errors[0].span[:2]
+                    detail = f":{line}:{column}: {errors[0].format()}"
                 raise ValueError(
                     f"Invalid local source import {'/'.join(parts)!r}{detail}"
                 )
@@ -136,3 +143,38 @@ def compile_source_closure(
 
     visit(root, ((os.path.normcase(entry.name),),))
     return directory, modules
+
+
+def check_source_types(modules: list[SourceModule]) -> None:
+    """Resolve checked exports in dependency order without evaluating initializers."""
+    exports: dict[int, ModuleType] = {}
+    checked_programs = set()
+    for index in reversed(range(len(modules))):
+        module = modules[index]
+        program = module.program
+        if id(program) in checked_programs:
+            # Repeated imports reuse the cached source, not the declaration
+            # identities of independently initialized module instances.
+            instance = deepcopy(program)
+            module.imports = {
+                id(cloned): module.imports[id(original)]
+                for original, cloned in zip(program.stmts, instance.stmts, strict=True)
+                if id(original) in module.imports
+            }
+            module.program = instance
+        checked_programs.add(id(program))
+        import_types = {
+            statement: exports[dependency]
+            for statement, dependency in module.imports.items()
+        }
+        resolved: dict[tuple[int, str], dict[str, Type]] = {}
+        checker = Checker(source_imports=import_types, annotation_leaves=resolved)
+        diagnostics = checker.check_all(module.program)
+        if diagnostics:
+            details = "\n".join(
+                f"{module.path}:{issue.span[0]}:{issue.span[1]}: {issue.format()}"
+                for issue in diagnostics
+            )
+            raise ValueError(f"Source type check failed\n{details}")
+        module.annotation_leaves = resolved
+        exports[index] = checker.module_type(module.path)

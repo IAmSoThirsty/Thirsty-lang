@@ -166,7 +166,7 @@ NODE_STDLIB = (
     + f"const __normalizationForms = {json.dumps(NORMALIZATION_FORMS)};\n"
     + r"""
 function __member(value, name, loc) {
-  if (value instanceof Map) return value.has(name) ? value.get(name) : null;
+/*__SOURCE_MEMBER_READ__*/  if (value instanceof Map) return value.has(name) ? value.get(name) : null;
   const declared = __enumMembers.get(value);
   if (declared) {
     if (!declared.variants.has(name)) throw new Error(loc + ': ' + declared.name + ' has no variant ' + name);

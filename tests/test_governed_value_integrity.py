@@ -223,7 +223,9 @@ def test_final_credential_callback_cannot_mutate_authorized_values(
 
 
 @pytest.mark.parametrize("optimization", range(4))
-@pytest.mark.parametrize("host_value", [(7,), bytearray(b"value"), object(), lambda: 7])
+@pytest.mark.parametrize(
+    "host_value", [frozenset({7}), bytearray(b"value"), object(), lambda: 7]
+)
 @pytest.mark.parametrize("contract", ["requires true", "ensures true"])
 def test_unsupported_result_never_reaches_caller(
     optimization, host_value, contract, make_interpreter
@@ -272,7 +274,9 @@ def test_all_method_receiver_conventions_preserve_valid_contracts(
 
 
 @pytest.mark.parametrize("unsafe", [False, True])
-@pytest.mark.parametrize("invalid", [object(), (1,), {1: "value"}, float("nan")])
+@pytest.mark.parametrize(
+    "invalid", [object(), frozenset({1}), {1: "value"}, float("nan")]
+)
 def test_invalid_context_can_never_make_an_allow_certificate(
     unsafe, invalid, make_interpreter
 ):

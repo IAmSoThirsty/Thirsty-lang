@@ -105,6 +105,17 @@ class ReservoirType(GenericType):
         return self.type_args[0] if self.type_args else AnyType()
 
 
+class TupleType(GenericType):
+    """An immutable, variable-length sequence with a covariant element type."""
+
+    def __init__(self, item_type: Type):
+        super().__init__(base_type="Tuple", type_args=[item_type])
+
+    @property
+    def item_type(self) -> Type:
+        return self.type_args[0]
+
+
 class TaskType(GenericType):
     def __init__(self, type_arg: Type):
         super().__init__(base_type="Task", type_args=[type_arg])
@@ -180,10 +191,11 @@ class TypeVariable(Type):
 
 @dataclass
 class ModuleType(Type):
-    """Typed exports for a host-known module."""
+    """Typed exports for a known namespace, optionally tied to one import."""
 
     name: str
     exports: dict[str, Type]
+    import_identity: object | None = field(default=None, repr=False)
 
 
 @dataclass
@@ -326,6 +338,7 @@ _GENERIC_ARITIES = {
     "unfold": 1,
     "quenched": 1,
     "reservoir": 1,
+    "tuple": 1,
     "task": 1,
     "dict": 2,
     "result": 2,
@@ -348,6 +361,8 @@ def _generic_type(base: str, arguments: list[Type]) -> GenericType:
         return QuenchedType(args[0])
     if base_lower == "reservoir":
         return ReservoirType(args[0])
+    if base_lower == "tuple":
+        return TupleType(args[0])
     if base_lower == "task":
         return TaskType(args[0])
     if base_lower == "dict":
@@ -476,6 +491,12 @@ def _same_type(left: Type, right: Type) -> bool:
         return True
     if type(left) is not type(right):
         return False
+    if (
+        isinstance(left, ModuleType)
+        and isinstance(right, ModuleType)
+        and (left.import_identity is not None or right.import_identity is not None)
+    ):
+        return left.import_identity is right.import_identity
     if isinstance(left, (EnumType, StructType, InterfaceType)) and isinstance(
         right, (EnumType, StructType, InterfaceType)
     ):
@@ -523,6 +544,12 @@ def unify(t1: Type, t2: Type) -> Type:
             else joined_values
         )
     if type(t1) is type(t2):
+        if (
+            isinstance(t1, ModuleType)
+            and isinstance(t2, ModuleType)
+            and (t1.import_identity is not None or t2.import_identity is not None)
+        ):
+            return t1 if _same_type(t1, t2) else ValueChoiceType((t1, t2))
         if isinstance(t1, (EnumType, StructType, InterfaceType)) and isinstance(
             t2, (EnumType, StructType, InterfaceType)
         ):
@@ -575,6 +602,14 @@ def is_assignable(source: Type, target: Type) -> bool:
         # its nominal identity or (for enums) its variant members.
         return False
     if type(source) is type(target):
+        if (
+            isinstance(source, ModuleType)
+            and isinstance(target, ModuleType)
+            and (
+                source.import_identity is not None or target.import_identity is not None
+            )
+        ):
+            return _same_type(source, target)
         if isinstance(source, (EnumType, StructType, InterfaceType)) and isinstance(
             target, (EnumType, StructType, InterfaceType)
         ):

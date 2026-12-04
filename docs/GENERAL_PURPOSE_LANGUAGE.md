@@ -190,9 +190,10 @@ invoke host `__index__` conversions. Dictionary keys can still invoke their
 Python `__hash__`/`__eq__` methods through trusted embedding; this is a separate
 boundary, not a claim that all host callbacks are blocked.
 
-The checker preserves known `Reservoir[T]` and `String` slice types and checks
-known index/bound types. Imported tuple and bytes constructors currently return
-static `Any`; their runtime checks still apply. Numeric `/`, including
+The checker preserves known `Reservoir[T]`, `Tuple[T]`, `String`, and `Bytes`
+slice types and checks known index and bound types. Imported tuple and bytes
+constructors return static `Any`. An explicit `Tuple[T]` or `Bytes` annotation
+checks the value and supplies its static type. Numeric `/`, including
 `Int / Int`, has static type `Float`. Mixed `Int`/`Float` arithmetic and
 comparison checks accept both operand orders. `and`/`or` unify the possible
 operand types instead of assuming a `Bool` result; incompatible alternatives
@@ -533,6 +534,61 @@ argument. Ordinary Node uses a single static policy and a host-asserted
 subject. Registered sources and fountain method contracts require the
 reference host.
 
+### Tuple data in governed calls
+
+Both hosts project a tuple into an object with a native `tuple` marker and an
+ordered `items` array. A TARL policy can require the marker and inspect the
+members. The archived entry hash commits to their order and projected values.
+Nested members use the same rules as ordinary arguments, including SHA-256
+for `Bytes` and live snapshot rechecks for mutable lists or dictionaries.
+
+Save this program as `review.thirsty`.
+
+~~~thirsty
+import "thirst::collections" as collections
+
+glass review(batch: Tuple[Int]) -> Tuple[Int] effects []
+    requires batch[0] == 7 ensures result[0] == 8 {
+    return batch[::-1]
+}
+drink reviewed = review(collections.tuple([7, 8]))
+pour reviewed[0]
+~~~
+
+Save this policy as `review.tarl`.
+
+~~~tarl
+when action == "import" and VALUE_OR(target, "") == "thirst::collections" => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
+when action == "review" and VALUE_OR(batch.__thirsty_native__.kind, "") == "tuple" and LEN(batch.items) == 2 => ALLOW
+when true => DENY
+~~~
+
+Save the policy's field types as `review.schema.json`. The tuple fields are
+optional because import and stdout requests do not carry call arguments.
+
+~~~json
+{
+  "fields": [
+    {"name": "action", "kinds": ["string"]},
+    {"name": "target", "kinds": ["string"], "required": false},
+    {"name": "batch.__thirsty_native__.kind", "kinds": ["string"], "required": false},
+    {"name": "batch.items", "kinds": ["list"], "required": false}
+  ]
+}
+~~~
+
+~~~text
+thirsty run review.thirsty --policy review.tarl --context-schema review.schema.json --authority reviewer
+thirsty build review.thirsty --policy review.tarl --context-schema review.schema.json
+thirsty run-js review.js --policy review.tarl --context-schema review.schema.json --authority reviewer
+~~~
+
+Both runs print `8`. Tuple and Reservoir remain distinct in the policy context
+even when their members are identical. Older verified Node artifacts keep the
+governed value support from their original compiler. Rebuild such an artifact
+to admit tuples in governed calls.
+
 ### Binary data in governed calls
 
 Both hosts can inspect immutable `Bytes` at governed call boundaries. A
@@ -636,6 +692,76 @@ proof-signer file with `--ed25519-key-file`. Successful verification concerns
 admission at the archived evaluation time. File transfer and external output
 completion require their own receipts. Supplying changed bytes or a different
 call, policy, or launch returns a failure status.
+
+### Verify binary members of archived tuples
+
+A call manifest can declare `tuple_paths` alongside `arguments`. Each entry
+is a distinct JSON Pointer, relative to `arguments`, that selects an existing
+array. The verifier fills the null slots from `--binary` files and then
+constructs the tuples from the deepest path upward. Array positions and
+unlisted arrays retain their original meaning. The verifier constructs native
+metadata using the same projector as live calls.
+
+Save this guest as `inspect-bundle.thirsty`.
+
+~~~thirsty
+import "thirst::collections" as collections
+import "thirst::fs" as fs
+
+glass inspect_bundle(bundle: Tuple[Tuple[Bytes]]) -> Int effects []
+    requires bundle[0][0][0] == 0 {
+    return bundle[0][0][1]
+}
+
+drink payload = fs.read_bytes("packet.bin")
+drink inner = collections.tuple([payload])
+pour inspect_bundle(collections.tuple([inner]))
+~~~
+
+Save the policy as `inspect-bundle.tarl`.
+
+~~~tarl
+when action == "import" and VALUE_OR(target, "") in ["thirst::collections", "thirst::fs"] => ALLOW
+when action == "read" and VALUE_OR(target, "") == "thirst::fs.read_bytes:packet.bin" => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
+when action == "inspect_bundle" and VALUE_OR(bundle.__thirsty_native__.kind, "") == "tuple" => ALLOW
+when true => DENY
+~~~
+
+Create `packet.bin` in the guest's launch directory.
+
+~~~python
+from pathlib import Path
+
+Path("packet.bin").write_bytes(bytes([0, 255, 13, 10]))
+~~~
+
+Save this manifest as `bundle-call.json`. The binary pointer `/bundle/0/0`
+uses the original argument structure. It does not include the projected
+marker or `items` keys.
+
+~~~json
+{
+  "action": "inspect_bundle",
+  "authority": {"subject": "reviewer", "authenticated": false, "grants": []},
+  "arguments": {"bundle": [[null]]},
+  "tuple_paths": ["/bundle", "/bundle/0"]
+}
+~~~
+
+~~~text
+thirsty run inspect-bundle.thirsty --policy inspect-bundle.tarl --authority reviewer --audit-db ../bundle.sqlite3 --require-audit
+tarl audit checkpoint --db ../bundle.sqlite3 --out ../bundle.head
+tarl audit query --db ../bundle.sqlite3 --verdict ALLOW --json
+thirsty verify-binary-admission --audit-db ../bundle.sqlite3 --checkpoint ../bundle.head --run-id RUN_ID --policy inspect-bundle.tarl --call bundle-call.json --binary /bundle/0/0 packet.bin
+~~~
+
+The guest prints `255`. Use the `launch_binding.run_id` from the
+`inspect_bundle` decision. To capture a Node archive, build with
+`thirsty build inspect-bundle.thirsty --policy inspect-bundle.tarl` and run
+`thirsty run-js inspect-bundle.js` with the same policy, authority, and
+audit options and a separate archive path. Omitting either tuple declaration
+or changing the bytes makes the context differ from the captured decision.
 
 ### Authenticate an audit checkpoint at handoff
 
@@ -741,6 +867,34 @@ string keys. The reference host uses its native hashable keys and equality
 rules, including the collision between `1` and `true`. Filters, binding
 scope, effect admission and execution budgets work as in reservoir
 comprehensions.
+
+## Chaining comprehension clauses
+
+Both reservoir and dictionary comprehensions accept successive `for`
+clauses. Start each later source in the scope of the earlier bindings. A
+`thirsty` filter applies to the immediately preceding binding and runs
+before the next source or the final projection.
+
+~~~thirsty
+drink groups: Reservoir[Reservoir[Int]] = [[1, 2], [3, 4], [5, 6]]
+drink values: Reservoir[Int] = [value * 10 for group in groups thirsty group[0] > 1 for value in group thirsty value % 2 == 0]
+pour values
+
+drink lookup: Dict[String, Int] = {prefix + label: 1 for prefix in ["a", "b"] for label in ["1", "2"]}
+for key in lookup { pour key }
+~~~
+
+Both hosts print `[40, 60]`, then `a1`, `a2`, `b1`, and `b2` on
+separate lines. A later source runs once per surviving combination of earlier
+bindings. If a later clause reuses a name, its source sees the earlier
+binding and its filter and projection see the new one. Captured bindings
+stay distinct across iterations.
+
+The checker carries type refinements from earlier filters into later clauses.
+Each iteration is charged to the execution budget on both hosts, including
+iterations filtered out. Ordinary failures close active generator cursors
+from the innermost clause outward. Terminal governance denials follow the
+existing rules for skipping guest finalizers.
 
 ## Lazy integer ranges
 
@@ -1785,6 +1939,13 @@ can still hold mutable values under their original contracts. JSON renders
 tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
 and preserves a leading byte order mark.
 
+`Tuple[T]` checks an immutable tuple and each element against `T` on the
+reference and governed Node hosts. Use `Tuple` or `Tuple[Any]` to require the
+tuple representation with unrestricted members. A declaration, parameter,
+return, or field may annotate a tuple, including inside another checked
+collection. Validation follows nested mutable values without copying them, so
+writes through aliases obey the nested contract too.
+
 `Bytes` is a type annotation on the reference and governed Node hosts.
 Use it for variables, parameters, returns, struct fields, and nested types
 such as `Reservoir[Bytes]`. An annotation checks values supplied through
@@ -1833,6 +1994,80 @@ which defaults to the empty string. Internal `THIRSTY_JS_` names are reserved.
 Input replies stay in the private broker pipe. Printing separately requires
 `write stdout`. Node builds that import an input namespace report failures
 without guest-supplied diagnostic text. Reads fail in a pure module.
+
+### Pipes and pipelines
+
+The reference interpreter and governed Node support `value | stage` and
+`value -> stage`. Each evaluates the left operand, then the right operand,
+once. A callable stage receives the left value as one positional argument.
+Defaults, typed arguments, effect bounds, and TARL admission follow the
+ordinary call rules.
+
+```thirsty
+glass twice(n: Int) -> Int effects [] { return n * 2 }
+glass add(n: Int, step: Int = 3) -> Int effects [] { return n + step }
+pour (7 | twice | add)
+pour ((2 + 3) -> twice)
+```
+
+This prints `17` and `10`. If the stage is a noncallable value, `|` returns
+the left value and `->` returns the right value. Chains of the same operator
+group left-to-right. The arrow binds tighter than binary arithmetic and `|` binds
+more loosely than Boolean operators. Use parentheses to group mixed operators
+and right-hand pipelines. The formatter preserves those groups.
+
+### Combine operators
+
+Both the reference interpreter and governed Node support `^` and `||`.
+They evaluate both operands, once, from left to right.
+
+- Two Boolean values produce a conjunction with `^` or a disjunction with
+  `||`. Use `and` or `or` when you need short-circuit evaluation.
+- Two dictionaries produce a fresh dictionary. The right value wins on a
+  duplicate key, and that key keeps its original position.
+- Two reservoirs produce a fresh reservoir with the left elements followed
+  by the right elements.
+
+Collection copies are shallow. Nested mutable values stay shared and retain
+their existing contracts. Each copied item consumes an execution step, including
+an entry that replaces an earlier key. A mixed pair or unsupported dynamic
+operand raises a type error. Node's portable dictionary keys are strings.
+
+```thirsty
+drink defaults = {"timeout": 2, "retries": 1}
+drink overrides = {"timeout": 7}
+drink options = defaults || overrides
+pour options.timeout
+```
+
+This prints `7`.
+
+### Guarded expressions
+
+`thirst value quench condition` evaluates the condition once. When it is
+true, both the reference interpreter and governed Node evaluate the value.
+When it is false, they return `none` and skip the value entirely. Conditions
+with a known type must be `Bool`. Dynamic `Any` conditions use the host's
+ordinary truth test.
+
+```thirsty
+glass next_count(maybe: Quenched[Int]) {
+    drink count = condense maybe
+    return thirst count + 1 quench count != none
+}
+
+pour next_count(quenched(4))
+pour next_count(quenched())
+```
+
+This prints `5` and `None`. The checker uses stable true-path facts inside
+the value expression. A variable condition produces an optional result.
+Literal `true` preserves the value type, and literal `false` yields `none`.
+Both subexpressions are checked. Parenthesize a guard used as a pipe operand
+or subscript receiver so the enclosing operation stays outside the condition.
+
+A value evaluated on the true path still follows the ordinary call, execution
+budget, and TARL authority rules.
 
 ### Named arguments
 
@@ -2555,6 +2790,111 @@ creates fresh bindings and nominal identities, as on the reference host.
 Pure and strict restrictions from the defining and calling modules apply
 through exported functions, aliases and callbacks. Imported code shares the
 entry program's Node execution limits.
+
+### Type-check a local module graph
+
+`thirsty check FILE` reads the entry source and its module-scope local
+dependencies as data. It uses the portable source path rules and limits
+described above and reports diagnostics with the responsible file, line and
+column. Use `--locked` from the project root to require the existing lock
+and verify the exact captured source bytes.
+
+Save these three files in one directory. First, `prices.thirsty`.
+
+~~~thirsty
+glass cost(units: Int, rate: Int = 5) -> Int effects [] {
+    return units * rate
+}
+~~~
+
+Save `report.thirsty`.
+
+~~~thirsty
+import "prices.thirsty" as prices
+
+glass total(units: Int) -> Int effects [] {
+    return prices.cost(rate: 4, units: units)
+}
+~~~
+
+Save `main.thirsty`.
+
+~~~thirsty
+import "report.thirsty" as report
+drink amount: Int = report.total(3)
+pour amount
+~~~
+
+~~~text
+thirsty check main.thirsty
+~~~
+
+The check reports three source modules. Replacing `3` with `"three"` produces
+a type error in `main.thirsty`. A return-type mismatch in `report.thirsty`
+is reported there. Declared parameter and return types, named arguments,
+default arguments and re-exported members remain visible across imports.
+Two separate imports have separate nominal types. Explicitly dynamic values
+retain the existing `Any` behavior.
+
+Both execution hosts expose each local source module as a read-only snapshot
+of its exports. A module is truthy even with zero exports. Importing the same
+file twice creates two distinct modules. Printing a module shows `<module>`.
+Read exports with member access. Through `Any`, a string
+index can also read a named export. Assignments through either form and
+attempts to use the namespace as writable dictionary data fail at runtime.
+Exported lists, dictionaries, and structs keep their own identity and mutation
+contracts. To publish an updatable value, export a mutable object or a
+function that owns the update.
+
+Rebuild governed Node artifacts that include local source imports when
+upgrading to the read-only namespace implementation.
+
+The command checks source and exits. Initializers and guest effects run
+during `thirsty run` or `thirsty run-js` with the chosen runtime policy.
+The portable graph requires local imports at module scope.
+
+### Imported types in governed Node builds
+
+`thirsty build --policy` and `thirsty run-js` type-check local dependency
+closures with the same rules as `thirsty check`. An invalid call or export
+reference fails with its file and source position before a build writes an
+artifact or a launch starts Node. The code generator uses the checked types
+from the exact captured dependency bytes.
+
+On governed Node, bind an imported constructor to an immutable local name to
+use its nominal type in annotations. Save `rows.thirsty` beside the entry.
+
+~~~thirsty
+struct Row { count: Int }
+glass make(n: Int) -> Row { return new Row(n) }
+~~~
+
+Save `main.thirsty`.
+
+~~~thirsty
+import "rows.thirsty" as rows
+drink Item = rows.Row
+
+glass read(row: Item) -> Int effects [] {
+    return row.count
+}
+
+pour read(rows.make(7))
+~~~
+
+Authorize the exact absolute `rows.thirsty` import and `stdout` in the local
+TARL policy, then build and run.
+
+~~~text
+thirsty build main.thirsty --policy local.tarl
+thirsty run-js main.js --policy local.tarl --authority reviewer
+~~~
+
+The artifact prints `7`. Importing the same source a second time creates
+another nominal identity. A `Row` made by that second import cannot satisfy
+the first import's `Item` contract. The static checker rejects a known
+mismatch, and the Node runtime checks a mismatch arriving through `Any`
+at the annotated parameter.
 
 ### Locked builds and launches
 

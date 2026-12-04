@@ -77,6 +77,7 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
+    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
@@ -116,6 +117,7 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     TaskType,
+    TupleType,
     Type,
     UnfoldType,
     UnknownTypeName,
@@ -244,9 +246,11 @@ class Checker:
         mode: str | None = None,
         allow_ungoverned: bool = False,
         annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None,
+        source_imports: dict[int, ModuleType] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
+        self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
         self._generator_item_type: Type | None = None
@@ -364,6 +368,18 @@ class Checker:
 
             self.errors.extend(effect_warning_diagnostics(ast))
         return self.errors
+
+    def module_type(self, name: str) -> ModuleType:
+        """Describe the final top-level namespace of this checked module instance."""
+        exports: dict[str, Type] = {}
+        for binding, info in self.scope.bindings.items():
+            if info["kind"] == "builtin" or binding == "__module__":
+                continue
+            descriptor = info["type"]
+            if "assignment" in info and info["assignment"] not in self._assigned:
+                descriptor = unify(descriptor, VoidType())
+            exports[binding] = descriptor
+        return ModuleType(name, exports, import_identity=object())
 
     def _hoist_declarations(self, stmts):
         """Pre-declare top-level functions/classes (enables forward references
@@ -1266,26 +1282,35 @@ class Checker:
     def _check_comprehension(
         self, expr: ReservoirComprehension | DictComprehension
     ) -> ReservoirType | DictType:
-        element_type = self._check_iteration(expr.iterable)
-        self.enter_scope()
-        try:
-            self.scope.declare(
-                expr.variable,
-                {"type": element_type, "is_mut": False, "kind": "loop_var"},
-            )
-            with self._isolated_assignments():
-                facts: GuardFacts = {}
-                if expr.condition is not None:
-                    self._check_condition(expr.condition)
-                    facts, _ = guard_facts(expr.condition)
-                with self._under_guard(facts):
-                    if isinstance(expr, ReservoirComprehension):
-                        return ReservoirType(self._check_expr(expr.projection))
-                    return DictType(
-                        self._check_expr(expr.key), self._check_expr(expr.value)
-                    )
-        finally:
-            self.exit_scope()
+        clauses = comprehension_clauses(expr)
+
+        def check_clause(index: int) -> ReservoirType | DictType:
+            if index == len(clauses):
+                if isinstance(expr, ReservoirComprehension):
+                    return ReservoirType(self._check_expr(expr.projection))
+                return DictType(
+                    self._check_expr(expr.key), self._check_expr(expr.value)
+                )
+
+            clause = clauses[index]
+            element_type = self._check_iteration(clause.iterable)
+            self.enter_scope()
+            try:
+                self.scope.declare(
+                    clause.variable,
+                    {"type": element_type, "is_mut": False, "kind": "loop_var"},
+                )
+                with self._isolated_assignments():
+                    facts: GuardFacts = {}
+                    if clause.condition is not None:
+                        self._check_condition(clause.condition)
+                        facts, _ = guard_facts(clause.condition)
+                    with self._under_guard(facts):
+                        return check_clause(index + 1)
+            finally:
+                self.exit_scope()
+
+        return check_clause(0)
 
     def _iterated_type(self, iterable_type: Type, iterable: Expr) -> Type:
         element_type: Type = AnyType()
@@ -1295,7 +1320,7 @@ class Checker:
             element_type = iterable_type.key_type
         elif isinstance(iterable_type, (RangeType, BytesType)):
             element_type = IntType()
-        elif isinstance(iterable_type, UnfoldType):
+        elif isinstance(iterable_type, (TupleType, UnfoldType)):
             element_type = iterable_type.item_type
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
@@ -1477,7 +1502,11 @@ class Checker:
     def _check_import_stmt(self, stmt: ImportStmt):
         alias = stmt.alias or stmt.module_path
         descriptor: Type = AnyType()
-        if stmt.module_path == RANGE_MODULE:
+        if self._source_imports is not None and stmt.module_path.endswith(".thirsty"):
+            descriptor = self._source_imports.get(id(stmt), ErrorType())
+            if isinstance(descriptor, ErrorType):
+                self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == RANGE_MODULE:
             descriptor = ModuleType(
                 RANGE_MODULE,
                 {
@@ -1645,7 +1674,9 @@ class Checker:
                     )
                 )
             return collection_type.value_type
-        if isinstance(collection_type, (ReservoirType, StringType, BytesType)):
+        if isinstance(
+            collection_type, (ReservoirType, StringType, BytesType, TupleType)
+        ):
             if not isinstance(index_type, (IntType, AnyType, ErrorType)):
                 self._unsupported(expr.index, "Sequence index must be an Int")
             if isinstance(collection_type, ReservoirType):
@@ -1654,6 +1685,8 @@ class Checker:
                 self._unsupported(expr, f"{collection_type} indices cannot be assigned")
             if isinstance(collection_type, BytesType):
                 return IntType()
+            if isinstance(collection_type, TupleType):
+                return collection_type.item_type
             return StringType()
         if isinstance(collection_type, (AnyType, ErrorType)):
             return collection_type
@@ -1912,7 +1945,9 @@ class Checker:
             return BoolType()
         if expr.op == TokenType.STAR:
             for sequence, count in ((left_type, right_type), (right_type, left_type)):
-                if isinstance(sequence, (StringType, ReservoirType, BytesType)):
+                if isinstance(
+                    sequence, (StringType, ReservoirType, BytesType, TupleType)
+                ):
                     if isinstance(count, (IntType, AnyType)):
                         return sequence
                     if not isinstance(count, ErrorType):
@@ -1926,6 +1961,29 @@ class Checker:
                             )
                         )
                     return ErrorType()
+        if isinstance(left_type, TupleType) or isinstance(right_type, TupleType):
+            if expr.op == TokenType.PLUS and all(
+                isinstance(operand, (TupleType, AnyType))
+                for operand in (left_type, right_type)
+            ):
+                left_item = (
+                    left_type.item_type
+                    if isinstance(left_type, TupleType)
+                    else left_type
+                )
+                right_item = (
+                    right_type.item_type
+                    if isinstance(right_type, TupleType)
+                    else right_type
+                )
+                return TupleType(unify(left_item, right_item))
+            if not isinstance(left_type, ErrorType) and not isinstance(
+                right_type, ErrorType
+            ):
+                self._unsupported(
+                    expr, "Tuple supports concatenation, repetition, and comparison"
+                )
+            return ErrorType()
         if isinstance(left_type, BytesType) or isinstance(right_type, BytesType):
             if expr.op == TokenType.PLUS and all(
                 isinstance(operand, (BytesType, AnyType))
@@ -2104,18 +2162,13 @@ class Checker:
                 ]
             )
         elif isinstance(expr, GuardExpr):
-            cond_type = self._check_expr(expr.condition)
-            if not isinstance(cond_type, BoolType) and not isinstance(
-                cond_type, AnyType
-            ):
-                self.errors.append(
-                    make_error(
-                        "E024",
-                        span=expr.condition.span,
-                        found=type_to_string(cond_type),
-                    )
-                )
-            return unify(self._check_expr(expr.expr), VoidType())
+            self._check_condition(expr.condition)
+            yes, _ = guard_facts(expr.condition)
+            with self._isolated_assignments(), self._under_guard(yes):
+                value_type = self._check_expr(expr.expr)
+            if isinstance(expr.condition, BoolLiteral):
+                return value_type if expr.condition.value else VoidType()
+            return unify(value_type, VoidType())
         elif isinstance(expr, FloodExpr):
             return _join_types(
                 [
@@ -2204,7 +2257,15 @@ class Checker:
                         self._unsupported(bound, "Slice bound must be an Int or none")
             if all(
                 isinstance(
-                    item, (ReservoirType, StringType, BytesType, AnyType, ErrorType)
+                    item,
+                    (
+                        ReservoirType,
+                        StringType,
+                        BytesType,
+                        TupleType,
+                        AnyType,
+                        ErrorType,
+                    ),
                 )
                 for item in _alternatives(collection_type)
             ):
@@ -2283,6 +2344,13 @@ class Checker:
                 return BoolType()
             if l_bool and r_bool:
                 return BoolType()
+            # The outer collection is fresh, while its element values may alias.
+            if isinstance(lt, ReservoirType) and isinstance(rt, ReservoirType):
+                return ReservoirType(unify(lt.inner_type, rt.inner_type))
+            if isinstance(lt, DictType) and isinstance(rt, DictType):
+                return DictType(
+                    unify(lt.key_type, rt.key_type), unify(lt.value_type, rt.value_type)
+                )
             return AnyType()
         self._unsupported(expr, f"unsupported expression: {type(expr).__name__}")
         return ErrorType()

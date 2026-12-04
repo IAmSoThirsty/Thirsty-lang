@@ -31,6 +31,7 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TupleType,
     Type,
     UnfoldType,
     VoidType,
@@ -58,6 +59,8 @@ def _refine(old: Type, new: Type) -> Type:
         return ReservoirType(_refine(old.inner_type, new.inner_type))
     if isinstance(old, QuenchedType) and isinstance(new, QuenchedType):
         return QuenchedType(_refine(old.inner_type, new.inner_type))
+    if isinstance(old, TupleType) and isinstance(new, TupleType):
+        return TupleType(_refine(old.item_type, new.item_type))
     if isinstance(old, UnfoldType) and isinstance(new, UnfoldType):
         return UnfoldType(_refine(old.item_type, new.item_type))
     if isinstance(old, ResultType) and isinstance(new, ResultType):
@@ -215,6 +218,13 @@ class MutableContracts:
                     raise TypeError(f"typed value requires {expected}")
                 payload_type = expected.ok_type if value.is_ok else expected.err_type
                 visit(value.payload, payload_type, depth + 1)
+                return
+            if isinstance(expected, TupleType):
+                if type(value) is not tuple:
+                    raise TypeError(f"typed value requires {expected}")
+                if not isinstance(expected.item_type, AnyType):
+                    for member in value:
+                        visit(member, expected.item_type, depth + 1)
                 return
             if isinstance(expected, UnfoldType):
                 if type(value) is not UnfoldValue:

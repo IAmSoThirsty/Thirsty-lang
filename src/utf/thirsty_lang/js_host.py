@@ -54,11 +54,24 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TupleType,
     Type,
     UnfoldType,
     UnknownTypeName,
     type_from_name,
 )
+
+_TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
+      const tuple = __immutableSequences.get(value);
+      if (tuple?.kind !== 'tuple') {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
+      if (expected[1] !== 'Any') {
+        for (const member of tuple.items) visit(member, expected[1], depth + 1);
+      }
+      return;
+    }
+"""
 
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
@@ -100,6 +113,8 @@ def collection_contract(
             if tag is None:
                 raise ValueError(unsupported)
             return ("Nominal", tag)
+        if isinstance(descriptor, TupleType):
+            return ("Tuple", encode(descriptor.item_type))
         if isinstance(descriptor, ReservoirType):
             return ("Reservoir", encode(descriptor.inner_type))
         if isinstance(descriptor, QuenchedType):
@@ -144,6 +159,54 @@ def bind_expression(
     return f"__bindCollection({value}, {json.dumps(contract)}, '{span[0]}:{span[1]}')"
 
 
+# Local module bindings have their own identity and never enter the ordinary Map
+# mutation or collection-contract paths. Imported data values keep their identity.
+_SOURCE_NAMESPACES = """\
+const __sourceExports = new WeakMap();
+function __sourceNamespace(entries) {
+  const namespace = Object.freeze({
+    __proto__: null,
+    [Symbol.toPrimitive](hint) {
+      if (hint !== 'string') throw new TypeError('Cannot coerce a source module');
+      return '<module>';
+    },
+  });
+  __sourceExports.set(namespace, new Map(entries));
+  return namespace;
+}
+"""
+
+
+_COMBINE_RUNTIME = """\
+function __combine(operator, left, right, loc) {
+  if (typeof left === 'boolean' && typeof right === 'boolean') {
+    return operator === '^' ? left && right : left || right;
+  }
+  if (left instanceof Map && right instanceof Map) {
+    const merged = new Map();
+    for (const operand of [left, right]) {
+      for (const [key, value] of operand) {
+        __step(loc);
+        merged.set(key, value);
+      }
+    }
+    return merged;
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    const concatenated = [];
+    for (const operand of [left, right]) {
+      for (const value of operand) {
+        __step(loc);
+        concatenated.push(value);
+      }
+    }
+    return concatenated;
+  }
+  throw new TypeError(loc + ": operator '" + operator + "' cannot combine operand types");
+}
+"""
+
+
 def host_prelude(
     policy: str,
     *,
@@ -152,12 +215,14 @@ def host_prelude(
     csv: bool = False,
     crypto: bool = False,
     bytes_contracts: bool = False,
+    tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
+    combines: bool = False,
     local_sources: bool = False,
     governed_calls: frozenset[str] | None = None,
     context_schema: ContextSchema | None = None,
@@ -248,7 +313,25 @@ def host_prelude(
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
-        + host.replace("/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else "")
+        + (_SOURCE_NAMESPACES if local_sources else "")
+        + (_COMBINE_RUNTIME if combines else "")
+        + host.replace(
+            "/*__SOURCE_GET__*/",
+            (
+                "  sequence = __sourceExports.get(sequence) ?? sequence;\n"
+                if local_sources
+                else ""
+            ),
+        )
+        .replace(
+            "/*__SOURCE_WRITE__*/",
+            (
+                "  if (__sourceExports.has(target)) throw new TypeError(loc + ': Module exports are read-only');\n"
+                if local_sources
+                else ""
+            ),
+        )
+        .replace("/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else "")
         .replace("/*__UNFOLD_ITERATION__*/", UNFOLD_ITERATION if unfolds else "")
         .replace("/*__UNFOLD_DISPLAY__*/", UNFOLD_DISPLAY if unfolds else "")
         .replace(
@@ -258,6 +341,7 @@ def host_prelude(
             "/*__GENERATOR_ITEM_CHECK__*/",
             GENERATOR_ITEM_CHECK if typed_unfolds else "",
         )
+        .replace("/*__TUPLE_CONTRACT__*/", _TUPLE_CONTRACT if tuple_contracts else "")
         .replace("/*__UNFOLD_CONTRACT__*/", UNFOLD_CONTRACT if typed_unfolds else "")
         .replace(
             "/*__UNFOLD_ITEM_CHECK__*/", UNFOLD_ITEM_CHECK if typed_unfolds else ""
@@ -266,7 +350,15 @@ def host_prelude(
             "/*__UNFOLD_REFINEMENT__*/", UNFOLD_REFINEMENT if typed_unfolds else ""
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
-        + NODE_STDLIB
+        + NODE_STDLIB.replace(
+            "/*__SOURCE_MEMBER_READ__*/",
+            (
+                "  const exports = __sourceExports.get(value);\n"
+                "  if (exports) return exports.get(name) ?? null;\n"
+                if local_sources
+                else ""
+            ),
+        )
         + (CSV_RUNTIME if csv else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
@@ -349,12 +441,12 @@ def _verified_node(
     with artifact.open("rb") as stream:
         actual = stream.read(len(code) + 1)
     if actual != code:
-        from utf.thirsty_lang.js_governed import previous_governed_projection
+        from utf.thirsty_lang.js_governed import previous_governed_projections
 
-        previous = (
-            previous_governed_projection(expected) if previous_projection else None
-        )
-        if previous is None or actual != previous.encode("utf-8"):
+        if not previous_projection or not any(
+            actual == previous.encode("utf-8")
+            for previous in previous_governed_projections(expected)
+        ):
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
@@ -701,7 +793,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__UNFOLD_CONTRACT__*/    const list = expected[0] === 'Reservoir';
+/*__TUPLE_CONTRACT__*//*__UNFOLD_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }
@@ -762,7 +854,7 @@ function __defineStruct(name, tag, fields, loc) {
   return construct;
 }
 function __setMember(value, target, name, loc) {
-  if (target instanceof Map) return __set(value, target, name, loc);
+/*__SOURCE_WRITE__*/  if (target instanceof Map) return __set(value, target, name, loc);
   const nominal = __nominalValues.get(target);
   if (!nominal?.record) throw new TypeError(loc + ': member assignment requires a struct or dictionary');
   if (!nominal.schema.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
@@ -909,7 +1001,7 @@ function __position(index, length, loc) {
   return Number(index);
 }
 function __get(sequence, index, loc) {
-  if (sequence instanceof Map) {
+/*__SOURCE_GET__*/  if (sequence instanceof Map) {
     const key = __stringKey(index, loc);
     if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found: ' + JSON.stringify(key));
     return sequence.get(key);
@@ -970,7 +1062,7 @@ function __slice(sequence, start, stop, step, loc) {
   return immutable ? __immutable(immutable.kind, result) : result;
 }
 function __set(value, target, index, loc) {
-  const dictionary = target instanceof Map;
+/*__SOURCE_WRITE__*/  const dictionary = target instanceof Map;
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
   const slot = dictionary ? __stringKey(index, loc) : __position(index, target.length, loc);
   const assign = () => {

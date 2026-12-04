@@ -150,6 +150,7 @@ evaluation before callable entry; these guards do not undo their effects.
 | Null, exact `bool`, exact `int`, exact `str` | Preserve the JSON primitive without coercion, within the integer/text budgets. Boolean remains distinct from integer. |
 | Exact finite `float` | Preserve the JSON number; reject NaN and infinities. |
 | Exact native `list` | Ordered array of recursively projected nodes. |
+| Exact immutable `Tuple` | Native metadata with `kind: "tuple"` and `name: "Tuple"`. The `items` field is an ordered array of recursively projected members. |
 | Exact native `dict` with string keys | Preserve the JSON dictionary, recursively project values, and reject reserved native-marker key segments. Existing TARL dotted-path rules still apply. |
 | Exact immutable `Bytes` | Native metadata with `kind: "bytes"` and `name: "Bytes"`. The sibling fields are `byte_length` as an integer and `sha256` as exactly 64 lowercase hexadecimal characters. |
 | Registered `StructInstance` | Native metadata with `kind: "struct"` and a `fields` object containing every declared field. |
@@ -165,9 +166,15 @@ cannot substitute for nominal identity.
 This preserves TARL's JSON contract: dotted keys normalize into nested paths;
 ambiguous forms, malformed/empty paths, reserved `__tarl_` path segments, and
 non-string object keys still deny. It does not give general-purpose dictionaries
-literal-key semantics at policy boundaries. Tuples, sets, exceptions,
-callable values, and foreign objects are outside this profile; extending them
-requires explicit representation and conformance tests.
+literal-key semantics at policy boundaries. Sets, exceptions, callable values,
+and foreign objects are outside this profile.
+
+Tuple metadata has the three intrinsic fields `profile`, `kind`, and
+`name`. The `items` array preserves member order and participates in the
+call-context hash, including recursively projected mutable members. A
+Reservoir remains a plain JSON array. The projectors and Node broker count
+the envelope, array, keys, and members against the same budgets. Dotted-path
+normalization may confirm equivalent items and rejects extra envelope fields.
 
 The binary digest commits to the exact octets without encoding or copying
 them into the policy context. The reserved marker identifies an intrinsic
@@ -284,8 +291,10 @@ independently retained TARL checkpoint, the exact policy, the expected run ID,
 and a local manifest of the original arguments and authority. A repeatable
 `--binary` binding identifies a null argument slot by JSON Pointer and supplies
 the corresponding file. The verifier constructs native Bytes envelopes from
-those files with the execution projector. Ordinary JSON values remain part
-of the original context hash. Registered nominal object identities and
+those files with the execution projector. Optional `tuple_paths` entries
+select arrays in the original arguments using JSON Pointer. Binary files fill
+their designated null slots before the verifier constructs tuples, including
+nested tuples. Ordinary JSON values remain part of the original context hash. Registered nominal object identities and
 contexts enriched by external sources require their own evidence paths.
 
 The archive opens read-only and the prefix walk and proof selection use a

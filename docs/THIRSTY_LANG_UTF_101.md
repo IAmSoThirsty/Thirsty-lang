@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.10**
+- **Canonical bridge manual for Thirsty-Lang 0.9.11**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.10 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.11 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.10 wheel configuration packages these namespaces:
+The 0.9.11 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.10 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.11 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.10 Python package build and are not part of its
+are not included in the 0.9.11 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.10 installation.
+Use an isolated environment for the pinned 0.9.11 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.10-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.11-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.10-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.11-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -433,6 +433,18 @@ authorize an effect or governed function entry. Imports also satisfy every
 active caller/definer lock. Lockfile import verification does not establish the
 defining source identity of arbitrary host-injected foreign callables.
 
+Use `thirsty check main.thirsty` to analyze a portable local source graph.
+Its diagnostics use the declaring module's file and line. The checker uses
+typed exports from each analyzed dependency at the call site.
+See [type-check a local module graph](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-local-module-graph)
+for a three-file example and the locked option. Governed Node builds and
+artifact verification use the same dependency-aware check. See
+[imported types in governed Node builds](GENERAL_PURPOSE_LANGUAGE.md#imported-types-in-governed-node-builds)
+for an imported nominal annotation. Both execution hosts provide read-only
+local source module exports, including through `Any`. Exported containers
+retain their own mutation contracts. Rebuild Node artifacts that include a
+local source import when adopting this behavior.
+
 ### 7.2 Bindings and mutation
 
 ```thirsty
@@ -474,6 +486,10 @@ receiver does not count as a caller argument. Wrong arity rejects entry before
 the body, contracts, policy admission, or fountain field defaults execute.
 Argument expressions still evaluate once, in source order, before invocation.
 Struct constructors retain their existing exact field-count contract.
+
+Both hosts support [pipes and pipelines](GENERAL_PURPOSE_LANGUAGE.md#pipes-and-pipelines).
+The right-hand callable receives one positional argument after both operands
+evaluate in order. The call retains ordinary type, effect, and policy checks.
 
 M3.5 rejects duplicate parameter names with E010 in functions, lambdas, morphs,
 and methods. Runtime binders raise `TypeError` before parameter binding,
@@ -590,6 +606,19 @@ Runtime iteration uses the host iteration protocol, preserving order, a single
 iterable evaluation, and per-iteration scopes. Host-provided iterators remain
 part of the trusted embedding boundary.
 
+A reservoir or dictionary comprehension can chain `for` clauses, each with
+an optional `thirsty` filter. Each source can use earlier bindings and each
+filter runs before the next source. For a tested example on both hosts, see
+[chaining comprehension clauses](GENERAL_PURPOSE_LANGUAGE.md#chaining-comprehension-clauses).
+
+[Combine operators](GENERAL_PURPOSE_LANGUAGE.md#combine-operators) evaluate both
+operands. They support Boolean conjunction and disjunction, shallow dictionary
+merges, and reservoir concatenation on both hosts.
+
+[Guarded expressions](GENERAL_PURPOSE_LANGUAGE.md#guarded-expressions) evaluate
+one condition first and evaluate their value only on the true path. Both hosts
+return `none` on the false path.
+
 The C-style `refill` form desugars to initialization plus a while-like loop;
 a declaration used as its counter is made mutable by the parser.
 
@@ -673,6 +702,35 @@ and internal enum/struct/interface/generic forms. M3.5 adds distinct constructor
 descriptors and includes them in known callable choices without introducing
 source callable-annotation syntax.
 
+Use `Tuple[T]` for an immutable sequence whose elements all match `T`. A bare
+`Tuple` checks the sequence kind and accepts any element type. Build tuples
+with the `thirst::collections` module. The reference and governed Node hosts
+check dynamic values at typed bindings, assignments, fields and function
+boundaries.
+
+```thirsty
+import "thirst::collections" as collections
+
+glass first(values: Tuple[Int]) -> Int effects [] {
+    return values[0]
+}
+
+drink sizes: Tuple[Int] = collections.tuple([8, 13, 21])
+pour first(sizes[1:])
+```
+
+The call prints `13`. Indexing and iteration use the element type. Slices keep
+the tuple type. A tuple's slots are immutable. Mutable values stored in those
+slots keep their identity and obey any nested type constraint.
+
+In a governed call, TARL sees the tuple under a distinct native marker and
+can inspect its ordered `items` array. Both hosts include the projection in
+the call snapshot and its proof hash. See
+[tuple data in governed calls](GENERAL_PURPOSE_LANGUAGE.md#tuple-data-in-governed-calls)
+for a portable example and its policy. The offline verifier can also
+reconstruct tuple arguments containing binary files using `tuple_paths`
+in the call manifest. See [binary members of archived tuples](GENERAL_PURPOSE_LANGUAGE.md#verify-binary-members-of-archived-tuples).
+
 Current limits retained from 0.9.0:
 
 - An unannotated function return type is `Any`.
@@ -720,7 +778,7 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.10 standard library registers 17 namespaces:
+The 0.9.11 standard library registers 17 namespaces:
 
 ```text
 thirst::time          thirst::crypto       thirst::reservoir
@@ -780,7 +838,7 @@ verification of externally fetched code.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.10 command family. Use each command's `--help` for
+The following is the 0.9.11 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -1825,7 +1883,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.10-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.11-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -1864,7 +1922,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.10 |
+| Term | Meaning in Thirsty-Lang 0.9.11 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -1980,7 +2038,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.10 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.11 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

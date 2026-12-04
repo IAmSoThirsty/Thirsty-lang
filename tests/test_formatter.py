@@ -328,3 +328,11 @@ def test_format_program_and_top_level():
     out = F.format(prog)
     assert out.startswith("module m: core")
     assert out.endswith("\n")
+
+
+@pytest.mark.parametrize(
+    "expression",
+    ["(1 | 2) || 3", "1 -> (2 || 3)", "1 || (2 -> 3)", "(1 + 2) -> 3"],
+)
+def test_preserve_pipe_grouping_with_neighboring_operators(expression):
+    assert F.format(parse(f"pour {expression}\n")) == f"pour {expression}\n"

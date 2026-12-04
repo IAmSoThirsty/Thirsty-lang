@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.11] - 2026-12-04
+
+Development commits 91–100 after 0.9.1, ending at `69bc28d34b94240b5a92cf6b8d8936e8a8e16900`. Local release tag `pypi-v0.9.11`.
+
+- Enforce typed immutable tuple contracts (`a7cea015683c`)
+- Project immutable tuples into governed call proofs (`bbe5ef44af5d`)
+- Verify archived binary data inside tuples (`7f21e00cc6cb`)
+- Support chained comprehension clauses on both hosts (`4f8c4c63804e`)
+- Type-check local source module closures (`eb05fcd88037`)
+- Enforce dependency types in governed Node builds (`6e57ad6394e4`)
+- Keep local source module exports read-only on both hosts (`04826b763c7e`)
+- Compile pipes and pipelines through governed Node calls (`ce829292228f`)
+- Make guarded expressions portable and preserve their grouping (`c3f581422471`)
+- Support governed combine operators across both hosts (`69bc28d34b94`)
+
 ## [0.9.10] - 2026-12-04
 
 Development commits 81–90 after 0.9.1, ending at `d8bcf2a06cac4a80fdc57538eb8dc291b9e728ce`. Local release tag `pypi-v0.9.10`.
