@@ -1231,6 +1231,74 @@ object keys, invalid Unicode scalars and non-finite numbers. Both hosts
 use the same validator under the existing `import thirst::json` permission.
 The operation can run inside `effects []`.
 
+### Portable CSV records
+
+Both hosts provide `thirst::csv` after TARL admits its import.
+`csv.parse(text)` returns a list of rows with string fields.
+`csv.stringify(rows)` returns text with CRLF record terminators and quotes
+fields as needed. Both functions can run inside `effects []` after the import.
+
+The parser accepts comma separators, LF and CRLF between records, one optional
+leading UTF-8 BOM, quoted line breaks, and doubled quotes inside quoted fields.
+It preserves field text, row width, empty fields and leading zeroes. An empty
+document returns no records. A blank line is a record with one empty field.
+Headers are ordinary rows. The program selects and validates them. Malformed
+quoting, bare CR record separators, NUL and invalid Unicode raise a recoverable
+data error. Serialization requires each row to have at least one string field.
+
+Each operation allows up to 1 MiB of CSV text, 16,384 rows, 256 fields per row
+and 65,536 fields overall. A parse failure returns no rows. Serialization checks
+the complete escaped output, including record terminators, against the byte limit.
+
+Save this program as `sales-report.thirsty`.
+
+~~~thirsty
+import "thirst::csv" as csv
+import "thirst::fs" as fs
+
+drink rows = csv.parse(fs.read_file("sales.csv", 1048576))
+drink report: Reservoir[Reservoir[String]] = [["item", "units"]]
+for row in rows[1:] {
+    thirsty (length(row) == 3 and row[2] == "approved") {
+        push(report, [row[0], row[1]])
+    }
+}
+fs.write_file_atomic("approved.csv", csv.stringify(report))
+pour length(report) - 1
+~~~
+
+Save this data as `sales.csv`.
+
+~~~csv
+item,units,state
+"soda, blue",04,approved
+water,2,held
+~~~
+
+Save this policy as `sales-report.tarl`.
+
+~~~tarl
+when action == "import" and target == "thirst::csv" => ALLOW
+when action == "import" and target == "thirst::fs" => ALLOW
+when action == "read" and target == "thirst::fs.read_file:sales.csv" => ALLOW
+when action == "write" and target == "thirst::fs.write_file_atomic:approved.csv" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+~~~
+
+Run these commands from the directory containing the data and program.
+
+~~~text
+thirsty run sales-report.thirsty --policy sales-report.tarl --authority reviewer
+thirsty build sales-report.thirsty --policy sales-report.tarl
+thirsty run-js sales-report.js --policy sales-report.tarl --authority reviewer
+~~~
+
+Both runs print `1` and publish `approved.csv` with the header and
+`"soda, blue",04`. Removing the publication grant denies the write and
+leaves any existing report intact. The CSV functions only process in-memory
+values. The file read and atomic publication require their own exact grants.
+
 ### Portable TSCG-B text frames
 
 Both the reference interpreter and governed Node host support `thirst::tscgb`.

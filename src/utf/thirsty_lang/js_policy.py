@@ -26,6 +26,7 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
+from utf.thirsty_lang import csv_codec
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
@@ -100,11 +101,13 @@ _STATIC_FUNCTIONS = {
     "ENDS_WITH",
     "MATCHES",
 }
+_CSV_OPERATIONS = {"csv-parse": csv_codec.parse, "csv-stringify": csv_codec.stringify}
 _DATA_IMPORTS = {
     "json-parse": "thirst::json",
     "json-parse-checked": "thirst::json",
     "json-stringify": "thirst::json",
     "normalize-text": TEXT_MODULE,
+    **dict.fromkeys(_CSV_OPERATIONS, csv_codec.MODULE),
     **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
 }
 _FILE_WRITES = {
@@ -609,6 +612,13 @@ def _serve(
                 output = json.dumps(normalized, ensure_ascii=True).encode("ascii")
             except (TypeError, ValueError) as error:
                 print(f"Text normalization failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _CSV_OPERATIONS:
+            try:
+                csv_result = _CSV_OPERATIONS[op](request["value"])
+                output = json.dumps(csv_result, ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _DATA_IMPORTS:
             try:

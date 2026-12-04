@@ -4,6 +4,7 @@ import json
 import math
 import re
 
+from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.js_input import READ_TARGETS
 from utf.thirsty_lang.js_path import PATH_MODULE, PATH_RUNTIME
@@ -30,6 +31,7 @@ NODE_MODULES = (
     UNFOLD_MODULE,
     "thirst::collections",
     "thirst::json",
+    CSV_MODULE,
     TSCGB_MODULE,
     *dict.fromkeys(module for module, _ in READ_TARGETS.values()),
 )

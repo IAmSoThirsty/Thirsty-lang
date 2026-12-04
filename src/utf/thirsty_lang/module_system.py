@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from utf.thirsty_lang import decimal_value, text_tools, time_tools
+from utf.thirsty_lang import csv_codec, decimal_value, text_tools, time_tools
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
@@ -161,6 +161,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::fs": frozenset(),
     "thirst::path": frozenset({"join", "dirname", "basename", "ext"}),
     "thirst::json": frozenset({"parse", "parse_checked", "stringify", "get", "set"}),
+    csv_codec.MODULE: frozenset({"parse", "stringify"}),
     "thirst::http": frozenset(),
     "thirst::env": frozenset(),
     "thirst::process": frozenset(),
@@ -1718,6 +1719,10 @@ STDLIB_MODULES = {
     "thirst::fs": _make_fs_module,
     "thirst::path": _make_path_module,
     "thirst::json": _make_json_module,
+    csv_codec.MODULE: lambda: {
+        "parse": csv_codec.parse,
+        "stringify": csv_codec.stringify,
+    },
     "thirst::http": _make_http_module,
     "thirst::env": _make_env_module,
     "thirst::process": _make_process_module,

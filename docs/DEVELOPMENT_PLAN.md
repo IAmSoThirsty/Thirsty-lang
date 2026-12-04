@@ -675,6 +675,13 @@ OS worker isolation remains open.
    break the intended boundary and is not an acceptable shortcut to Python's
    library ecosystem.
 
+The [portable CSV library](GENERAL_PURPOSE_LANGUAGE.md#portable-csv-records)
+adds bounded tabular text input and deterministic output on the reference and
+Node hosts. Both use the same codec and require an admitted library import.
+The installed report exercises distinct grants for input, atomic output and
+stdout, including denied publication. Headers and any domain types stay under
+the caller's control.
+
 ## Remaining issues and repair paths
 
 | Issue | Classification | Next concrete work |

@@ -11,6 +11,7 @@ from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_csv import CSV_RUNTIME
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
     GENERATOR_ITERATION,
@@ -145,6 +146,7 @@ def host_prelude(
     *,
     pure: bool = False,
     strict: bool = False,
+    csv: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
     unfolds: bool = False,
@@ -172,6 +174,18 @@ def host_prelude(
             (
                 "  request.context_schema = __contextSchema;\n"
                 if context_schema is not None
+                else ""
+            ),
+        )
+        .replace(
+            "/*__CSV_REPLY__*/",
+            "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
+        )
+        .replace(
+            "/*__CSV_PARSE_REPLY__*/",
+            (
+                "      if (op === 'csv-parse') return __csvRows(value, false);\n"
+                if csv
                 else ""
             ),
         )
@@ -209,6 +223,7 @@ def host_prelude(
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
+        + (CSV_RUNTIME if csv else "")
         + (RANGE_RUNTIME if ranges else "")
         + (TSCGB_RUNTIME if tscgb else "")
         + (UNFOLD_RUNTIME if unfolds else "")
@@ -472,7 +487,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -515,7 +530,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;

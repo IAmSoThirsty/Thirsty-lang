@@ -1643,6 +1643,7 @@ def _transpile_to_js(
     context_schema: ContextSchema | None = None,
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
+    from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
     from utf.thirsty_lang.js_path import PATH_MODULE
@@ -1730,6 +1731,7 @@ def _transpile_to_js(
             policy,
             pure=mode == "pure",
             strict=mode == "strict",
+            csv=CSV_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
             unfolds=UNFOLD_MODULE in imported_paths
