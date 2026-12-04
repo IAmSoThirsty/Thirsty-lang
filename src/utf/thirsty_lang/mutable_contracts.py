@@ -31,9 +31,11 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     Type,
+    UnfoldType,
     VoidType,
     is_assignable,
 )
+from utf.thirsty_lang.unfold_value import UnfoldValue
 
 _CONTAINER = (ReservoirType, DictType, QuenchedType)
 _GRAPH_LOCK = RLock()
@@ -55,6 +57,8 @@ def _refine(old: Type, new: Type) -> Type:
         return ReservoirType(_refine(old.inner_type, new.inner_type))
     if isinstance(old, QuenchedType) and isinstance(new, QuenchedType):
         return QuenchedType(_refine(old.inner_type, new.inner_type))
+    if isinstance(old, UnfoldType) and isinstance(new, UnfoldType):
+        return UnfoldType(_refine(old.item_type, new.item_type))
     if isinstance(old, ResultType) and isinstance(new, ResultType):
         return ResultType(
             _refine(old.ok_type, new.ok_type), _refine(old.err_type, new.err_type)
@@ -209,11 +213,16 @@ class MutableContracts:
                 payload_type = expected.ok_type if value.is_ok else expected.err_type
                 visit(value.payload, payload_type, depth + 1)
                 return
-            if not isinstance(expected, _CONTAINER):
+            if isinstance(expected, UnfoldType):
+                if type(value) is not UnfoldValue:
+                    raise TypeError(f"typed value requires {expected}")
+                if isinstance(expected.item_type, AnyType):
+                    return
+            elif not isinstance(expected, _CONTAINER):
                 if not _matches(value, expected):
                     raise TypeError(f"typed value requires {expected}")
                 return
-            if type(value) is not (
+            elif type(value) is not (
                 list if isinstance(expected, ReservoirType) else dict
             ):
                 raise TypeError(f"typed value requires {expected}")
@@ -264,6 +273,12 @@ class MutableContracts:
                 raise
         return pending
 
+    def check_unfold_item(self, producer: UnfoldValue, item: object) -> None:
+        with _GRAPH_LOCK:
+            entry = self._graph.entries.get(id(producer))
+            if entry is not None and isinstance(entry[1], UnfoldType):
+                self.bind(((item, entry[1].item_type),))
+
     def write(
         self, target: Any, key: Any, value: Any, mutation: Callable[[], None]
     ) -> None:
@@ -304,6 +319,12 @@ class MutableContracts:
 def checked_removal(target: Any, mutation: Callable[[], Any]) -> Any:
     registry = _ACTIVE.get()
     return mutation() if registry is None else registry.remove(target, mutation)
+
+
+def checked_unfold_item(producer: UnfoldValue, item: object) -> None:
+    registry = _ACTIVE.get()
+    if registry is not None:
+        registry.check_unfold_item(producer, item)
 
 
 def checked_write(

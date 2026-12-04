@@ -9,7 +9,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from enum import Enum
-from functools import wraps
+from functools import partial, wraps
 from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
@@ -42,6 +42,7 @@ from utf.thirsty_lang.ast import (
     FloodExpr,
     ForStmt,
     FunctionDecl,
+    GeneratorDecl,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -93,6 +94,7 @@ from utf.thirsty_lang.execution import (
     ExecutionLimits,
     resolve_execution_mode,
 )
+from utf.thirsty_lang.generator_cursor import GeneratorCursor, managed_iteration
 from utf.thirsty_lang.governed_values import NativeValueRegistry
 from utf.thirsty_lang.module_system import (
     BUILTINS,
@@ -108,6 +110,7 @@ from utf.thirsty_lang.mutable_contracts import (
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
+from utf.thirsty_lang.stdin_input import read_stdin_line
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
@@ -120,6 +123,7 @@ from utf.thirsty_lang.typesys import (
     UnknownTypeName,
     type_from_name,
 )
+from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, UnfoldValue
 
 _OMITTED_ARGUMENT = object()
 
@@ -973,18 +977,19 @@ class Interpreter:
     def _execute_for(self, stmt: ForStmt) -> object:
         iterable = self._evaluate(stmt.iterable)
         result = None
-        for item in iterable:
-            old_env = self.env
-            self.env = self.env.enter_scope()
-            self.env.define(stmt.variable.name, item, is_mut=False)
-            try:
-                result = self._execute(stmt.body)
-            except _LoopTransfer as transfer:
-                result = None
-                if transfer.operation == "break":
-                    break
-            finally:
-                self.env = old_env
+        with managed_iteration(iterable) as cursor:
+            for item in cursor:
+                old_env = self.env
+                self.env = self.env.enter_scope()
+                self.env.define(stmt.variable.name, item, is_mut=False)
+                try:
+                    result = self._execute(stmt.body)
+                except _LoopTransfer as transfer:
+                    result = None
+                    if transfer.operation == "break":
+                        break
+                finally:
+                    self.env = old_env
         return result
 
     def _evaluate_comprehension(
@@ -993,16 +998,17 @@ class Interpreter:
         collect: Callable[[], None],
     ) -> None:
         iterable = self._evaluate(expr.iterable)
-        for item in iterable:
-            self._execution_domain.checkpoint(step=True)
-            outer = self.env
-            self.env = outer.enter_scope()
-            self.env.define(expr.variable, item, is_mut=False)
-            try:
-                if expr.condition is None or self._evaluate(expr.condition):
-                    collect()
-            finally:
-                self.env = outer
+        with managed_iteration(iterable) as cursor:
+            for item in cursor:
+                self._execution_domain.checkpoint(step=True)
+                outer = self.env
+                self.env = outer.enter_scope()
+                self.env.define(expr.variable, item, is_mut=False)
+                try:
+                    if expr.condition is None or self._evaluate(expr.condition):
+                        collect()
+                finally:
+                    self.env = outer
 
     def _add_dictionary_entry(
         self, result: dict, key_expr: Expr, value_expr: Expr
@@ -1040,7 +1046,7 @@ class Interpreter:
         if self.mode == "pure":
             raise RuntimeError("I/O ('sip') is not allowed in a 'pure' module")
         self._gate_capability("read", "stdin")
-        value = self._invoke(input)
+        value = self._invoke(read_stdin_line, self._execution_domain)
         if isinstance(stmt.target, Identifier):
             self.env.set(stmt.target.name, value)
         return value
@@ -1104,9 +1110,22 @@ class Interpreter:
         )
 
     def _gate_capability(
-        self, action: str, target: str, *, path: str | None = None
-    ) -> None:
-        """Require all defining and calling policies before a mediated effect."""
+        self,
+        action: str,
+        target: str,
+        *,
+        path: str | None = None,
+        freeze_path: bool = False,
+        expected_canonical: str | None = None,
+        prepare_guarded_path: Callable[[], None] | None = None,
+    ) -> str | None:
+        """Require all defining and calling policies before a mediated effect.
+
+        A held-path adapter can supply the name it needs authorized exactly.
+        Reads can request selection of one canonical name. When a guard
+        applies, prepare its input before final live validation and return
+        the selected name.
+        """
         self._execution_domain.checkpoint()
         frames = _merge_execution_frames(
             (*_EXECUTION_FRAMES.get(), self._execution_frame())
@@ -1154,13 +1173,31 @@ class Interpreter:
             (owner, owner._authorization_snapshot())
             for owner in (*owners, *(alias for alias, _ in aliases))
         ]
+        guarded_path = (freeze_path or expected_canonical is not None) and any(
+            owner.path_guard is not None for owner, _ in snapshots
+        )
+        selected_path = expected_canonical
+        if selected_path is None and guarded_path and freeze_path and path is not None:
+            from utf.tarl.pathguard import canonical_path
+
+            selected_path = canonical_path(path)
         try:
             for owner in owners:
-                owner._gate_capability_local(action, target, path=path)
+                if selected_path is not None:
+                    owner._gate_capability_local(
+                        action,
+                        target,
+                        path=selected_path,
+                        expected_canonical=selected_path,
+                    )
+                else:
+                    owner._gate_capability_local(action, target, path=path)
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
-            # A later policy callback cannot revoke or replace an earlier
-            # binding and still release this compound authorization to an effect.
+            if guarded_path and prepare_guarded_path is not None:
+                self._invoke(prepare_guarded_path)
+            # Policy and preparation callbacks cannot revoke or replace an
+            # earlier binding and still release this authorization.
             for owner, snapshot in snapshots:
                 changed = owner._changed_authorization(snapshot, action, target)
                 violation = changed or owner._hardened_precheck(action, target)
@@ -1176,9 +1213,15 @@ class Interpreter:
             self._last_proof = denied.proof
             raise
         self._execution_domain.checkpoint()
+        return selected_path if guarded_path else None
 
     def _gate_capability_local(
-        self, action: str, target: str, *, path: str | None = None
+        self,
+        action: str,
+        target: str,
+        *,
+        path: str | None = None,
+        expected_canonical: str | None = None,
     ) -> None:
         """Capability gate for sensitive operations (imports, I/O) in governed
         mode. Fail-closed: in governed mode a gated capability is denied unless
@@ -1232,7 +1275,9 @@ class Interpreter:
         broker = self.make_broker()
         try:
             if path is not None and self.path_guard is not None:
-                decision = broker.require_path(action, path)
+                decision = broker.require_path(
+                    action, path, expected_canonical=expected_canonical
+                )
             else:
                 decision = broker.require(action, target)
         except CapabilityDenied as denied:
@@ -1292,6 +1337,8 @@ class Interpreter:
 
         policy = dict(SENSITIVE_STDLIB_CAPABILITIES.get(module_path, {}))
 
+        if module_path == UNFOLD_MODULE:
+            module = {"unfold": partial(module["unfold"], bind=self._bind_callable)}
         wrapped = {
             name: self._bind_callable(function) for name, function in module.items()
         }
@@ -1304,6 +1351,10 @@ class Interpreter:
 
             def guarded(*args, __fn=fn, __name=name, __action=action, __is_fs=is_fs):
                 target_detail = args[0] if args else ""
+                if __is_fs:
+                    from utf.thirsty_lang.js_input import file_path_string
+
+                    target_detail = file_path_string(target_detail)
                 target = f"{module_path}.{__name}"
                 if target_detail != "":
                     target = f"{target}:{target_detail}"
@@ -1314,12 +1365,25 @@ class Interpreter:
                     and target_detail != ""
                     else None
                 )
-                def authorize():
-                    self._gate_capability(__action, target, path=path)
+                if __is_fs and __name == "read_file":
+                    selected = self._gate_capability(
+                        __action, target, path=path, freeze_path=True
+                    )
+                    return (
+                        __fn(*args, confined_path=selected)
+                        if selected is not None
+                        else __fn(*args)
+                    )
 
-                authorize()
                 if __is_fs and __name == "write_file_atomic":
-                    return __fn(*args, before_publish=authorize)
+
+                    def authorize_output(destination: str) -> None:
+                        self._gate_capability(
+                            __action, target, expected_canonical=destination
+                        )
+
+                    return __fn(*args, authorize_path=authorize_output)
+                self._gate_capability(__action, target, path=path)
                 return __fn(*args)
 
             wrapped[name] = self._bind_callable(guarded)
@@ -1342,27 +1406,53 @@ class Interpreter:
         """
         from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
+        from utf.thirsty_lang.module_system import read_guarded_source
         from utf.thirsty_lang.parser import Parser
 
         source_path = Path(path)
         if not source_path.is_absolute():
             source_path = Path(self.source_directory) / source_path
         source_path = source_path.resolve()
-        self._gate_capability("import", str(source_path), path=str(source_path))
-        if source_path in self._import_stack:
+        name = str(source_path)
+        cyclic = source_path in self._import_stack
+        expected_digest = None
+
+        def check_inventory() -> None:
+            nonlocal expected_digest
+            for locked in self._active_import_locks():
+                lookup = getattr(locked, "source_integrity", None)
+                if not callable(lookup):
+                    raise ImportError("A guarded source lock must expose source_integrity")
+                digest = self._invoke(lookup, source_path)
+                if type(digest) is not str or not digest:
+                    raise ImportError("A guarded source lock returned an invalid digest")
+                if expected_digest is not None and expected_digest != digest:
+                    raise ImportError("active import locks disagree about source bytes")
+                expected_digest = digest
+
+        guarded_name = self._gate_capability(
+            "import",
+            name,
+            expected_canonical=name,
+            prepare_guarded_path=None if cyclic else check_inventory,
+        )
+        if cyclic:
             raise ImportError(f"Cyclic file import: {source_path}")
-        if not source_path.is_file():
-            raise ImportError(f"File not found: {path}")
-        locks = self._active_import_locks()
-        if locks:
-            checked_sources = [
-                self._invoke(locked.read_source, source_path) for locked in locks
-            ]
-            source = checked_sources[0]
-            if any(candidate != source for candidate in checked_sources[1:]):
-                raise ImportError("active import locks disagree about source bytes")
+        if guarded_name is not None:
+            source = self._invoke(read_guarded_source, source_path, expected_digest)
         else:
-            source = self._invoke(source_path.read_text, encoding="utf-8")
+            if not source_path.is_file():
+                raise ImportError(f"File not found: {path}")
+            locks = self._active_import_locks()
+            if locks:
+                checked_sources = [
+                    self._invoke(locked.read_source, source_path) for locked in locks
+                ]
+                source = checked_sources[0]
+                if any(candidate != source for candidate in checked_sources[1:]):
+                    raise ImportError("active import locks disagree about source bytes")
+            else:
+                source = self._invoke(source_path.read_text, encoding="utf-8")
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:
@@ -1444,7 +1534,7 @@ class Interpreter:
             return None
         base, opening, _ = annotation.partition("[")
         base = base.strip().lower()
-        container = base in ("reservoir", "dict", "quenched", "result")
+        container = base in ("reservoir", "dict", "quenched", "result", "unfold")
         if opening and not container:
             return None
         if not (container or base in ("decimal", "range") or check_scalars):
@@ -1559,6 +1649,7 @@ class Interpreter:
         *,
         effects=None,
         defaults=(),
+        suspensions: set[int] | None = None,
     ):
         # Capture the defining environment so the function closes over its
         # lexical scope (enclosing locals), rather than over whatever scope
@@ -1569,6 +1660,21 @@ class Interpreter:
             self._require_parameter_bindings(name, params)
             args = self._complete_arguments(name, params, defaults, args, def_env)
             self._accept_arguments(params, args, def_env, check_scalars=True)
+            if suspensions is not None:
+                from utf.thirsty_lang.generator_execution import generator_body
+
+                def start(check):
+                    scope = def_env.enter_scope()
+                    for (pname, _), value in zip(params, args, strict=True):
+                        scope.define(pname, value, is_mut=False)
+                    open_body = partial(generator_body, self, body, scope, suspensions)
+                    return GeneratorCursor(open_body, self._bind_callable, check)
+
+                open_cursor = self._bind_callable(start)
+
+                return self._accept_container(
+                    UnfoldValue(open_cursor), return_type, def_env, check_scalars=True
+                )
             old_env = self.env
             self.env = def_env.enter_scope()
             for (pname, _), val in zip(params, args, strict=True):
@@ -1592,6 +1698,11 @@ class Interpreter:
         )
 
     def _execute_function_decl(self, stmt: FunctionDecl) -> object:
+        suspensions = None
+        if isinstance(stmt, GeneratorDecl):
+            from utf.thirsty_lang.generator_support import generator_paths
+
+            suspensions = generator_paths(stmt.body)
         fn = self._make_closure(
             stmt.params,
             stmt.body,
@@ -1599,6 +1710,7 @@ class Interpreter:
             stmt.return_type,
             effects=stmt.effects,
             defaults=stmt.defaults,
+            suspensions=suspensions,
         )
         self.env.define(stmt.name, fn, is_mut=False)
         return fn
@@ -1927,9 +2039,11 @@ class Interpreter:
 
         ``roots`` is an iterable of allowed directory roots, or a ready
         ``utf.tarl.pathguard.PathGuard``. Once set, file capabilities are
-        brokered on the *canonical* path, so traversal/symlink escapes fail
-        closed before the policy is consulted. With no guard set, file targets
-        are brokered as-is (unchanged behaviour)."""
+        brokered on the canonical path. Guarded ``read_file`` and
+        ``write_file_atomic`` and local source imports use held handles for
+        the authorized name. Other filesystem adapters retain the canonical
+        check before dispatch. With no guard, file operation targets keep
+        their operation-prefixed form."""
         from utf.tarl.pathguard import PathGuard
 
         if roots is None or isinstance(roots, PathGuard):

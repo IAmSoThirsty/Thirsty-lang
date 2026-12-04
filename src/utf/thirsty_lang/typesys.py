@@ -70,6 +70,18 @@ class GenericType(Type):
     type_args: list[Type] = field(default_factory=list)
 
 
+class UnfoldType(GenericType):
+    def __init__(self, item_type: Type | None = None):
+        super().__init__(
+            base_type="Unfold",
+            type_args=[AnyType() if item_type is None else item_type],
+        )
+
+    @property
+    def item_type(self) -> Type:
+        return self.type_args[0]
+
+
 class QuenchedType(GenericType):
     def __init__(self, type_arg: Type):
         super().__init__(base_type="Quenched", type_args=[type_arg])
@@ -295,6 +307,7 @@ TYPE_NAME_MAP: "dict[str, type[Type]]" = {
     "Float": FloatType,
     "Decimal": DecimalType,
     "Range": RangeType,
+    "Unfold": UnfoldType,
     "Bool": BoolType,
     "String": StringType,
     "Void": VoidType,
@@ -304,6 +317,7 @@ TYPE_NAME_MAP: "dict[str, type[Type]]" = {
 
 
 _GENERIC_ARITIES = {
+    "unfold": 1,
     "quenched": 1,
     "reservoir": 1,
     "task": 1,
@@ -322,6 +336,8 @@ def _generic_type(base: str, arguments: list[Type]) -> GenericType:
     if len(arguments) > arity:
         raise ValueError(f"{base} accepts at most {arity} type argument(s)")
     args = arguments + [AnyType() for _ in range(arity - len(arguments))]
+    if base_lower == "unfold":
+        return UnfoldType(args[0])
     if base_lower == "quenched":
         return QuenchedType(args[0])
     if base_lower == "reservoir":
@@ -510,7 +526,7 @@ def unify(t1: Type, t2: Type) -> Type:
         if isinstance(t1, GenericType) and isinstance(t2, GenericType):
             if t1.base_type != t2.base_type or len(t1.type_args) != len(t2.type_args):
                 return ValueChoiceType((t1, t2))
-            if t1.base_type in ("Reservoir", "Dict", "Quenched"):
+            if t1.base_type in ("Reservoir", "Dict", "Quenched", "Unfold"):
                 return t1 if _same_type(t1, t2) else ValueChoiceType((t1, t2))
             args = [
                 unify(left, right)
@@ -564,7 +580,8 @@ def is_assignable(source: Type, target: Type) -> bool:
                 and all(
                     is_assignable(left, right)
                     and (
-                        source.base_type not in ("Reservoir", "Dict", "Quenched")
+                        source.base_type
+                        not in ("Reservoir", "Dict", "Quenched", "Unfold")
                         or is_assignable(right, left)
                     )
                     for left, right in zip(
@@ -611,6 +628,10 @@ def type_to_string(t: Type) -> str:
         return "Decimal"
     elif isinstance(t, RangeType):
         return "Range"
+    elif isinstance(t, UnfoldType):
+        if isinstance(t.item_type, AnyType):
+            return "Unfold"
+        return f"Unfold[{type_to_string(t.item_type)}]"
     elif isinstance(t, BoolType):
         return "Bool"
     elif isinstance(t, StringType):

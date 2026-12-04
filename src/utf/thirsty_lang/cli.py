@@ -28,6 +28,7 @@ from utf.thirsty_lang.ast import (
     FloatLiteral,
     ForStmt,
     FunctionDecl,
+    GeneratorDecl,
     Identifier,
     IfStmt,
     ImportStmt,
@@ -42,15 +43,18 @@ from utf.thirsty_lang.ast import (
     ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
+    SipStmt,
     SliceExpr,
     SpillageStmt,
     StringLiteral,
     StructDecl,
     Subscript,
     ThrowStmt,
+    TimesStmt,
     UnaryOp,
     VariableDecl,
     WhileStmt,
+    YieldStmt,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
@@ -141,6 +145,12 @@ def main():
         "--policy",
         type=str,
         help="Path to a .tarl policy file to route governed calls through",
+    )
+    run_parser.add_argument(
+        "--path-guard-root",
+        action="append",
+        metavar="DIR",
+        help="Select roots for canonical filesystem authorization (repeatable)",
     )
     run_parser.add_argument(
         "--context-schema",
@@ -598,6 +608,7 @@ def _cmd_run(args, resources):
     from utf.thirsty_lang.module_system import LockedImports
     from utf.thirsty_lang.parser import Parser
     from utf.thirsty_lang.shield import ShieldDenied, ShieldRun
+    from utf.thirsty_lang.stdin_input import governed_stdin
 
     unsafe_core = getattr(args, "unsafe_core", False)
     run_id = getattr(args, "shield_run_id", None)
@@ -616,6 +627,7 @@ def _cmd_run(args, resources):
         "audit_db",
         "require_audit",
         "shield_run_id",
+        "path_guard_root",
     )
     if unsafe_core and (
         any(
@@ -680,6 +692,7 @@ result
                 "audit_db",
                 "require_audit",
                 "shield_run_id",
+                "path_guard_root",
             )
             if (
                 locked_imports is not None
@@ -744,6 +757,15 @@ result
         execution_limits=execution_limits,
     )
     resources.callback(interpreter.close)
+    path_roots = getattr(args, "path_guard_root", None)
+    if path_roots:
+        if any(not root or not Path(root).is_dir() for root in path_roots):
+            print(
+                "Error: each --path-guard-root must be an existing directory",
+                file=sys.stderr,
+            )
+            sys.exit(1)
+        interpreter.set_path_guard(path_roots)
     if not args.demo:
         interpreter.source_directory = Path(file_path).resolve().parent
     if locked_imports is not None:
@@ -871,6 +893,8 @@ result
             ) as run:
                 interpreter.interpret_shield(source, run, mode=args.thirst_level)
             return
+        if governance_required:
+            resources.enter_context(governed_stdin())
         result = interpreter.interpret(ast, mode=args.thirst_level)
         if result is not None:
             print(result)
@@ -1154,6 +1178,7 @@ main
 
 def cmd_build(args):
     """Build a .thirsty project."""
+    from utf.thirsty_lang.js_stdin import uses_stdin
 
     if not args.file:
         # Try to find main.thirsty
@@ -1237,6 +1262,7 @@ def cmd_build(args):
         source_root=source_root,
         source_modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
+        governed_stdin=uses_stdin(compiled_code),
     )
 
     if target.startswith("llvm-"):
@@ -1439,9 +1465,13 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
+    from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
+    from utf.thirsty_lang.js_times import times_runtime
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
+    from utf.thirsty_lang.typesys import UnfoldType
+    from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -1463,16 +1493,10 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         if isinstance(stmt, ImportStmt)
     }
     reads = bool(imported_paths & input_modules)
+    runtime_features: set[type] = set()
     if policy is not None:
-        mode = ast.header.mode if ast.header else None
-        lines.append(
-            host_prelude(
-                policy,
-                pure=mode == "pure",
-                strict=mode == "strict",
-                ranges=RANGE_MODULE in imported_paths,
-            )
-        )
+        prelude_index = len(lines)
+        lines.append("")
         lines.extend(
             f"const {_js_name(name)} = {intrinsic};"
             for name, intrinsic in NODE_BUILTINS.items()
@@ -1485,25 +1509,42 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             lines.append(f"function __sourceModule{index}() {{")
             flags = f"{json.dumps(mode == 'pure')}, {json.dumps(mode == 'strict')}"
             lines.append(f"return __inMode({flags}, () => {{")
-            _emit_js_module(module.program, lines, True, modules, module.imports, index)
+            runtime_features.update(
+                _emit_js_module(module.program, lines, True, modules, module.imports, index)
+            )
             _emit_js_exports(module.program, lines)
             lines.append("});")
             lines.append("}")
         lines.append("function __executeGuest() {")
-    _emit_js_module(
-        ast, lines, guarded, modules, modules[0].imports if modules else {}, 0
+    runtime_features.update(
+        _emit_js_module(ast, lines, guarded, modules, modules[0].imports if modules else {}, 0)
     )
     main_expr = any(
         isinstance(stmt, VariableDecl) and stmt.name == "main" and stmt.init_expr
         for stmt in ast.stmts
     )
 
-    if guarded:
+    if policy is not None:
+        mode = ast.header.mode if ast.header else None
+        lines[prelude_index] = host_prelude(
+            policy,
+            pure=mode == "pure",
+            strict=mode == "strict",
+            ranges=RANGE_MODULE in imported_paths,
+            unfolds=UNFOLD_MODULE in imported_paths or GeneratorDecl in runtime_features,
+            typed_unfolds=UnfoldType in runtime_features,
+            generators=GeneratorDecl in runtime_features,
+        )
         if main_expr:
             lines.append(f"return {_js_name('main')};")
-        lines.extend(
-            ["}", "try {", "  __broker('bind');", "  const value = __executeGuest();"]
-        )
+        lines.append("}")
+        if SipStmt in runtime_features:
+            lines.insert(1, STDIN_MARKER)
+            lines.append(STDIN_RUNTIME)
+            reads = True
+        lines.extend(["try {", "  __broker('bind');", "  const value = __executeGuest();"])
+        if GeneratorDecl in runtime_features:
+            lines.append("  if (__terminalError) throw __terminalError;")
         if main_expr:
             lines.extend(
                 [
@@ -1511,9 +1552,11 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
                     "  __broker('write', {text: __display(value)});",
                 ]
             )
+        lines.append("} catch (error) {")
+        if GeneratorDecl in runtime_features:
+            lines.append("  error = __terminalError ?? error;")
         lines.extend(
             [
-                "} catch (error) {",
                 (
                     "  console.error(error.executionStop ? error.message : "
                     "error.status === 2 ? 'Governance denied' : 'Governed Node execution failed');"
@@ -1526,12 +1569,15 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         )
     elif main_expr:
         lines.append(f"console.log(__display({_js_name('main')}));")
+    if TimesStmt in runtime_features:
+        lines.append(times_runtime())
     return "\n".join(lines)
 
 
 def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
+    from utf.thirsty_lang.generator_support import generator_paths
     from utf.thirsty_lang.js_host import collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
 
@@ -1542,7 +1588,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import Type
+    from utf.thirsty_lang.typesys import Type, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -1574,6 +1620,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 DictLiteral,
                 EnumDecl,
                 ForStmt,
+                GeneratorDecl,
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
@@ -1584,12 +1631,15 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 QuenchedLiteral,
                 ReservoirComprehension,
                 ResultLiteral,
+                SipStmt,
                 SliceExpr,
                 SpillageStmt,
                 StructDecl,
                 Subscript,
                 ThrowStmt,
+                TimesStmt,
                 WhileStmt,
+                YieldStmt,
             }
         )
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
@@ -1601,10 +1651,20 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
     }
 
     visited = 0
+    runtime_features: set[type] = set()
 
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
+        if isinstance(node, (SipStmt, TimesStmt)):
+            runtime_features.add(type(node))
+        if isinstance(node, GeneratorDecl):
+            if not guarded:
+                raise ValueError("A generator requires a policy-bound JavaScript host")
+            generator_paths(node.body)
+            runtime_features.add(GeneratorDecl)
+        if isinstance(node, SipStmt) and not isinstance(node.target, Identifier):
+            raise ValueError("Governed Node sip requires a named mutable target")
         if visited > 5000 or depth > 64:
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
@@ -1677,12 +1737,21 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             raise ValueError("Governed JS nominal declarations must pass type checking")
 
     def contract_for(stmt, annotation, *, field=False):
-        return collection_contract(
+        contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
             nominal_tags=nominal_tags,
             field=field,
         )
+        pending = [contract]
+        while pending and UnfoldType not in runtime_features:
+            part = pending.pop()
+            if isinstance(part, tuple):
+                if part[0] == "Unfold":
+                    runtime_features.add(UnfoldType)
+                else:
+                    pending.extend(part[1:])
+        return contract
 
     def bindings(statements):
         return {
@@ -1725,6 +1794,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 stmt, lines, indent=0, contracts=globals_, contract_for=contract_for, pure=pure
             )
             lines.append("")
+    return runtime_features
 
 
 def _emit_js_exports(ast, lines):
@@ -2188,8 +2258,14 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         if stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
+    generator = isinstance(stmt, GeneratorDecl)
     body_indent = indent + 1
-    if result_contract is not None:
+    if generator:
+        lines.append(
+            f"{prefix}  const __returned = __makeGenerator(function*(__cursor) {{"
+        )
+        body_indent += 1
+    elif result_contract is not None:
         # Complete the body and its finalizers before validating a return.
         lines.append(f"{prefix}  const __returned = (() => {{")
         body_indent += 1
@@ -2205,11 +2281,16 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         contract_for=contract_for,
         pure=pure,
         in_function=True,
+        in_generator=generator,
         completion="__result" if guarded else None,
     )
     fallback = "__result" if guarded else "null"
     lines.append(f"{body_prefix}return {fallback};")
-    if result_contract is not None:
+    if generator:
+        lines.append(f"{prefix}  }});")
+        checked = bind_expression("__returned", result_contract, stmt.span)
+        lines.append(f"{prefix}  return {checked};")
+    elif result_contract is not None:
         lines.append(f"{prefix}  }})();")
         checked = bind_expression("__returned", result_contract, stmt.span)
         lines.append(f"{prefix}  return {checked};")
@@ -2236,6 +2317,7 @@ def _js_stmt(
     contract_for=None,
     pure=False,
     in_function=False,
+    in_generator=False,
     completion=None,
     loop_result=None,
 ):
@@ -2259,6 +2341,7 @@ def _js_stmt(
     def scoped(
         body, name=None, binding=None, *, result_slot=completion, level=indent + 1,
         transfer_slot=loop_result,
+        generator_body=in_generator,
     ):
         child_names = dict(names or {})
         child_contracts = dict(contracts)
@@ -2274,6 +2357,7 @@ def _js_stmt(
             contract_for=contract_for,
             pure=pure,
             in_function=in_function,
+            in_generator=generator_body,
             completion=result_slot,
             loop_result=transfer_slot,
         )
@@ -2283,15 +2367,17 @@ def _js_stmt(
     if completion is not None and isinstance(
         stmt,
         (
-            VariableDecl, IfStmt, WhileStmt, CStyleForStmt, ForStmt, BlockStmt,
-            PourStmt, SpillageStmt, CleanupStmt,
+            VariableDecl, IfStmt, WhileStmt, CStyleForStmt, ForStmt, TimesStmt,
+            BlockStmt, PourStmt, SpillageStmt, CleanupStmt,
         ),
     ):
         # These statements can finish without producing a value.
         lines.append(f"{prefix}{remember}null;")
     if isinstance(stmt, ExprStmt):
         lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
-    elif type(stmt) is FunctionDecl and (contracts is not None or not in_function):
+    elif type(stmt) in (FunctionDecl, GeneratorDecl) and (
+        contracts is not None or not in_function
+    ):
         # Initialize in source order and expose the declaration to its own body.
         binding = _js_name(stmt.name)
         if names is not None:
@@ -2319,6 +2405,8 @@ def _js_stmt(
             raise ValueError("JS target rejects top-level return")
         val = emit(stmt.value) if stmt.value else "null"
         lines.append(f"{prefix}return {val};")
+    elif isinstance(stmt, YieldStmt) and contracts is not None:
+        lines.append(f"{prefix}yield {emit(stmt.value)};")
     elif contracts is not None and isinstance(stmt, ImportStmt):
         binding = _js_name(stmt.alias or stmt.module_path)
         lines.append(
@@ -2401,6 +2489,7 @@ def _js_stmt(
             "contract_for": contract_for,
             "pure": pure,
             "in_function": in_function,
+            "in_generator": in_generator,
         }
         lines.append(f"{prefix}{{")
         _js_stmt(stmt.initializer, lines, indent + 1, **context)
@@ -2425,6 +2514,13 @@ def _js_stmt(
         lines.append(f"{prefix}  __step('{loc}');")
         scoped(stmt.body, stmt.variable.name, binding, transfer_slot=completion)
         lines.append(f"{prefix}}}")
+    elif contracts is not None and isinstance(stmt, TimesStmt):
+        remaining = f"__remaining_{stmt.span[0]}_{stmt.span[1]}"
+        count = f"__timesCount({emit(stmt.count)}, '{loc}')"
+        lines.append(f"{prefix}for (let {remaining} = {count}; {remaining} > 0n; --{remaining}) {{")
+        lines.append(f"{prefix}  __step('{loc}');")
+        scoped(stmt.body, transfer_slot=completion)
+        lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):
         lines.append(f"{prefix}{{")
         scoped(stmt)
@@ -2438,7 +2534,8 @@ def _js_stmt(
             # all ordinary failures, and its binding is local to that block.
             name, handler = stmt.handlers[0]
             lines.append(f"{prefix}}} catch (__caught) {{")
-            lines.append(f"{prefix}  if (__isTerminal(__caught)) throw __caught;")
+            closing = " || __cursor.closing" if in_generator else ""
+            lines.append(f"{prefix}  if (__isTerminal(__caught){closing}) throw __caught;")
             if completion is not None:
                 lines.append(f"{prefix}  {remember}null;")
             binding = f"__error_{stmt.span[0]}_{stmt.span[1]}"
@@ -2461,10 +2558,20 @@ def _js_stmt(
             ]
         )
         # Finalizer expressions do not replace the body's implicit result.
-        scoped(stmt.finalizer, result_slot=None, level=indent + 2)
+        scoped(stmt.finalizer, result_slot=None, level=indent + 2, generator_body=False)
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ThrowStmt):
         lines.append(f"{prefix}__raiseGuest({emit(stmt.value)});")
+    elif contracts is not None and isinstance(stmt, SipStmt):
+        if pure:
+            raise ValueError("I/O ('sip') is not allowed in a 'pure' module")
+        binding_target = stmt.target
+        if not isinstance(binding_target, Identifier):
+            raise ValueError("Governed Node sip requires a named mutable target")
+        value = bind_expression(
+            f"__sip('{loc}')", contracts.get(binding_target.name), stmt.span
+        )
+        lines.append(f"{prefix}{remember}{_js_expression(binding_target, names)} = {value};")
     elif contracts is not None and isinstance(stmt, PourStmt):
         if pure:
             raise ValueError("I/O ('pour') is not allowed in a 'pure' module")
@@ -2682,6 +2789,8 @@ def _transpile_to_llvm_ir(ast) -> str:
             if isinstance(node, IntLiteral) and node.value.bit_length() > 32:
                 raise ValueError("LLVM target requires signed-i32 values")
             if isinstance(node, FunctionDecl):
+                if isinstance(node, GeneratorDecl):
+                    raise ValueError("LLVM target does not support generators")
                 if node.defaults:
                     raise ValueError("LLVM target does not support parameter defaults")
                 if node.effects is not None:
@@ -2891,6 +3000,7 @@ def _emit_manifest(
     source_root: Path | None = None,
     source_modules=(),
     lock_identity: str | None = None,
+    governed_stdin: bool = False,
 ):
     """Emit governance manifest."""
     from utf.thirsty_lang.file_output import WRITE_MODULE, WRITE_TARGET_PREFIX
@@ -2957,6 +3067,7 @@ def _emit_manifest(
                     if WRITE_MODULE in modules
                     else []
                 ),
+                *([{"action": "read", "target": "stdin"}] if governed_stdin else []),
                 {"action": "write", "target": "stdout"},
             ],
             main_output_requires_stdout_permission=True,

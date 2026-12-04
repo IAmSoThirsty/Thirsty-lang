@@ -69,14 +69,20 @@ def _existing_file(target: Path, expected: Path, dir_fd: int | None) -> bool:
 
 
 def write_file_atomic(
-    path: str, data: str, *, before_publish: Callable[[], None] | None = None
+    path: str,
+    data: str,
+    *,
+    before_publish: Callable[[], None] | None = None,
+    authorize_path: Callable[[str], None] | None = None,
 ) -> int:
-    """Publish a complete UTF-8 file and return its character count."""
+    """Publish UTF-8 and pass a fixed destination to the host's authority checks."""
     parts = output_parts(path)
-    data = js_input.text_input(data)
-    payload = data.encode("utf-8")
     root = Path.cwd()
     expected = root.joinpath(*parts)
+    if authorize_path is not None:
+        authorize_path(str(expected))
+    data = js_input.text_input(data)
+    payload = data.encode("utf-8")
     with _parent(root, parts[:-1]) as (directory, dir_fd):
         target = directory / parts[-1]
         exists = _existing_file(target, expected, dir_fd)
@@ -90,6 +96,8 @@ def write_file_atomic(
                 os.fsync(stream.fileno())
             if before_publish is not None:
                 before_publish()
+            if authorize_path is not None:
+                authorize_path(str(expected))
             if dir_fd is not None and os.readlink(f"/proc/self/fd/{dir_fd}") != str(
                 expected.parent
             ):

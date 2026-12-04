@@ -15,12 +15,14 @@ from utf.thirsty_lang.text_tools import (
     WHITE_SPACE,
 )
 from utf.thirsty_lang.time_tools import TIME_MODULE
+from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
 NODE_MODULES = (
     DECIMAL_MODULE,
     TIME_MODULE,
     TEXT_MODULE,
     RANGE_MODULE,
+    UNFOLD_MODULE,
     "thirst::collections",
     "thirst::json",
     *(module for module, _ in READ_TARGETS.values()),

@@ -22,6 +22,7 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_write,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
+from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, unfold
 
 # Module cache: store resolved modules by import path
 ModuleCache: dict[str, object] = {}
@@ -103,6 +104,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 # Runtime wrappers retain execution restrictions for those callback paths.
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     RANGE_MODULE: frozenset({"between"}),
+    UNFOLD_MODULE: frozenset({"unfold"}),
     decimal_value.MODULE: frozenset(
         {"parse", "from_int", "to_int", "divide", "quantize", "format"}
     ),
@@ -358,14 +360,23 @@ def _make_reservoir_module() -> dict:
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
     from utf.thirsty_lang.file_output import write_file_atomic
+    from utf.thirsty_lang.js_input import file_path_string, open_canonical_input
 
-    def read_file(path: str, max_bytes: int | None = None) -> str:
+    def read_file(
+        path: str, max_bytes: int | None = None, *, confined_path: str | None = None
+    ) -> str:
         """Read UTF-8 text, optionally bounding bytes before allocation/parsing."""
+        path = file_path_string(path)
         if max_bytes is not None and (
             type(max_bytes) is not int or not 0 <= max_bytes <= 64 * 1024 * 1024
         ):
             raise ValueError("max_bytes must be an integer from 0 to 67108864")
-        with open(path, "rb") as f:
+        reader = (
+            open_canonical_input(confined_path)
+            if confined_path is not None
+            else open(path, "rb")
+        )
+        with reader as f:
             data = f.read() if max_bytes is None else f.read(max_bytes + 1)
         if max_bytes is not None and len(data) > max_bytes:
             raise ValueError("read_file input exceeds max_bytes")
@@ -1613,6 +1624,7 @@ def _make_toml_module() -> dict:
 
 STDLIB_MODULES = {
     RANGE_MODULE: lambda: {"between": RangeValue},
+    UNFOLD_MODULE: lambda: {"unfold": unfold},
     decimal_value.MODULE: decimal_value.exports,
     text_tools.TEXT_MODULE: _make_text_module,
     "thirst::time": _make_time_module,
@@ -1772,6 +1784,18 @@ class LockedImports:
             raise ImportError(
                 "Lockfile integrity check failed: bundled runtime changed"
             )
+
+
+def read_guarded_source(path: Path, expected_digest: str | None) -> str:
+    """Read one authorized source and check its bytes against the lock digest."""
+    from utf.thirsty_lang.js_input import open_canonical_input
+    from utf.thirsty_lang.package_manager import content_integrity
+
+    with open_canonical_input(str(path)) as stream:
+        content = stream.read()
+    if expected_digest is not None and content_integrity(content) != expected_digest:
+        raise ImportError(f"Lockfile integrity check failed: '{path.name}' changed")
+    return content.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def check_lock_integrity(dep_name: str, dep_version: str, lock: dict) -> bool:

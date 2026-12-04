@@ -189,6 +189,16 @@ class ExecutionDomain:
         if run is not None:
             run.check(step=step)
 
+    def remaining_steps(self) -> int | None:
+        """Read the current logical run's unspent step allowance."""
+        run = _CURRENT_RUN.get()
+        if run is None:
+            return None
+        run.check()
+        if run.max_steps is None:
+            return None
+        return max(0, run.max_steps - run.steps)
+
     def cancel(self) -> bool:
         """Signal the active logical run. No running host operation is killed."""
         with _STATE_LOCK:

@@ -538,12 +538,42 @@ support and deterministic replay of live inputs remain separate work.
 a replayable iterator source for loops and both comprehension forms on the
 reference and governed Node hosts. The bounds are typed and immutable, the
 import is governed, and all advances share the execution budget. Guest-
-defined iterator protocols and generator functions remain open.
+defined iterator protocols remain open.
+
+[Lazy producers](GENERAL_PURPOSE_LANGUAGE.md#lazy-producers-with-thirstiter)
+let a guest supply a step function and state to loops and comprehensions on
+both hosts. Creation and early exit do not prefetch. Each pull preserves
+creator, definer, and consumer restrictions, including `sip` admission and
+the execution budget. `Unfold[T]` checks yielded items before delivery
+and provides the item type to loops and comprehensions. The contract follows
+aliases without prefetching or weakening pre-existing mutable constraints.
+Named [generator functions](GENERAL_PURPOSE_LANGUAGE.md#suspended-generator-functions)
+now supply suspended bodies with `glass*` and `yield` on both hosts. They
+reuse `Unfold[T]` delivery checks and run each resumption under the active
+limits and effect restrictions. Both hosts close entered generator cleanup
+frames on ordinary traversal exit. A terminal denial or stop prevents the
+remaining guest finalizers from running. A general iterator protocol and
+anonymous and fountain generator forms remain open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause
 refill updates run after cleanup on continue. The transfer cannot be caught as an
 ordinary error, and a denied effect or exhausted budget prevents the update.
+
+[Counted repetition](GENERAL_PURPOSE_LANGUAGE.md#repeating-a-block-with-times)
+runs the existing times statement through governed Node. A single evaluation
+determines the count. Both hosts meter iteration and preserve effect denials,
+cleanup, and transfers. Portable count conversion includes Unicode decimal
+text without adding a broker operation.
+
+[Governed standard input](GENERAL_PURPOSE_LANGUAGE.md#reading-standard-input-with-sip)
+lets the reference and Node launchers read bounded UTF-8 lines from redirected
+stdin. Each line requires an independent TARL admission. Both launchers leave
+unadmitted pipe bytes unread, including after an earlier allowed line.
+Both launchers can interrupt a blocked pipe read at the run deadline, even
+when another reader took the available input. The reference launcher bounds
+each admitted reader by the remaining step allowance and reaps it when the
+run stops.
 
 ## Distinctive security features worth pursuing
 
@@ -594,7 +624,11 @@ required audit under failure and OS isolation remain open.
 
 | Issue | Classification | Next concrete work |
 |---|---|---|
-| File path check/open races against a concurrent hostile filesystem writer | Requires separate follow-up work | Implement descriptor/handle-relative no-follow opens per OS; deterministic race fixtures; state the OS-specific boundary before a confinement claim. |
+| Guarded reference reads opened a separate path after policy authorization | Fixed in local development | `thirsty run --path-guard-root DIR` and embedded guards bind `thirst::fs.read_file` to one canonical name across governing frames. Linux and Windows open the regular file through held handles. See `test_confined_file_read.py`. |
+| Guarded reference atomic writes could authorize a different path than they published | Fixed in local development | Both authority checks use the absolute path selected before staging. `test_file_output.py` covers an intervening working-directory change and terminal denial after staging. |
+| Guarded reference source imports could reopen a resolved name after policy approval | Fixed in local development | The importer uses a held regular-file open and checks one captured byte sequence against every active lock. See `test_guarded_source_import.py` for transitive imports, exact-path policy, and changed or conflicting source digests. |
+| Path check and dispatch for other reference filesystem operations | Requires separate follow-up work | Carry the approved path into the legacy writer, metadata, and directory mutations where the operation supports it. |
+| Inferred mixed-action TARL schemas require `within_root` even on requests that have no path | Requires separate follow-up work | Specify how to express this field as optional without widening current policy decisions. The guarded read example matches a canonical `target`. |
 | Runtime loops, arbitrary allocations, thread pools, DNS/total HTTP elapsed time, and subprocess descendants lack one global execution budget | Requires separate follow-up work | M4 cancellation/resource-accounting API, bounded adapters, process-isolated hostile workload tests. HTTP/process/network/Shadow limits are local, not whole-runtime containment. |
 | Guest writes through aliases of annotated native collections | Fixed for supported reference-interpreter writes in 0.9.1 | The runtime checks annotated elements, keys and values before mutation, including across guest calls and optional wrappers. Direct host mutation is a trusted embedding operation. Portable targets still need conformance tests. |
 | Named functions accepted wrong scalar or nominal types through dynamic calls | Fixed in local development | Reference and governed Node validate supported declared types after argument assembly and after finalizers, even through Any. Reference entry and exit predicates only see checked values. Fountain constructor inputs are checked before field initializers run. |

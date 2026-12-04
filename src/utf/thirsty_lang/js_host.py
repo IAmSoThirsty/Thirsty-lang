@@ -7,8 +7,15 @@ import sys
 from pathlib import Path
 
 from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.js_generators import (
+    GENERATOR_ITEM_CHECK,
+    GENERATOR_ITERATION,
+    GENERATOR_RUNTIME,
+    GENERATOR_TERMINAL_HOOKS,
+)
 from utf.thirsty_lang.js_input import INPUT_LIMIT
 from utf.thirsty_lang.js_process import run_with_deadline
+from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
     JSON_INTEGER_DIGITS,
@@ -19,7 +26,17 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_RUNTIME,
     RANGE_TAG,
 )
+from utf.thirsty_lang.js_unfold import (
+    UNFOLD_CONTRACT,
+    UNFOLD_DISPLAY,
+    UNFOLD_ITEM_CHECK,
+    UNFOLD_ITERATION,
+    UNFOLD_REFINEMENT,
+    UNFOLD_RUNTIME,
+    UNFOLD_TAG,
+)
 from utf.thirsty_lang.typesys import (
+    AnyType,
     DictType,
     EnumType,
     QuenchedType,
@@ -29,6 +46,7 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     Type,
+    UnfoldType,
     UnknownTypeName,
     type_from_name,
 )
@@ -64,6 +82,10 @@ def collection_contract(
     def encode(descriptor: Type) -> _CollectionContract | str:
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
+        if isinstance(descriptor, UnfoldType):
+            if not isinstance(descriptor.item_type, AnyType):
+                return ("Unfold", encode(descriptor.item_type))
+            return ("Nominal", UNFOLD_TAG)
         if isinstance(descriptor, (EnumType, StructType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
             if tag is None:
@@ -91,7 +113,11 @@ def collection_contract(
     except UnknownTypeName as exc:
         raise ValueError(unsupported) from exc
     contract = encode(descriptor)
-    if field or contract in ("Decimal", ("Nominal", RANGE_TAG)):
+    if field or contract in (
+        "Decimal",
+        ("Nominal", RANGE_TAG),
+        ("Nominal", UNFOLD_TAG),
+    ):
         return contract
     # The reference runtime checks collection and Decimal bindings. Other
     # scalar field checks are performed at construction and mutation.
@@ -109,23 +135,49 @@ def bind_expression(
 
 
 def host_prelude(
-    policy: str, *, pure: bool = False, strict: bool = False, ranges: bool = False
+    policy: str,
+    *,
+    pure: bool = False,
+    strict: bool = False,
+    ranges: bool = False,
+    unfolds: bool = False,
+    typed_unfolds: bool = False,
+    generators: bool = False,
 ) -> str:
     from utf.thirsty_lang.js_policy import validate_js_policy
 
     validate_js_policy(policy)
+    host = _NODE_HOST
+    for marker, hook in GENERATOR_TERMINAL_HOOKS.items():
+        host = host.replace(marker, hook if generators else "")
     return (
         f"const __policy = {json.dumps(policy)};\n"
         f"const __inputLimit = {INPUT_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
-        + _NODE_HOST.replace(
-            "/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else ""
+        + host.replace("/*__RANGE_ITERATION__*/", RANGE_ITERATION if ranges else "")
+        .replace("/*__UNFOLD_ITERATION__*/", UNFOLD_ITERATION if unfolds else "")
+        .replace("/*__UNFOLD_DISPLAY__*/", UNFOLD_DISPLAY if unfolds else "")
+        .replace(
+            "/*__GENERATOR_ITERATION__*/", GENERATOR_ITERATION if generators else ""
+        )
+        .replace(
+            "/*__GENERATOR_ITEM_CHECK__*/",
+            GENERATOR_ITEM_CHECK if typed_unfolds else "",
+        )
+        .replace("/*__UNFOLD_CONTRACT__*/", UNFOLD_CONTRACT if typed_unfolds else "")
+        .replace(
+            "/*__UNFOLD_ITEM_CHECK__*/", UNFOLD_ITEM_CHECK if typed_unfolds else ""
+        )
+        .replace(
+            "/*__UNFOLD_REFINEMENT__*/", UNFOLD_REFINEMENT if typed_unfolds else ""
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
         + (RANGE_RUNTIME if ranges else "")
+        + (UNFOLD_RUNTIME if unfolds else "")
+        + (GENERATOR_RUNTIME if generators else "")
     )
 
 
@@ -150,6 +202,8 @@ def launch_verified(
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
+    if uses_stdin(expected):
+        return launch_with_stdin(node, code, env, limits.timeout_seconds)
     return run_with_deadline(
         [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
     )
@@ -255,10 +309,10 @@ const __thrownValues = new WeakMap();
 function __failTerminal(message, status = 1, executionStop = false) {
   const error = Object.assign(new Error(message), {status, executionStop});
   __terminalErrors.add(error);
-  throw error;
+/*__GENERATOR_RECORD_TERMINAL__*/  throw error;
 }
 function __isTerminal(error) {
-  return __terminalErrors.has(error);
+/*__GENERATOR_IS_TERMINAL__*/  return __terminalErrors.has(error);
 }
 function __raiseGuest(value) {
   const error = new Error(__display(value));
@@ -299,7 +353,7 @@ function __importSource(module, evaluate) {
   return evaluate();
 }
 function __broker(op, fields = {}) {
-  if (!__python || !__authority || !__authority.trim()) {
+/*__GENERATOR_REQUIRE_LIVE__*/  if (!__python || !__authority || !__authority.trim()) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
@@ -394,7 +448,7 @@ function __contractName(contract) {
 function __refine(previous, required, loc) {
   if (previous === 'Any') return required;
   if (required === 'Any' || previous === required) return previous;
-  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
+/*__UNFOLD_REFINEMENT__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
     if (previous[0] === 'Result') {
       const error = __refine(previous[2], required[2], loc);
@@ -425,7 +479,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-    const list = expected[0] === 'Reservoir';
+/*__UNFOLD_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }
@@ -494,7 +548,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -720,10 +774,10 @@ function __stop(reason, loc) {
   __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
 }
 function __step(loc) {
-  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
+/*__GENERATOR_REQUIRE_LIVE__*/  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
-/*__RANGE_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
+/*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;

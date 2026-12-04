@@ -565,12 +565,118 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Lazy producers with `thirst::iter`
+
+Call `iter.unfold(initial_state, step)` to create an `Unfold` value.
+A traversal calls `step(state)` only when the next item is needed. Return
+`[item, next_state]` to yield one item, or return `none` to end the traversal.
+A returned list can contain `none` as its item. Other return shapes raise
+an ordinary execution error.
+
+```thirsty
+import "thirst::iter" as iter
+
+glass step(n: Int) effects [] {
+    thirsty (n == 4) { return none }
+    return [n * n, n + 1]
+}
+
+drink squares: Unfold[Int] = iter.unfold(0, step)
+pour [square for square in squares thirsty square > 0]
+```
+
+This prints `[1, 4, 9]` on the reference and governed Node hosts. Grant
+`import thirst::iter` and `write stdout` to run the example. Either
+comprehension form or a `for` loop can consume the producer. Construction
+performs no pulls, and leaving a loop early stops further pulls. Each
+traversal starts with the same initial value, retaining references to mutable
+state. A callback that mutates captured values can give a different result on
+a later traversal. The producer retains its current state during traversal.
+A comprehension still stores its result.
+
+Each pull calls an ordinary guest function under the restrictions captured
+where the producer was made and where the function was defined, together
+with the consumer's restrictions. It consumes the active run's execution
+budget. Effects in the callback require the same authorization as a direct
+call. For example, a callback that uses `sip` requires `read stdin` for each
+line it requests. A budget stop or policy denial remains terminal.
+
+`Unfold[T]` gives loop and comprehension bindings an item type. The host
+checks each produced item before the loop body, filter, or projection can
+see it. Binding the annotation makes zero pulls. Initial and next state
+retain their normal dynamic semantics. A bad item raises an ordinary error
+after the step has run. Effects the step already completed remain in effect.
+
+The item contract follows the producer's identity through aliases, including
+aliases created before the annotation or held as `Any`. The bare `Unfold`
+and `Unfold[Any]` spellings check producer identity and leave existing item
+contracts in force. Incompatible concrete contracts on the same producer
+are refused without changing its prior contract. A yielded mutable item,
+such as a `Reservoir[Int]`, retains its usual write checks through aliases.
+
+## Suspended generator functions
+
+Declare a generator with `glass*`. Calling it binds arguments and creates
+an `Unfold` producer. Its body runs when a loop or comprehension requests
+an item. `yield` delivers that item and pauses the body at the same location.
+The next request resumes the body with its local variables intact. Reaching
+the end or using `return;` finishes the traversal.
+
+```thirsty
+drink mut closed = 0
+glass* squares(count: Int = 4) -> Unfold[Int] effects [] {
+    drink mut n = 0
+    cleanup {
+        refill (n < count) {
+            yield n * n
+            n = n + 1
+        }
+    } finally {
+        closed = closed + 1
+    }
+}
+
+drink values = squares()
+for value in values { break }
+pour closed
+pour [value for value in values thirsty value > 0]
+pour closed
+```
+
+With `write stdout` allowed, this prints `1`, `[1, 4, 9]`, and `2` on
+separate lines on both hosts. Each traversal runs the finalizer once.
+A new traversal starts with fresh body locals and the
+same bound arguments and lexical references. Breaking a loop discards that
+traversal. The body runs only as far as needed for the items requested.
+An `Unfold[T]` annotation checks every delivered item, including dynamic
+values, and the checker carries `T` into the consumer.
+
+Each resumption uses the current run's limits and the combined restrictions
+of the defining scope, the call that created the producer and the consumer.
+Ordinary `spillage` handlers can continue after a recoverable failure.
+A `cleanup` body can suspend across yields. Reaching the end of the body,
+leaving the traversal with `break` or `return`, and ordinary errors all
+run entered finalizers from the inside out. `continue` in the consuming loop
+keeps the traversal open. A finalizer runs under the same live limits and
+effect restrictions as a pull. During close, ordinary finalizer failures
+unwind through the entered finalizers and reach the consumer. Recovery
+handlers inside an active finalizer still work. If the consumer and finalizer
+both raise ordinary errors during close, the consumer's error reaches its
+handler.
+
+A policy denial or execution stop ends the traversal and skips remaining
+guest finalizers. A terminal failure during close also takes precedence over
+an ordinary error that was already being handled. A finalizer cannot yield.
+A finalizer entered across suspension can use its own loops and cannot
+transfer control to an enclosing loop. Generator declarations support
+named functions, regular parameters and defaults, and effect bounds.
+Anonymous generators and fountain generator methods remain future work.
+
 ## Leaving or skipping a loop
 
 Use `break` to leave the innermost loop, or `continue` to advance to
 its next iteration. Both work in `for`, iterator-style `refill`, and
-condition-style `refill` on the reference and governed Node hosts.
-The reference host also supports them in `times`.
+condition-style `refill`, and `times` on the reference and governed Node hosts.
 
 ```thirsty
 import "thirst::range" as ranges
@@ -597,6 +703,74 @@ a completed update supplies the iteration's implicit result.
 The words are contextual. For example, `pour break` still reads a
 binding named `break`, and a standalone reference can use `(break)`.
 A semicolon after a transfer keeps it separate from a following expression.
+
+
+## Repeating a block with `times`
+
+```thirsty
+drink mut copies = 0
+times "+٣" {
+    copies = copies + 1
+}
+pour copies
+```
+
+This prints `3` on both hosts. The count expression is evaluated once
+before the body. A positive count repeats the block that many times.
+Zero and negative counts skip the body. Each iteration counts against the
+execution budget, including empty bodies and iterations that continue.
+
+The reference count conversion is preserved for portable scalar values.
+Integers retain their full precision, finite floats truncate toward zero,
+and booleans count as one or zero. Text accepts an optional sign and
+decimal digits, with single underscores between digits. Text may use Unicode
+decimal digits and enclosing whitespace. Byte sequences use ASCII digits and
+whitespace. An invalid count raises an ordinary error before entering the body.
+Governed Node embeds the compiler's Unicode decimal table and Python integer
+text limit and charges decoding work to the step budget.
+
+A `break` exits the repeat loop, and a `continue` uses up that iteration.
+Normal cleanup runs before the transfer. An effect denied while evaluating the
+count stops execution before the body and bypasses guest recovery and cleanup.
+
+
+## Reading standard input with `sip`
+
+Use `sip` to read one line into a mutable text binding. The reference
+and governed Node launchers support the same UTF-8 pipe and file inputs.
+
+```thirsty
+drink mut message: String
+sip message
+pour message
+```
+
+With a line containing `ready`, this prints `ready`. A host-selected
+TARL policy can allow `read stdin` and `write stdout` independently.
+Both launchers authorize each line before reading any of its bytes. If a
+later read is refused, its line remains in the input stream. A function
+with explicit effects must include `read "stdin"` to perform the read.
+A denial bypasses guest handlers and finalizers.
+
+For redirected input, the launchers accept LF, CRLF, and a final line without
+a terminator. They read up to 65,536 bytes before the LF, counting a CR
+toward the limit. An oversized line disables further reads in the same run.
+Malformed UTF-8 and exhausted input are ordinary errors. A failed read leaves
+the destination binding intact.
+
+Both launchers can stop a blocked redirected pipe read at the run deadline.
+The reference launcher starts a short-lived reader for each admitted line,
+caps its read attempts by the remaining step allowance, and terminates and
+reaps it on deadline or cancellation. The Node launcher enforces its deadline
+at the process level. Concurrent readers can still split a line between them.
+Bytes consumed before a stop are lost to the pipe. The reference REPL,
+terminal and embedding APIs use their normal host input behavior.
+
+For a Node artifact that contains `sip`, the launcher publishes an
+exact copy of the verified program inside a private directory after setting
+up process containment. The child verifies the copy before running it.
+The OS input stream supplies the lines, and the policy subprocess
+authorizes them without receiving their contents.
 
 
 ## A complete report application
@@ -637,6 +811,38 @@ permitted read target. `--authority report-reader` is a self-asserted tag for
 this local demonstration; authenticated identity requires signed credentials
 and hardened configuration. The example's data-validation and policy limits
 are not an OS memory sandbox.
+
+## Guarded file reads
+
+Save this program as `report.thirsty` and place a UTF-8 file at
+`inputs/report.txt` in the working directory.
+
+```thirsty
+import "thirst::fs" as files
+pour files.read_file("inputs/report.txt", 1048576)
+```
+
+In `report.tarl`, allow `import` on `thirst::fs`, `write` on `stdout`, and
+`read` on the canonical absolute path of `inputs/report.txt`. Use the exact
+canonical path as the read target, with quotes and backslashes escaped for
+TARL. Run the reference host with the directory containing the approved input.
+
+```sh
+thirsty run report.thirsty --policy report.tarl --path-guard-root inputs
+```
+
+Repeat `--path-guard-root` to allow more than one existing directory. When
+the path guard applies, the broker authorizes the same canonical path across
+all guarded frames. On Linux and Windows, `read_file` then opens that name
+through held directory handles, refuses links during the open, and reads the
+regular file through its held handle. The example caps the input at 1 MiB.
+Concurrent writers can still change the file's contents. Atomic output uses a
+held parent directory. The remaining reference filesystem operations use the
+path guard's canonical check before dispatch.
+
+For a mixed-action policy with an automatically derived context schema,
+use the canonical `target` condition above. Referencing `within_root` makes
+that field required even for operations like imports that do not supply it.
 
 ## Network operations
 
@@ -1335,6 +1541,22 @@ A governed CLI run requires `import thirst::fs` and a `write` rule for the
 specific target. For example, `thirst::fs.write_file_atomic:results/report.txt`
 grants the named output when used as the exact `target` in an allow rule.
 Pure scopes refuse the operation, including through a callback or alias.
+
+This program writes one report to an existing `results` directory.
+
+```thirsty
+import "thirst::fs" as fs
+fs.write_file_atomic("results/report.txt", "verified report")
+```
+
+For `thirsty run save.thirsty --policy save.tarl --path-guard-root results`,
+put the canonical absolute destination in the policy's `write` rule. The
+reference host fixes the absolute destination before the first policy decision
+and checks the same destination again before publication. A change to the
+working directory during a policy callback cannot change the destination.
+Reference runs without a root guard and governed Node use the
+operation-prefixed policy target shown above.
+
 The host stages and syncs the new bytes in the containing directory before
 performing a single publication. A denied or cancelled operation before
 publication leaves an existing destination intact. Concurrent creators cannot
@@ -1361,6 +1583,40 @@ collection type. Mutable constructor variables remain callable.
 Struct fields support scalar types, nominal types, and the governed Node
 list and string-keyed dictionary contracts. Select individual fields
 for portable output or JSON.
+
+### Guarded local source imports on the reference host
+
+Save this entry file as `main.thirsty`.
+
+```thirsty
+import "modules/calculation.thirsty" as calculation
+pour calculation.answer()
+```
+
+Save this module as `modules/calculation.thirsty`.
+
+```thirsty
+glass answer() -> Int { return 42 }
+```
+
+In `imports.tarl`, allow `import` with the canonical absolute path to
+`modules/calculation.thirsty` as the exact `target`, and allow `write`
+on `stdout`. Run from the project directory.
+
+```sh
+thirsty run main.thirsty --policy imports.tarl --path-guard-root modules
+```
+
+Relative imports are resolved from the importing source file. On Linux and
+Windows, a guarded import opens the authorized canonical path through held
+handles and reads a regular file. Each active guard must allow the same name.
+Each active lock must list that name and agree on its digest before it opens.
+With `--locked`, the reference loader hashes the captured bytes before
+decoding and parsing. Custom lock contexts in an embedded host must provide
+`source_integrity(path)` for a guarded import. The loader checks live
+authorization after those callbacks return. Nested imports and exported
+functions retain the caller’s governance. The launcher opens the
+command-line entry file.
 
 ### Local source modules on governed Node
 

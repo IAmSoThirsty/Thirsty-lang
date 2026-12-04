@@ -345,6 +345,11 @@ class ReturnStmt(Stmt):
 
 
 @dataclass
+class YieldStmt(Stmt):
+    value: Expr
+
+
+@dataclass
 class PourStmt(Stmt):
     """Output/print statement."""
 
@@ -430,6 +435,11 @@ class FunctionDecl(Stmt):
     body: Stmt
     effects: tuple[Effect, ...] | None = None
     defaults: tuple[Expr, ...] = ()
+
+
+@dataclass
+class GeneratorDecl(FunctionDecl):
+    """A named function whose body advances when its result is traversed."""
 
 
 @dataclass

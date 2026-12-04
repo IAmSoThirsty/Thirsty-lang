@@ -32,6 +32,7 @@ from utf.thirsty_lang.ast import (
     FloodExpr,
     ForStmt,
     FunctionDecl,
+    GeneratorDecl,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -70,6 +71,7 @@ from utf.thirsty_lang.ast import (
     UnaryOp,
     VariableDecl,
     WhileStmt,
+    YieldStmt,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
@@ -105,6 +107,7 @@ class Parser:
         self.tokens = tokens
         self.current = 0
         self._loop_depth = 0
+        self._generator_body = False
         self.errors: list[Diagnostic] = [
             error for token in tokens for error in token.lexical_errors
         ]
@@ -259,6 +262,15 @@ class Parser:
     def _parse_statement(self) -> object | None:
         t = self._peek().type
 
+        if (
+            self._generator_body
+            and t == TokenType.IDENTIFIER
+            and self._peek().lexeme == "yield"
+        ):
+            start = self._advance()
+            value = self._parse_expr()
+            self._match(TokenType.SEMICOLON)
+            return YieldStmt(value=value, span=self._span(start))
         if t == TokenType.DRINK:
             return self._parse_variable_decl()
         elif t == TokenType.LET:
@@ -333,10 +345,15 @@ class Parser:
         )
         return ExprStmt(expr=expr, span=self._span(start))
 
-    def _parse_block(self, *, loop_depth: int | None = None) -> BlockStmt:
+    def _parse_block(
+        self, *, loop_depth: int | None = None, generator: bool | None = None
+    ) -> BlockStmt:
         previous = self._loop_depth
+        previous_generator = self._generator_body
         if loop_depth is not None:
             self._loop_depth = loop_depth
+        if generator is not None:
+            self._generator_body = generator
         try:
             start = self._advance()  # consume {
             stmts = []
@@ -350,6 +367,7 @@ class Parser:
             return BlockStmt(statements=stmts, span=self._span(start))
         finally:
             self._loop_depth = previous
+            self._generator_body = previous_generator
 
     def _parse_variable_decl(self) -> VariableDecl:
         start = self._advance()  # drink
@@ -594,6 +612,7 @@ class Parser:
 
     def _parse_function_decl(self) -> FunctionDecl | GovernedFunctionDecl:
         start = self._advance()  # glass
+        generator = self._match(TokenType.STAR)
         name_token = self._expect(
             TokenType.IDENTIFIER, "E901", detail="Expected function name after 'glass'"
         )
@@ -610,8 +629,15 @@ class Parser:
             expr = self._parse_expr()
             text = self._annotation_text(c_start, self.current)
             clauses[kind] = (expr, text)
-        body = self._parse_block(loop_depth=0)
+        body = self._parse_block(loop_depth=0, generator=generator)
         if clauses:
+            if generator:
+                self.errors.append(
+                    make_error(
+                        "E901", span=self._span(start),
+                        detail="Generator declarations support effects clauses only",
+                    )
+                )
             req = clauses.get(TokenType.REQUIRES, (None, None))
             ens = clauses.get(TokenType.ENSURES, (None, None))
             inv = clauses.get(TokenType.INVARIANT, (None, None))
@@ -630,7 +656,8 @@ class Parser:
                 defaults=defaults,
                 span=self._span(start),
             )
-        return FunctionDecl(
+        declaration = GeneratorDecl if generator else FunctionDecl
+        return declaration(
             name=name_token.lexeme,
             params=params,
             return_type=return_type,
@@ -659,7 +686,15 @@ class Parser:
         methods = []
         while not self._check(TokenType.RBRACE) and not self._is_at_end():
             if self._check(TokenType.GLASS):
-                methods.append(self._parse_function_decl())
+                method = self._parse_function_decl()
+                if isinstance(method, GeneratorDecl):
+                    self.errors.append(
+                        make_error(
+                            "E901", span=method.span,
+                            detail="Declare generators as named functions outside fountains",
+                        )
+                    )
+                methods.append(method)
             elif self._check(TokenType.DRINK) or self._check(TokenType.IDENTIFIER):
                 # field: [drink [mut]] name [: type] [= default]
                 self._match(TokenType.DRINK)
@@ -801,7 +836,7 @@ class Parser:
             TokenType.IDENTIFIER, "E901", detail="Expected morph name"
         )
         params, defaults = self._parse_params(allow_defaults=True)
-        body = self._parse_block(loop_depth=0)
+        body = self._parse_block(loop_depth=0, generator=False)
         return MorphDef(
             name=name_token.lexeme,
             params=params,
@@ -1264,7 +1299,7 @@ class Parser:
         return_type = None
         if self._match(TokenType.ARROW):
             return_type = self._parse_type_name()
-        body = self._parse_block(loop_depth=0)
+        body = self._parse_block(loop_depth=0, generator=False)
         return LambdaExpr(
             params=params,
             body=body,

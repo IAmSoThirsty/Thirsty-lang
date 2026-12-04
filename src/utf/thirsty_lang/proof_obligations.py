@@ -24,6 +24,7 @@ from utf.thirsty_lang.ast import (
     CallExpr,
     ClassDecl,
     FunctionDecl,
+    GeneratorDecl,
     GovernedFunctionDecl,
     Identifier,
     ImportStmt,
@@ -815,6 +816,9 @@ def _function_info(
         "return_type": stmt.return_type,
         "governed": isinstance(stmt, GovernedFunctionDecl),
     }
+    if isinstance(stmt, GeneratorDecl):
+        info["generator"] = True
+        info["return_type"] = stmt.return_type or "Unfold"
     if stmt.defaults:
         info["defaulted_parameters"] = [
             name for name, _ in stmt.params[-len(stmt.defaults) :]

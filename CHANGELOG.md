@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.6] - 2026-12-04
+
+Development commits 41–50 after 0.9.1, ending at `68c8e80bc5fd78d8efb9bbd9054e321ca2e36343`. Local release tag `pypi-v0.9.6`.
+
+- Port times loops to governed Node (`acf30eb92799`)
+- Add governed standard input (`6f417808d250`)
+- Interrupt blocked reference stdin pipe reads (`d90b3391fdf9`)
+- Add governed lazy producers to both hosts (`21319364427c`)
+- Enforce typed lazy producer items on both hosts (`078c84f63dad`)
+- Add suspended governed generator bodies (`f2d554577573`)
+- Close suspended generators under live governance (`5e2389e3831b`)
+- Bind guarded reads to the authorized file name (`3625825171e3`)
+- Bind atomic output authorization to its destination (`b00d4b11d1b6`)
+- Open guarded imports through their authorized source path (`68c8e80bc5fd`)
+
 ## [0.9.5] - 2026-12-04
 
 Development commits 31–40 after 0.9.1, ending at `29847b2aca1804fd169e641ddddc11ea01eeff0f`. Local release tag `pypi-v0.9.5`.

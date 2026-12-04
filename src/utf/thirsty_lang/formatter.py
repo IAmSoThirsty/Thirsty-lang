@@ -30,6 +30,7 @@ from utf.thirsty_lang.ast import (
     FloodExpr,
     ForStmt,
     FunctionDecl,
+    GeneratorDecl,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -68,6 +69,7 @@ from utf.thirsty_lang.ast import (
     UnaryOp,
     VariableDecl,
     WhileStmt,
+    YieldStmt,
 )
 from utf.thirsty_lang.effect_bounds import format_effects
 from utf.thirsty_lang.token import TokenType
@@ -90,7 +92,12 @@ def format_program(node: Program) -> str:
 def _format_statements(statements: list, indent: int) -> list[str]:
     """Keep statement boundaries when newlines alone cannot terminate an expr."""
     parts = [format_stmt(stmt, indent) for stmt in statements]
-    for index, stmt in enumerate(statements[:-1]):
+    for index, stmt in enumerate(statements):
+        if isinstance(stmt, ReturnStmt) and stmt.value is None:
+            parts[index] = parts[index].rstrip() + ";"
+            continue
+        if index + 1 == len(parts):
+            break
         # '[' and '(' can continue an expression as indexing/calling; '-' can
         # become subtraction. Only statement forms that consume a terminator
         # may receive one (direct cascade/block forms do not).
@@ -104,6 +111,7 @@ def _format_statements(statements: list, indent: int) -> list[str]:
                 PourStmt,
                 SipStmt,
                 ThrowStmt,
+                YieldStmt,
             ),
         ) and parts[index + 1].lstrip().startswith(("[", "(", "-")):
             parts[index] += ";"
@@ -135,7 +143,8 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
             if isinstance(node.body, BlockStmt)
             else format_stmt(node.body, indent + 1)
         )
-        return f"{prefix}glass {node.name}({params}){ret}{format_effects(node.effects)} {{\n{body}\n{prefix}}}"
+        keyword = "glass*" if isinstance(node, GeneratorDecl) else "glass"
+        return f"{prefix}{keyword} {node.name}({params}){ret}{format_effects(node.effects)} {{\n{body}\n{prefix}}}"
 
     elif isinstance(node, ClassDecl):
         methods = "\n".join(format_stmt(m, indent + 1) for m in node.methods)
@@ -218,6 +227,9 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
     elif isinstance(node, ReturnStmt):
         val = format_expr(node.value, 0) if node.value else ""
         return f"{prefix}return {val}"
+
+    elif isinstance(node, YieldStmt):
+        return f"{prefix}yield {format_expr(node.value, 0)}"
 
     elif isinstance(node, PourStmt):
         val = format_expr(node.value, 0)
