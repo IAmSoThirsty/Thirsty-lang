@@ -151,6 +151,7 @@ evaluation before callable entry; these guards do not undo their effects.
 | Exact finite `float` | Preserve the JSON number; reject NaN and infinities. |
 | Exact native `list` | Ordered array of recursively projected nodes. |
 | Exact native `dict` with string keys | Preserve the JSON dictionary, recursively project values, and reject reserved native-marker key segments. Existing TARL dotted-path rules still apply. |
+| Exact immutable `Bytes` | Native metadata with `kind: "bytes"` and `name: "Bytes"`. The sibling fields are `byte_length` as an integer and `sha256` as exactly 64 lowercase hexadecimal characters. |
 | Registered `StructInstance` | Native metadata with `kind: "struct"` and a `fields` object containing every declared field. |
 | Registered `FountainInstance` | Same fields-only form with `kind: "fountain"`; include every declared field. |
 | Registered native enum member | Native metadata with `kind: "enum"` and a literal `variant` member instead of `fields`. |
@@ -164,9 +165,18 @@ cannot substitute for nominal identity.
 This preserves TARL's JSON contract: dotted keys normalize into nested paths;
 ambiguous forms, malformed/empty paths, reserved `__tarl_` path segments, and
 non-string object keys still deny. It does not give general-purpose dictionaries
-literal-key semantics at policy boundaries. Tuples, bytes, sets, exceptions,
+literal-key semantics at policy boundaries. Tuples, sets, exceptions,
 callable values, and foreign objects are outside this profile; extending them
 requires explicit representation and conformance tests.
+
+The binary digest commits to the exact octets without encoding or copying
+them into the policy context. The reserved marker identifies an intrinsic
+value with no declaration or scope token. The verified Node runtime computes
+the digest and the private broker validates the envelope and cumulative
+claimed length. Dotted-path normalization may confirm an equivalent field
+value and denies any new field under the binary envelope. The digest can
+reveal repeated values and can be evaluated against guessed inputs. Admission
+still requires a matching TARL rule.
 
 Read native fields from the interpreter's declared storage layout in declaration
 order. Reject missing, extra, duplicate, or malformed fields rather than
@@ -233,6 +243,7 @@ The selected first-profile limits are:
 | Maximum depth: 32 | The root context is depth 0; each nested value increases depth by one, including generated native envelopes. |
 | Maximum nodes: 10,000 | Count every value/container and every object key, including generated native metadata and each repeated alias expansion. |
 | Maximum aggregate UTF-8: 1,048,576 bytes | Count the UTF-8 bytes of every string value and object key, including generated metadata. Excludes JSON syntax and integer decimal text; the encoded JSON can exceed 1 MiB. |
+| Maximum aggregate binary: 1,048,576 bytes | Count the original lengths of immutable binary values in each snapshot, including repeated aliases. On exit the arguments and result share the same budget. |
 | Maximum integer magnitude: 4,096 bits | Reject integers whose magnitude needs more than 4,096 bits before converting them to text. |
 
 Enforce the limits while traversing/encoding, before an unbounded intermediate

@@ -223,7 +223,7 @@ def test_final_credential_callback_cannot_mutate_authorized_values(
 
 
 @pytest.mark.parametrize("optimization", range(4))
-@pytest.mark.parametrize("host_value", [(7,), b"value", object(), lambda: 7])
+@pytest.mark.parametrize("host_value", [(7,), bytearray(b"value"), object(), lambda: 7])
 @pytest.mark.parametrize("contract", ["requires true", "ensures true"])
 def test_unsupported_result_never_reaches_caller(
     optimization, host_value, contract, make_interpreter

@@ -3,6 +3,7 @@
 import json
 import math
 import re
+from hashlib import sha256
 from typing import Any
 
 from utf.tarl.context import (
@@ -11,20 +12,23 @@ from utf.tarl.context import (
     prepare_context,
 )
 from utf.thirsty_lang.governed_values import (
+    BINARY_FIELDS,
+    MAX_BINARY_BYTES,
     MAX_DEPTH,
     MAX_INTEGER_BITS,
     MAX_NODES,
     MAX_UTF8_BYTES,
     NATIVE_MARKER,
     NATIVE_PROFILE,
+    validate_normalized_binary_values,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
 
 MAX_CALL_FIELDS = 5_000
 
 
-def _validate_native(value: dict[str, Any]) -> None:
-    """Validate the shape of native metadata emitted by the trusted Node host."""
+def _validate_native(value: dict[str, Any]) -> int:
+    """Validate trusted Node metadata and return its raw binary byte count."""
     metadata = value[NATIVE_MARKER]
     if type(metadata) is not dict or metadata.get("profile") != NATIVE_PROFILE:
         raise ValueError("Invalid governed native profile")
@@ -44,9 +48,9 @@ def _validate_native(value: dict[str, Any]) -> None:
         ):
             raise ValueError("Invalid governed native declaration")
         if kind == "struct" and payload == {"fields"} and type(value["fields"]) is dict:
-            return
+            return 0
         if kind == "enum" and payload == {"variant"} and type(value["variant"]) is str:
-            return
+            return 0
     elif set(metadata) == identity:
         if (
             kind == "range"
@@ -55,7 +59,7 @@ def _validate_native(value: dict[str, Any]) -> None:
             and all(type(value[key]) is int for key in payload)
             and value["step"] != 0
         ):
-            return
+            return 0
         if (
             kind == "result"
             and name == "Result"
@@ -63,7 +67,17 @@ def _validate_native(value: dict[str, Any]) -> None:
             and type(value["variant"]) is str
             and value["variant"] in {"ok", "err"}
         ):
-            return
+            return 0
+        if kind == "bytes" and name == "Bytes" and payload == BINARY_FIELDS:
+            count, digest = value["byte_length"], value["sha256"]
+            if (
+                type(count) is int
+                and 0 <= count <= MAX_BINARY_BYTES
+                and type(digest) is str
+                and re.fullmatch(r"[0-9a-f]{64}", digest) is not None
+                and (count != 0 or digest == _EMPTY_SHA256)
+            ):
+                return count
     raise ValueError("Invalid governed native value")
 
 
@@ -74,6 +88,8 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
         raise ValueError("Expected a governed context object")
     nodes = 0
     utf8_bytes = 0
+    binary_bytes_left = MAX_BINARY_BYTES
+    has_binary = False
 
     def count_node() -> None:
         nonlocal nodes
@@ -90,6 +106,7 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
             raise ValueError("Governed UTF-8 budget exceeded")
 
     def visit(value: Any, depth: int) -> None:
+        nonlocal binary_bytes_left, has_binary
         count_node()
         if depth > MAX_DEPTH:
             raise ValueError("Governed depth budget exceeded")
@@ -108,7 +125,10 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
             if NATIVE_MARKER in value:
                 if depth == 0:
                     raise ValueError("Governed parameters cannot be native metadata")
-                _validate_native(value)
+                binary_bytes_left -= _validate_native(value)
+                has_binary |= value[NATIVE_MARKER]["kind"] == "bytes"
+                if binary_bytes_left < 0:
+                    raise ValueError("Governed binary byte budget exceeded")
             for key, item in value.items():
                 count_node()
                 count_text(key)
@@ -119,8 +139,17 @@ def decode_governed_snapshot(text: str) -> dict[str, Any]:
             raise ValueError("Unsupported governed context value")
 
     visit(context, 0)
-    prepare_context(context)
+    canonical = prepare_context(context).canonical
+    if has_binary:
+        validate_normalized_binary_values(canonical)
     return context
+
+
+def previous_governed_projection(expected: str) -> str | None:
+    """Derive the exact prior compiler output from current trusted output."""
+    if expected.count(_BINARY_STATE) != 1 or expected.count(_BINARY_VALUE) != 1:
+        return None
+    return expected.replace(_BINARY_STATE, "", 1).replace(_BINARY_VALUE, "", 1)
 
 
 def governed_runtime(call_fields: frozenset[str]) -> str:
@@ -135,8 +164,36 @@ def governed_runtime(call_fields: frozenset[str]) -> str:
         f"const __governedMaxUtf8 = {MAX_UTF8_BYTES};\n"
         f"const __governedIntMagnitude = 1n << {MAX_INTEGER_BITS}n;\n"
         f"const __governedReserved = new Set({json.dumps(sorted(RESERVED_CONTEXT_IDENTIFIERS))});\n"
-        + _RUNTIME
+        + _RUNTIME.replace("/*__GOVERNED_BINARY_STATE__*/", _BINARY_STATE).replace(
+            "/*__GOVERNED_BINARY_VALUE__*/", _BINARY_VALUE
+        )
     )
+
+
+_EMPTY_SHA256 = sha256(b"").hexdigest()
+_BINARY_STATE = f"  let binaryBytesLeft = {MAX_BINARY_BYTES};\n"
+_BINARY_VALUE = r"""      const binary = __immutableSequences.get(item);
+      if (binary?.kind === 'bytes') {
+        const octets = binary.items;
+        if (octets.length > binaryBytesLeft) {
+          throw new RangeError('Governed binary byte budget exceeded');
+        }
+        binaryBytesLeft -= octets.length;
+        const hash = require('node:crypto').createHash('sha256');
+        const chunk = Buffer.alloc(Math.min(octets.length, 4096));
+        for (let start = 0; start < octets.length; start += chunk.length) {
+          __step('governed binary projection');
+          const used = Math.min(octets.length - start, chunk.length);
+          for (let index = 0; index < used; index++) {
+            chunk[index] = Number(octets[start + index]);
+          }
+          hash.update(chunk.subarray(0, used));
+        }
+        return native('bytes', 'Bytes', [
+          ['byte_length', BigInt(octets.length)], ['sha256', hash.digest('hex')]
+        ], depth);
+      }
+"""
 
 
 _RUNTIME = r"""
@@ -144,7 +201,7 @@ const __governedScope = require('node:crypto').randomUUID().replace(/-/g, '');
 function __governedProjection(values) {
   let nodes = 0, utf8Bytes = 0, dotted = false;
   const active = new Set();
-  function node(depth) {
+/*__GOVERNED_BINARY_STATE__*/  function node(depth) {
     if (++nodes > __governedMaxNodes || depth > __governedMaxDepth) {
       throw new RangeError('Governed projection exceeds depth or node budget');
     }
@@ -216,7 +273,7 @@ function __governedProjection(values) {
         return '[' + item.map(value => visit(value, depth + 1)).join(',') + ']';
       }
       if (item instanceof Map) return object(item, depth);
-      const result = __resultValues.get(item);
+/*__GOVERNED_BINARY_VALUE__*/      const result = __resultValues.get(item);
       if (result) {
         return native('result', 'Result', [
           ['variant', result.ok ? 'ok' : 'err'], ['payload', result.payload]

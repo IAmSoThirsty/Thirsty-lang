@@ -296,7 +296,7 @@ def launch_verified(
         raise ValueError("Governance denied: a nonempty host authority is required")
     if require_audit and audit_db is None:
         raise ValueError("--require-audit requires --audit-db")
-    node, code, env = _verified_node(artifact, expected)
+    node, code, env = _verified_node(artifact, expected, previous_projection=True)
     if audit_db is not None:
         # The guest filesystem adapters can access names under the launch directory.
         path = audit_db.resolve()
@@ -342,13 +342,23 @@ def launch_verified(
     )
 
 
-def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str, str]]:
+def _verified_node(
+    artifact: Path, expected: str, *, previous_projection: bool = False
+) -> tuple[str, bytes, dict[str, str]]:
     code = expected.encode("utf-8")
     with artifact.open("rb") as stream:
-        if stream.read(len(code) + 1) != code:
+        actual = stream.read(len(code) + 1)
+    if actual != code:
+        from utf.thirsty_lang.js_governed import previous_governed_projection
+
+        previous = (
+            previous_governed_projection(expected) if previous_projection else None
+        )
+        if previous is None or actual != previous.encode("utf-8"):
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
+        code = actual
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
     node = None

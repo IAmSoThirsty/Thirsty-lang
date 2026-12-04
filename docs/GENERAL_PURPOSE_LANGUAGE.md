@@ -439,7 +439,8 @@ checks. Exit projection and contracts do not introduce a TARL exit-policy gate.
 Projection rejects cycles, forged `__thirsty_native__` key segments, invalid
 native layouts, unsupported foreign values, and exceeded limits without calling
 their conversion or traversal hooks. Limits are depth 32, 10,000 nodes,
-1,048,576 aggregate UTF-8 string/key bytes, and 4,096-bit integer magnitude.
+1,048,576 aggregate UTF-8 string/key bytes, 1,048,576 aggregate binary bytes,
+and 4,096-bit integer magnitude.
 Generated metadata and repeated alias expansions count toward the budgets;
 the byte limit is not a complete encoded-JSON or whole-runtime memory limit.
 
@@ -531,6 +532,65 @@ Int. The default build derives a schema if the host supplies neither schema
 argument. Ordinary Node uses a single static policy and a host-asserted
 subject. Registered sources and fountain method contracts require the
 reference host.
+
+### Binary data in governed calls
+
+Both hosts can inspect immutable `Bytes` at governed call boundaries. A
+binary value is projected as its exact `byte_length` and lowercase `sha256`
+digest under the reserved native kind `bytes`. TARL receives those fields
+and the native marker. The program still receives the original immutable data.
+A rule can bind admission to a digest the operator obtained through a trusted
+process. A digest can reveal equality across observations and can be checked
+against likely payloads. Treat the digest as sensitive metadata when the
+underlying data is sensitive.
+
+The 1 MiB binary budget applies separately to each snapshot. Repeated
+references count toward the limit. Exit snapshots count the arguments and
+the result together. Replacing a byte value with different same-length data
+between live checks denies the call. Rebuild an earlier Node artifact to use
+binary projection. Earlier artifacts whose bytes match the prior compiler
+output retain their original behavior.
+
+Save this program as `inspect-packet.thirsty`.
+
+~~~thirsty
+import "thirst::fs" as fs
+
+glass inspect_packet(packet: Bytes) -> Int effects []
+    requires packet[0] == 0 {
+    return packet[1]
+}
+
+pour inspect_packet(fs.read_bytes("packet.bin"))
+~~~
+
+Create the four-byte test packet in the same directory.
+
+~~~python
+from pathlib import Path
+
+Path("packet.bin").write_bytes(bytes([0, 255, 13, 10]))
+~~~
+
+Save this policy as `inspect-packet.tarl`.
+
+~~~tarl
+when action == "import" and VALUE_OR(target, "") == "thirst::fs" => ALLOW
+when action == "read" and VALUE_OR(target, "") == "thirst::fs.read_bytes:packet.bin" => ALLOW
+when action == "inspect_packet" and VALUE_OR(packet.__thirsty_native__.kind, "") == "bytes" and VALUE_OR(packet.byte_length, 0) == 4 and VALUE_OR(packet.sha256, "") == "e9489f37fb3051e9efa1dc916004d7274e7b63975e3209708947267f2393a9be" => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
+when true => DENY
+~~~
+
+~~~text
+thirsty run inspect-packet.thirsty --policy inspect-packet.tarl --authority reviewer
+thirsty build inspect-packet.thirsty --policy inspect-packet.tarl
+thirsty run-js inspect-packet.js --policy inspect-packet.tarl --authority reviewer
+~~~
+
+Both hosts print `255`. Changing the last byte preserves the length and
+denies the call under the digest rule. Removing the file-read grant denies
+access before the call. Both denials produce an empty stdout stream.
 
 ## Collection library
 
