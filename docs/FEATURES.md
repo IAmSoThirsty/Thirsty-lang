@@ -25,6 +25,7 @@ checker, a type system, and a formatter.
 | `drink x = expr` | immutable binding |
 | `drink mut x = expr` | mutable binding (reassignable via `x = …`) |
 | `drink x: Int = 5` | binding with a type annotation |
+| `type Rows[T] = Reservoir[T]` | reusable module-local type annotation with a type parameter |
 | `glass f(a, b) -> Ret { … }` | function (first-class, TCO-eligible) |
 | `glass f(x) requires P ensures Q invariant I { … }` | governed function (§2) |
 | `fountain C { field: T  glass init(self){…}  glass m(self,…){…} }` | class with fields, constructor, methods |

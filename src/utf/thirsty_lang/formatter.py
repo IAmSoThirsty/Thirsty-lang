@@ -68,6 +68,7 @@ from utf.thirsty_lang.ast import (
     SymbolExpr,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -347,6 +348,9 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         policy = f"({node.policy})" if node.policy else ""
         return f"{prefix}defend {node.name}{policy} {{ {actions_str} }}"
 
+    elif isinstance(node, TypeAliasDecl):
+        parameters = f"[{', '.join(node.parameters)}]" if node.parameters else ""
+        return f"{prefix}type {node.name}{parameters} = {node.target};"
     elif isinstance(node, EnumDecl):
         variants = []
         for label in node.variants:

@@ -74,6 +74,7 @@ from utf.thirsty_lang.ast import (
     SymbolStmt,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -325,6 +326,15 @@ class Parser:
 
     def _parse_statement(self) -> object | None:
         t = self._peek().type
+
+        if (
+            t == TokenType.IDENTIFIER
+            and self._peek().lexeme == "type"
+            and self._peek_next().type == TokenType.IDENTIFIER
+            and self._peek_next().line == self._peek().line
+            and self._peek_next(2).type in (TokenType.ASSIGN, TokenType.LBRACKET)
+        ):
+            return self._parse_type_alias()
 
         if (
             self._generator_body
@@ -795,6 +805,25 @@ class Parser:
             name=name_token.lexeme,
             methods=methods,
             fields=fields,
+            span=self._span(start),
+        )
+
+    def _parse_type_alias(self) -> TypeAliasDecl:
+        start = self._advance()
+        name = self._expect(TokenType.IDENTIFIER).lexeme
+        parameters: list[str] = []
+        if self._match(TokenType.LBRACKET):
+            parameters.append(self._expect(TokenType.IDENTIFIER).lexeme)
+            while self._match(TokenType.COMMA):
+                parameters.append(self._expect(TokenType.IDENTIFIER).lexeme)
+            self._expect(TokenType.RBRACKET)
+        self._expect(TokenType.ASSIGN)
+        target = self._parse_type_name()
+        self._match(TokenType.SEMICOLON)
+        return TypeAliasDecl(
+            name=name,
+            parameters=tuple(parameters),
+            target=target,
             span=self._span(start),
         )
 

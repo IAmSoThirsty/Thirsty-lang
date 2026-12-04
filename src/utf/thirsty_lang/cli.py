@@ -66,6 +66,7 @@ from utf.thirsty_lang.ast import (
     Subscript,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -2024,6 +2025,8 @@ def _uses_callable_annotations(program) -> bool:
         annotations: tuple[str | None, ...]
         if isinstance(node, VariableDecl):
             annotations = (node.var_type,)
+        elif isinstance(node, TypeAliasDecl):
+            annotations = (node.target,)
         elif isinstance(node, StructDecl):
             annotations = tuple(annotation for _, annotation in node.fields)
         elif isinstance(
@@ -2091,6 +2094,8 @@ def _transpile_to_js(
         *(module for module, _ in READ_TARGETS.values()),
     }
     programs = tuple(module.program for module in modules) if modules else (ast,)
+    if not guarded and any(isinstance(stmt, TypeAliasDecl) for stmt in ast.stmts):
+        raise ValueError("Type aliases require a policy-bound JavaScript host")
     interfaces = any(
         isinstance(stmt, InterfaceDecl)
         for program in programs
@@ -2303,6 +2308,7 @@ def _emit_js_module(
                 DictComprehension,
                 DictLiteral,
                 EnumDecl,
+                TypeAliasDecl,
                 ForStmt,
                 GeneratorDecl,
                 GeneratorExpr,
@@ -2336,6 +2342,7 @@ def _emit_js_module(
         )
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
+    type_aliases = {id(stmt) for stmt in ast.stmts if isinstance(stmt, TypeAliasDecl)}
     nominal_tags = _js_nominal_tags(ast, index) if guarded else {}
 
     visited = 0
@@ -2375,6 +2382,10 @@ def _emit_js_module(
             )
         if isinstance(node, InterfaceDecl) and id(node) not in nominal_tags:
             raise ValueError("Governed JS requires module-scope interface declarations")
+        if isinstance(node, TypeAliasDecl) and id(node) not in type_aliases:
+            raise ValueError(
+                "Governed JS requires module-scope type alias declarations"
+            )
         if (
             isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr, MorphDef))
             and node.defaults
@@ -2443,14 +2454,18 @@ def _emit_js_module(
 
     validate_scope(ast.stmts)
     resolved: dict[tuple[int, str], dict[str, Type]] = {}
+    alias_annotations: dict[tuple[int, str], Type] = {}
     source_leaves = modules[index].annotation_leaves if modules else None
     if source_leaves is not None:
         resolved = source_leaves
-    elif nominal_tags:
+        alias_annotations = modules[index].alias_annotations
+    elif nominal_tags or type_aliases:
         from utf.thirsty_lang.checker import Checker
 
-        if Checker(annotation_leaves=resolved).check_all(ast):
-            raise ValueError("Governed JS nominal declarations must pass type checking")
+        if Checker(
+            annotation_leaves=resolved, alias_annotations=alias_annotations
+        ).check_all(ast):
+            raise ValueError("Governed JS type declarations must pass type checking")
 
     def contract_for(
         stmt,
@@ -2467,6 +2482,7 @@ def _emit_js_module(
         contract = collection_contract(
             annotation,
             leaves=resolved.get((id(stmt), annotation)),
+            expanded_alias=alias_annotations.get((id(stmt), annotation)),
             nominal_tags=closure_tags or nominal_tags,
             field=field,
         )
@@ -2495,7 +2511,9 @@ def _emit_js_module(
     globals_ = bindings(ast.stmts) if guarded else None
     # Generate main execution
     for stmt in ast.stmts:
-        if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
+        if isinstance(stmt, TypeAliasDecl):
+            lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
+        elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
             loc = f"{stmt.span[0]}:{stmt.span[1]}"
             entries: list
             if isinstance(stmt, EnumDecl):

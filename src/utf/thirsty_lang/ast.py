@@ -489,6 +489,13 @@ class ClassDecl(Stmt):
 
 
 @dataclass
+class TypeAliasDecl(Stmt):
+    name: str
+    parameters: tuple[str, ...]
+    target: str
+
+
+@dataclass
 class EnumDecl(Stmt):
     name: str
     variants: list[str]

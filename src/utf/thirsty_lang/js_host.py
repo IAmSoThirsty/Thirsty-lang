@@ -265,6 +265,7 @@ def collection_contract(
     annotation: str | None,
     *,
     leaves: dict[str, Type] | None = None,
+    expanded_alias: Type | None = None,
     nominal_tags: dict[int, str] | None = None,
     field: bool = False,
 ) -> _CollectionContract | str | None:
@@ -322,10 +323,14 @@ def collection_contract(
 
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
-    try:
-        descriptor = type_from_name(annotation, require_known_leaf, require_known=True)
-    except UnknownTypeName as exc:
-        raise ValueError(unsupported) from exc
+    descriptor = expanded_alias
+    if descriptor is None:
+        try:
+            descriptor = type_from_name(
+                annotation, require_known_leaf, require_known=True
+            )
+        except UnknownTypeName as exc:
+            raise ValueError(unsupported) from exc
     contract = encode(descriptor)
     if (
         field

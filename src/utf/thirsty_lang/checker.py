@@ -74,6 +74,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TokenType,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -122,10 +123,12 @@ from utf.thirsty_lang.typesys import (
     TaskType,
     TupleType,
     Type,
+    TypeAlias,
     UnfoldType,
     UnknownTypeName,
     ValueChoiceType,
     VoidType,
+    compile_type_alias,
     is_assignable,
     type_from_name,
     type_to_string,
@@ -249,10 +252,14 @@ class Checker:
         mode: str | None = None,
         allow_ungoverned: bool = False,
         annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None,
+        alias_annotations: dict[tuple[int, str], Type] | None = None,
         source_imports: dict[int, ModuleType] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
+        self._alias_annotations = alias_annotations
+        self._type_aliases: dict[str, TypeAlias] = {}
+        self._alias_declarations: dict[int, TypeAlias | None] = {}
         self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
@@ -363,6 +370,7 @@ class Checker:
         self._register_builtins()
         # Hoist top-level function/class names so forward references resolve.
         self._hoist_declarations(ast.stmts)
+        self._type_aliases.clear()
         self._check_statements(ast.stmts, module=True)
         if self.effect_warnings:
             from utf.thirsty_lang.proof_obligations import (
@@ -393,9 +401,37 @@ class Checker:
         # Struct placeholders allow recursive/forward field annotations to
         # refer to the same descriptor later populated below. Runtime order
         # is unchanged: this is compile-time type information only.
+        nominals: dict[int, Type] = {}
+        nominal_names: set[str] = set()
         for stmt in stmts:
             if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
-                self._declare_nominal(stmt)
+                nominal_names.add(stmt.name)
+                descriptor = self._declare_nominal(stmt)
+                if descriptor is not None:
+                    nominals[id(stmt)] = descriptor
+        visible_nominals: dict[str, Type] = {}
+        for stmt in stmts:
+            if id(stmt) in nominals:
+                visible_nominals[stmt.name] = nominals[id(stmt)]
+            elif isinstance(stmt, TypeAliasDecl):
+                self._alias_declarations[id(stmt)] = None
+                try:
+                    if stmt.name in nominal_names:
+                        raise ValueError(f"duplicate type name '{stmt.name}'")
+                    alias = compile_type_alias(
+                        stmt.name,
+                        stmt.parameters,
+                        stmt.target,
+                        nominals=visible_nominals,
+                        aliases=self._type_aliases,
+                    )
+                except ValueError as exc:
+                    self.errors.append(
+                        make_error("E026", span=stmt.span, detail=str(exc))
+                    )
+                else:
+                    self._alias_declarations[id(stmt)] = alias
+                    self._type_aliases[stmt.name] = alias
         for stmt in stmts:
             if isinstance(stmt, EnumDecl) and not stmt.payloads:
                 self._check_enum_decl(stmt)
@@ -643,6 +679,11 @@ class Checker:
             self._unsupported(
                 stmt, "defend strategies have no enforcement implementation"
             )
+        elif isinstance(stmt, TypeAliasDecl):
+            if id(stmt) not in self._alias_declarations:
+                self._unsupported(stmt, "Type alias declarations require module scope")
+            elif (alias := self._alias_declarations[id(stmt)]) is not None:
+                self._type_aliases[stmt.name] = alias
         elif isinstance(stmt, EnumDecl):
             if id(stmt) not in self._prechecked_nominals:
                 self._check_enum_decl(stmt)
@@ -717,19 +758,33 @@ class Checker:
                 return type_from_name(primitive[leaf])
             return None
 
+        leaves: dict[str, Type] = {}
+        used_alias = False
+
+        def remember(leaf: str) -> Type | None:
+            descriptor = resolve_leaf(leaf)
+            if descriptor is not None and self._annotation_leaves is not None:
+                leaves[leaf] = descriptor
+            return descriptor
+
+        def resolve_alias(base: str) -> TypeAlias | None:
+            nonlocal used_alias
+            alias = self._type_aliases.get(base)
+            used_alias |= alias is not None
+            return alias
+
         try:
-            if self._annotation_leaves is None:
-                return type_from_name(name, resolve_leaf, require_known=not provisional)
-            leaves: dict[str, Type] = {}
-
-            def remember(leaf: str) -> Type | None:
-                descriptor = resolve_leaf(leaf)
-                if descriptor is not None:
-                    leaves[leaf] = descriptor
-                return descriptor
-
-            result = type_from_name(name, remember, require_known=not provisional)
-            self._annotation_leaves[(id(node), name)] = leaves
+            result = type_from_name(
+                name,
+                remember,
+                require_known=not provisional,
+                resolve_alias=resolve_alias,
+            )
+            key = (id(node), name)
+            if self._annotation_leaves is not None:
+                self._annotation_leaves[key] = leaves
+            if used_alias and self._alias_annotations is not None:
+                self._alias_annotations[key] = result
             return result
         except UnknownTypeName as exc:
             self.errors.append(make_error("E026", span=node.span, detail=str(exc)))

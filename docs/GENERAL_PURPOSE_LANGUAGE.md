@@ -273,6 +273,43 @@ The development plan tracks follow-ups for mutation through annotated aliases. T
 known callable signatures and loop element inference. Broader M3 tooling and
 robotics remain open and deferred respectively.
 
+## Reusable type aliases
+
+Use `type Name = ExistingType` to introduce a module-local name for an
+annotation. Add parameters in brackets when callers supply some of the types.
+
+```thirsty
+type Count = Int
+type Rows[T] = Reservoir[T]
+type Inventory[T] = Dict[String, Rows[T]]
+
+glass first(items: Inventory[Count]) -> Count {
+    return items["stock"][0]
+}
+pour first({"stock": [12, 21]})
+```
+
+Declare aliases at module scope before using them in annotations. An alias
+can refer to built-in types, its own parameters, and earlier alias, enum,
+struct, or interface declarations in its module. Free names in the alias
+target resolve where the alias is declared. Actual type arguments resolve
+where the alias is used. A parameterized alias requires every argument.
+The checker diagnoses recursive or forward alias dependencies, duplicate
+parameters, and expansions that exceed the size or depth limit.
+
+Aliases share the identity of their target types. They work in annotations
+for bindings, functions, record fields, and nested type arguments. A type
+alias is private to its module. A value may use the same spelling and is
+looked up separately. Functions in a source dependency can expose signatures
+with alias annotations through their ordinary exports.
+
+The reference host and policy-bound Node enforce the expanded annotation
+at the same boundaries as the equivalent direct type. A collection stored
+through an alias retains its mutation checks after passing through `Any`.
+The available runtime types depend on the target, including the Node
+dictionary contract's `String` key requirement. Type parameters introduced
+here belong to aliases. Standalone JavaScript and LLVM reject alias declarations.
+
 ## Callable consistency and iteration (M3.4)
 
 The checker retains the possible signatures when a value is selected from known

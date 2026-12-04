@@ -126,6 +126,8 @@ declared nominal types and recursively checks collection literal elements.
 In `Callable[Int, String, Bool]` the final type is the result and the preceding
 types are the positional parameters. `Callable[Bool]` declares a zero-argument
 callback. See [source callable annotations](GENERAL_PURPOSE_LANGUAGE.md#source-callable-annotations).
+Annotations also accept names introduced by module-local type alias declarations,
+including parameterized aliases. See [reusable type aliases](GENERAL_PURPOSE_LANGUAGE.md#reusable-type-aliases).
 This does not implement general polymorphic functions or whole-program type
 soundness; dynamic `Any` and foreign values still require boundary validation.
 
@@ -270,6 +272,7 @@ statement        = variable_decl
                  | security_block
                  | morph_decl
                  | defend_decl
+                 | type_alias_decl
                  | enum_decl
                  | struct_decl
                  | interface_decl
@@ -403,6 +406,10 @@ The optional identifier in an `error(name)` handler receives the thrown value.
 ### 5.4 Data and interface declarations
 
 ```ebnf
+type_alias_decl  = "type" identifier
+                   [ "[" identifier { "," identifier } "]" ]
+                   "=" type_name [ ";" ] ;
+
 enum_decl        = "enum" identifier
                    "{" [ enum_variant { "," enum_variant } ] "}" ;
 enum_variant     = identifier [ "(" parameter { "," parameter } ")" ] ;
@@ -418,6 +425,10 @@ interface_signature = identifier parameters [ "->" type_name ] ;
 Enum variants can declare ordered, named fields. Construct a payload variant
 by calling its name on the enum constructor. A case can bind all payload fields
 positionally or omit the binding list to ignore the payload.
+`type` introduces a declaration at module scope when followed by an identifier
+on the same line and then an opening bracket or equals sign. The word remains
+an ordinary identifier in other positions. The formatter adds a semicolon after
+the target type so a list expression can follow on the next line.
 Declare interfaces at module scope with at least one distinct method.
 Each method signature lists the parameter names, optional type annotations,
 and an optional `->` return type. Call the interface's constructor with one

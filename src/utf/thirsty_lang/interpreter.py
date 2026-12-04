@@ -86,6 +86,7 @@ from utf.thirsty_lang.ast import (
     SymbolStmt,
     ThrowStmt,
     TimesStmt,
+    TypeAliasDecl,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -146,7 +147,8 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     Type,
-    UnknownTypeName,
+    TypeAlias,
+    compile_type_alias,
     type_from_name,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, UnfoldValue
@@ -302,6 +304,7 @@ class Environment:
         self.mutable: dict[str, bool] = {}
         self.contracts: dict[str, tuple[MutableContracts, Type]] = {}
         self.pending_nominals: dict[str, Stmt] = {}
+        self.type_aliases: dict[str, TypeAlias | None] = {}
 
     def define(self, name: str, value: object, is_mut: bool = False):
         self.contracts.pop(name, None)
@@ -348,6 +351,14 @@ class Environment:
             if self.parent
             else None
         )
+
+    def type_alias(self, name: str) -> TypeAlias | None:
+        if name in self.type_aliases:
+            alias = self.type_aliases[name]
+            if alias is None:
+                raise TypeError(f"Type alias '{name}' has not been declared")
+            return alias
+        return self.parent.type_alias(name) if self.parent else None
 
     def enter_scope(self) -> "Environment":
         return Environment(self)
@@ -822,14 +833,63 @@ class Interpreter:
                     for stmt in ast.stmts
                     if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
                 )
-                for stmt in ast.stmts:
-                    result = self._execute(stmt)
-                    if isinstance(result, (ReturnException, SpillageException)):
-                        break
+                result = self._execute_module_statements(ast.stmts)
         except ReturnException as e:
             result = e.value
         finally:
             _PURE_EXECUTION.reset(pure_token)
+        return result
+
+    def _execute_module_statements(self, statements: list[Stmt]) -> object:
+        environment = self.env
+        declarations = [
+            stmt.name for stmt in statements if isinstance(stmt, TypeAliasDecl)
+        ]
+        aliases = {
+            name: alias
+            for name, alias in environment.type_aliases.items()
+            if alias is not None
+        }
+        seen = set(aliases)
+        for name in declarations:
+            if name in seen or name in environment.pending_nominals:
+                raise TypeError(f"duplicate type name '{name}'")
+            seen.add(name)
+        environment.type_aliases.update(dict.fromkeys(declarations))
+        nominals: dict[str, Type] = {}
+        result: object = None
+        try:
+            for stmt in statements:
+                if isinstance(stmt, TypeAliasDecl):
+                    self._execution_domain.checkpoint(step=True)
+                    try:
+                        alias = compile_type_alias(
+                            stmt.name,
+                            stmt.parameters,
+                            stmt.target,
+                            nominals=nominals,
+                            aliases=aliases,
+                        )
+                    except ValueError as exc:
+                        raise TypeError(
+                            f"Invalid type alias '{stmt.name}': {exc}"
+                        ) from exc
+                    aliases[stmt.name] = environment.type_aliases[stmt.name] = alias
+                    result = None
+                else:
+                    result = self._execute(stmt)
+                    if isinstance(result, (ReturnException, SpillageException)):
+                        break
+                    if declarations and isinstance(
+                        stmt, (EnumDecl, StructDecl, InterfaceDecl)
+                    ):
+                        descriptor = self._annotation_leaf(stmt.name, environment)
+                        if descriptor is not None:
+                            nominals[stmt.name] = descriptor
+        finally:
+            for name in declarations:
+                if environment.type_aliases[name] is None:
+                    environment.type_aliases.pop(name)
         return result
 
     def _with_debug(self, stmt_or_expr, context: str = ""):
@@ -944,6 +1004,8 @@ class Interpreter:
             raise NotImplementedError(
                 "defend strategies have no enforcement implementation"
             )
+        elif isinstance(stmt, TypeAliasDecl):
+            raise TypeError("Type alias declarations require module scope")
         elif isinstance(stmt, EnumDecl):
             if len(stmt.variants) != len(set(stmt.variants)):
                 raise TypeError(f"duplicate variant in enum '{stmt.name}'")
@@ -1897,14 +1959,37 @@ class Interpreter:
             )
 
     @staticmethod
+    def _annotation_leaf(name: str, environment: Environment) -> Type | None:
+        binding = environment.annotation_binding(name)
+        layout = Interpreter._enum_layout(binding)
+        if layout is not None:
+            return EnumType(layout.name, declaration_id=layout)
+        interface = Interpreter._interface_type(binding)
+        if interface is not None:
+            return interface
+        declaration = getattr(binding, "_thirsty_struct_declaration", None)
+        if isinstance(declaration, StructDecl):
+            return StructType(declaration.name, declaration_id=declaration)
+        if isinstance(binding, type) and issubclass(binding, Enum):
+            return EnumType(binding.__name__, declaration_id=binding)
+        builtin = TYPE_NAME_MAP.get(name.capitalize())
+        return builtin() if builtin else None
+
+    @staticmethod
     def _container_type(
-        annotation: str | None, environment: Environment, *, check_scalars=False
+        annotation: str | None,
+        environment: Environment,
+        *,
+        check_scalars=False,
+        record_field=False,
     ) -> Type | None:
         if not annotation:
             return None
         base, opening, _ = annotation.partition("[")
-        base = base.strip().lower()
-        container = base in (
+        base = base.strip()
+        root_alias = environment.type_alias(base) is not None
+        base = base.lower()
+        containers = (
             "reservoir",
             "dict",
             "quenched",
@@ -1913,9 +1998,15 @@ class Interpreter:
             "unfold",
             "callable",
         )
-        if opening and not container:
+        container = base in containers
+        if opening and not (container or root_alias):
             return None
-        if not (container or base in ("bytes", "decimal", "range") or check_scalars):
+        if not (
+            root_alias
+            or container
+            or base in ("bytes", "decimal", "range")
+            or check_scalars
+        ):
             binding = environment.annotation_binding(annotation, contract_only=True)
             layout = Interpreter._enum_layout(binding)
             if layout is not None:
@@ -1924,30 +2015,28 @@ class Interpreter:
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
 
-        def resolve(name: str) -> Type | None:
-            binding = environment.annotation_binding(name)
-            layout = Interpreter._enum_layout(binding)
-            if layout is not None:
-                return EnumType(layout.name, declaration_id=layout)
-            interface = Interpreter._interface_type(binding)
-            if interface is not None:
-                return interface
-            declaration = getattr(binding, "_thirsty_struct_declaration", None)
-            if isinstance(declaration, StructDecl):
-                return StructType(declaration.name, declaration_id=declaration)
-            if isinstance(binding, type) and issubclass(binding, Enum):
-                return EnumType(binding.__name__, declaration_id=binding)
-            builtin = TYPE_NAME_MAP.get(name.capitalize())
-            return builtin() if builtin else None
-
         try:
-            descriptor = type_from_name(annotation, resolve, require_known=True)
-        except UnknownTypeName as exc:
+            descriptor = type_from_name(
+                annotation,
+                lambda name: Interpreter._annotation_leaf(name, environment),
+                require_known=True,
+                resolve_alias=environment.type_alias,
+            )
+        except ValueError as exc:
             raise TypeError(f"Cannot resolve runtime annotation: {exc}") from exc
         if isinstance(descriptor, GenericType):
-            return descriptor if container else None
-        if check_scalars or isinstance(
-            descriptor, (BytesType, DecimalType, RangeType, FunctionType, InterfaceType)
+            return descriptor if descriptor.base_type.lower() in containers else None
+        if (
+            check_scalars
+            or (root_alias and record_field)
+            or isinstance(
+                descriptor,
+                (BytesType, DecimalType, RangeType, FunctionType, InterfaceType),
+            )
+            or (
+                isinstance(descriptor, EnumType)
+                and isinstance(descriptor.declaration_id, EnumLayout)
+            )
         ):
             return descriptor
         return None
@@ -1996,7 +2085,10 @@ class Interpreter:
         labels = []
         for (name, annotation), value in zip(params, args, strict=True):
             expected = self._container_type(
-                annotation, environment, check_scalars=check_scalars
+                annotation,
+                environment,
+                check_scalars=check_scalars,
+                record_field=record_fields,
             )
             if expected is not None:
                 bindings.append((value, expected))
