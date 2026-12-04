@@ -592,6 +592,51 @@ Both hosts print `255`. Changing the last byte preserves the length and
 denies the call under the digest rule. Removing the file-read grant denies
 access before the call. Both denials produce an empty stdout stream.
 
+### Verify archived binary admission offline
+
+An operator can check which binary arguments a recorded TARL decision covered.
+For the packet example, capture an audit archive and retain its head in
+trusted storage before handing off the archive. Node requires the archive
+outside the guest's launch directory.
+
+~~~text
+thirsty run inspect-packet.thirsty --policy inspect-packet.tarl --authority reviewer --audit-db ../packet-audit.sqlite3 --require-audit
+tarl audit checkpoint --db ../packet-audit.sqlite3 --out ../packet-audit.head
+tarl audit query --db ../packet-audit.sqlite3 --verdict ALLOW --json
+~~~
+
+Take `RUN_ID` from `launch_binding.run_id` in the recorded decision. Save the
+expected call as `packet-call.json`. The null placeholder will be replaced
+with the file's bytes during verification.
+
+~~~json
+{
+  "action": "inspect_packet",
+  "authority": {"subject": "reviewer", "authenticated": false, "grants": []},
+  "arguments": {"packet": null}
+}
+~~~
+
+~~~text
+thirsty verify-binary-admission --audit-db ../packet-audit.sqlite3 --checkpoint ../packet-audit.head --run-id RUN_ID --policy inspect-packet.tarl --call packet-call.json --binary /packet packet.bin
+~~~
+
+Each repeatable `--binary` option selects an existing null argument slot using
+JSON Pointer. For an argument containing a list, `/batch/frames/0` identifies
+its first frame. Ordinary JSON arguments are supplied with their original
+values. The verifier reconstructs the original context from the files and
+the authority fields. It checks the exact policy and historical `ALLOW` in
+one read-only view of the archive through the trusted checkpoint. An appended
+record stays outside an earlier checkpoint. The report includes the proof's
+archive link hash, original context hash, and launch binding.
+
+An ordinary unsigned host proof relies on the trust of the independently
+retained checkpoint. For an archived Ed25519 signature, supply its public
+proof-signer file with `--ed25519-key-file`. Successful verification concerns
+admission at the archived evaluation time. File transfer and external output
+completion require their own receipts. Supplying changed bytes or a different
+call, policy, or launch returns a failure status.
+
 ## Collection library
 
 Import with `import "thirst::collections" as c`. Arguments are positional.

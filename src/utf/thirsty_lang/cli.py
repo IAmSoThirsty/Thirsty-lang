@@ -483,6 +483,41 @@ def main():
         "--policy", type=Path, help="Host-selected TARL catalog policy"
     )
 
+    binary_verify_parser = subparsers.add_parser(
+        "verify-binary-admission",
+        help="Verify historical binary call admission against a trusted TARL checkpoint",
+    )
+    binary_verify_parser.add_argument("--audit-db", required=True, type=Path)
+    binary_verify_parser.add_argument(
+        "--checkpoint",
+        required=True,
+        type=Path,
+        help="Independently retained TARL checkpoint",
+    )
+    binary_verify_parser.add_argument("--run-id", required=True)
+    binary_verify_parser.add_argument("--policy", required=True, type=Path)
+    binary_verify_parser.add_argument(
+        "--call",
+        required=True,
+        type=Path,
+        help="JSON with the action, authority and original arguments",
+    )
+    binary_verify_parser.add_argument(
+        "--binary",
+        required=True,
+        nargs=2,
+        action="append",
+        metavar=("POINTER", "PATH"),
+        help="Bind a null argument slot selected by JSON Pointer to a local binary file",
+    )
+    binary_verify_parser.add_argument(
+        "--ed25519-key-file",
+        action="append",
+        type=Path,
+        default=[],
+        help="Trusted TARL public key file for an archived Ed25519 signature",
+    )
+
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Project health check")
     doctor_parser.add_argument(
@@ -537,6 +572,8 @@ def main():
             cmd_lock(args)
         elif args.command == "perimeter":
             cmd_perimeter(args)
+        elif args.command == "verify-binary-admission":
+            cmd_verify_binary_admission(args)
         elif args.command == "doctor":
             cmd_doctor(args)
         elif args.command == "lsp":
@@ -548,6 +585,21 @@ def main():
         if os.environ.get("THIRSTY_DEBUG"):
             traceback.print_exc()
         sys.exit(1)
+
+
+def cmd_verify_binary_admission(args):
+    from utf.thirsty_lang.binary_verification import verify_binary_admission
+
+    result = verify_binary_admission(
+        audit_db=args.audit_db,
+        checkpoint=args.checkpoint,
+        run_id=args.run_id,
+        policy=args.policy,
+        call=args.call,
+        files=[(pointer, Path(path)) for pointer, path in args.binary],
+        ed25519_key_files=tuple(args.ed25519_key_file),
+    )
+    print(json.dumps(result, indent=2))
 
 
 def cmd_perimeter(args):

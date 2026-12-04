@@ -277,6 +277,26 @@ relationships are also outside a value-only hash. Order-sensitive execution
 binding needs a separate representation or integrity witness and focused tests;
 do not claim that the current JSON hash captures those properties.
 
+## Offline verification of binary call evidence
+
+`thirsty verify-binary-admission` verifies a historical `ALLOW` using an
+independently retained TARL checkpoint, the exact policy, the expected run ID,
+and a local manifest of the original arguments and authority. A repeatable
+`--binary` binding identifies a null argument slot by JSON Pointer and supplies
+the corresponding file. The verifier constructs native Bytes envelopes from
+those files with the execution projector. Ordinary JSON values remain part
+of the original context hash. Registered nominal object identities and
+contexts enriched by external sources require their own evidence paths.
+
+The archive opens read-only and the prefix walk and proof selection use a
+single SQLite read snapshot. The selected recorded decision must appear on or
+before the trusted checkpoint. The verifier checks the expected policy and
+original context against the selected proof at its archived evaluation time.
+The output names the selected chain link and recorded launch. A checkpoint
+retained under independent control is the trust anchor for ordinary unsigned
+proofs. Signed Ed25519 proofs also require a trusted public proof-signer key.
+See the executable packet example in the language reference.
+
 ## Policy paths and schema
 
 Policies retain ordinary JSON paths and read projected native data at explicit
