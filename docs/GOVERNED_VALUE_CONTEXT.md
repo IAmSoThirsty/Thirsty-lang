@@ -291,8 +291,10 @@ independently retained TARL checkpoint, the exact policy, the expected run ID,
 and a local manifest of the original arguments and authority. A repeatable
 `--binary` binding identifies a null argument slot by JSON Pointer and supplies
 the corresponding file. The verifier constructs native Bytes envelopes from
-those files with the execution projector. Ordinary JSON values remain part
-of the original context hash. Registered nominal object identities and
+those files with the execution projector. Optional `tuple_paths` entries
+select arrays in the original arguments using JSON Pointer. Binary files fill
+their designated null slots before the verifier constructs tuples, including
+nested tuples. Ordinary JSON values remain part of the original context hash. Registered nominal object identities and
 contexts enriched by external sources require their own evidence paths.
 
 The archive opens read-only and the prefix walk and proof selection use a

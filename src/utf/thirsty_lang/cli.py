@@ -506,7 +506,7 @@ def main():
         "--call",
         required=True,
         type=Path,
-        help="JSON with the action, authority and original arguments",
+        help="JSON with the action, authority, arguments and optional tuple_paths",
     )
     binary_verify_parser.add_argument(
         "--binary",

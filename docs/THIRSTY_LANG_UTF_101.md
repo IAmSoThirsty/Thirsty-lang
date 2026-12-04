@@ -698,7 +698,9 @@ In a governed call, TARL sees the tuple under a distinct native marker and
 can inspect its ordered `items` array. Both hosts include the projection in
 the call snapshot and its proof hash. See
 [tuple data in governed calls](GENERAL_PURPOSE_LANGUAGE.md#tuple-data-in-governed-calls)
-for a portable example and its policy.
+for a portable example and its policy. The offline verifier can also
+reconstruct tuple arguments containing binary files using `tuple_paths`
+in the call manifest. See [binary members of archived tuples](GENERAL_PURPOSE_LANGUAGE.md#verify-binary-members-of-archived-tuples).
 
 Current limits retained from 0.9.0:
 

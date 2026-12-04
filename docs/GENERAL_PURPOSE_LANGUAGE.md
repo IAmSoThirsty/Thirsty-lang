@@ -693,6 +693,76 @@ admission at the archived evaluation time. File transfer and external output
 completion require their own receipts. Supplying changed bytes or a different
 call, policy, or launch returns a failure status.
 
+### Verify binary members of archived tuples
+
+A call manifest can declare `tuple_paths` alongside `arguments`. Each entry
+is a distinct JSON Pointer, relative to `arguments`, that selects an existing
+array. The verifier fills the null slots from `--binary` files and then
+constructs the tuples from the deepest path upward. Array positions and
+unlisted arrays retain their original meaning. The verifier constructs native
+metadata using the same projector as live calls.
+
+Save this guest as `inspect-bundle.thirsty`.
+
+~~~thirsty
+import "thirst::collections" as collections
+import "thirst::fs" as fs
+
+glass inspect_bundle(bundle: Tuple[Tuple[Bytes]]) -> Int effects []
+    requires bundle[0][0][0] == 0 {
+    return bundle[0][0][1]
+}
+
+drink payload = fs.read_bytes("packet.bin")
+drink inner = collections.tuple([payload])
+pour inspect_bundle(collections.tuple([inner]))
+~~~
+
+Save the policy as `inspect-bundle.tarl`.
+
+~~~tarl
+when action == "import" and VALUE_OR(target, "") in ["thirst::collections", "thirst::fs"] => ALLOW
+when action == "read" and VALUE_OR(target, "") == "thirst::fs.read_bytes:packet.bin" => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
+when action == "inspect_bundle" and VALUE_OR(bundle.__thirsty_native__.kind, "") == "tuple" => ALLOW
+when true => DENY
+~~~
+
+Create `packet.bin` in the guest's launch directory.
+
+~~~python
+from pathlib import Path
+
+Path("packet.bin").write_bytes(bytes([0, 255, 13, 10]))
+~~~
+
+Save this manifest as `bundle-call.json`. The binary pointer `/bundle/0/0`
+uses the original argument structure. It does not include the projected
+marker or `items` keys.
+
+~~~json
+{
+  "action": "inspect_bundle",
+  "authority": {"subject": "reviewer", "authenticated": false, "grants": []},
+  "arguments": {"bundle": [[null]]},
+  "tuple_paths": ["/bundle", "/bundle/0"]
+}
+~~~
+
+~~~text
+thirsty run inspect-bundle.thirsty --policy inspect-bundle.tarl --authority reviewer --audit-db ../bundle.sqlite3 --require-audit
+tarl audit checkpoint --db ../bundle.sqlite3 --out ../bundle.head
+tarl audit query --db ../bundle.sqlite3 --verdict ALLOW --json
+thirsty verify-binary-admission --audit-db ../bundle.sqlite3 --checkpoint ../bundle.head --run-id RUN_ID --policy inspect-bundle.tarl --call bundle-call.json --binary /bundle/0/0 packet.bin
+~~~
+
+The guest prints `255`. Use the `launch_binding.run_id` from the
+`inspect_bundle` decision. To capture a Node archive, build with
+`thirsty build inspect-bundle.thirsty --policy inspect-bundle.tarl` and run
+`thirsty run-js inspect-bundle.js` with the same policy, authority, and
+audit options and a separate archive path. Omitting either tuple declaration
+or changing the bytes makes the context differ from the captured decision.
+
 ### Authenticate an audit checkpoint at handoff
 
 Use a dedicated `audit-checkpoint` key to sign a verified proof archive
