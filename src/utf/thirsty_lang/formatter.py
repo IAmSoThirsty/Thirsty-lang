@@ -31,6 +31,7 @@ from utf.thirsty_lang.ast import (
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -445,6 +446,8 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
             if isinstance(node.body, BlockStmt)
             else format_stmt(node.body, 1)
         )
+        if isinstance(node, GeneratorExpr):
+            return f"glass*({params}){ret}{format_effects(node.effects)} {{\n{body}\n}}"
         return f"glass({params}){ret} {{\n{body}\n}}"
     if isinstance(node, Subscript):
         return f"{format_expr(node.obj, 9)}[{format_expr(node.index, 0)}]"

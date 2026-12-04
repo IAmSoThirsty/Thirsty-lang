@@ -30,7 +30,7 @@ from importlib.metadata import PackageNotFoundError, version
 try:
     PACKAGE_VERSION = version("thirsty-lang")
 except PackageNotFoundError:  # source checkout before installation
-    PACKAGE_VERSION = "0.9.8"
+    PACKAGE_VERSION = "0.9.9"
 
 log = logging.getLogger(__name__)
 

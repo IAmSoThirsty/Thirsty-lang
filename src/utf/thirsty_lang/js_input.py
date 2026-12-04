@@ -1,4 +1,4 @@
-"""Bounded input adapters for the governed Node broker."""
+"""Bounded input adapters used by governed execution hosts."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import os
 import re
 import stat
 import sys
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
@@ -15,6 +15,7 @@ INPUT_LIMIT = 1_048_576
 DIRECTORY_ENTRY_LIMIT = 4096
 READ_TARGETS = {
     "read-file": ("thirst::fs", "thirst::fs.read_file:"),
+    "read-bytes": ("thirst::fs", "thirst::fs.read_bytes:"),
     "file-exists": ("thirst::fs", "thirst::fs.exists:"),
     "list-directory": ("thirst::fs", "thirst::fs.list_dir:"),
     "read-env": ("thirst::env", "thirst::env.get:"),
@@ -52,6 +53,24 @@ def text_input(value: object) -> str:
     if type(value) is not str or len(value.encode("utf-8")) > INPUT_LIMIT:
         raise ValueError("Expected UTF-8 text of at most 1 MiB")
     return value
+
+
+def bytes_input(value: object) -> bytes:
+    if type(value) is not bytes or len(value) > INPUT_LIMIT:
+        raise ValueError("Expected Bytes of at most 1 MiB")
+    return value
+
+
+def decode_file_hex(value: object) -> bytes:
+    """Decode the strict, bounded representation used on the Node broker pipe."""
+    if (
+        type(value) is not str
+        or len(value) > 2 * INPUT_LIMIT
+        or len(value) % 2
+        or re.fullmatch(r"[0-9a-f]*", value) is None
+    ):
+        raise ValueError("Invalid binary file data")
+    return bytes.fromhex(value)
 
 
 def read_limit(value: object) -> int:
@@ -423,9 +442,30 @@ def list_canonical_directory(path: str, *, bounded: bool = False) -> list[str]:
     raise ValueError("Held filesystem metadata is unavailable on this host")
 
 
-def read_file(parts: tuple[str, ...], limit: int, *, root: Path | None = None) -> str:
+def read_file_bytes(
+    parts: tuple[str, ...], limit: int, *, root: Path | None = None
+) -> bytes:
     with _open_input_file(parts, root=root) as stream:
         data = stream.read(limit + 1)
     if len(data) > limit:
         raise ValueError("File input exceeds max_bytes")
-    return data.decode("utf-8")
+    return data
+
+
+def read_file(parts: tuple[str, ...], limit: int, *, root: Path | None = None) -> str:
+    return read_file_bytes(parts, limit, root=root).decode("utf-8")
+
+
+def read_bytes(
+    path: str,
+    max_bytes: int = INPUT_LIMIT,
+    *,
+    authorize_path: Callable[[str], None] | None = None,
+) -> bytes:
+    """Read the bounded file using the same fixed name checked by the caller."""
+    parts = file_parts(path)
+    limit = read_limit(max_bytes)
+    root = Path.cwd()
+    if authorize_path is not None:
+        authorize_path(str(root.joinpath(*parts)))
+    return read_file_bytes(parts, limit, root=root)

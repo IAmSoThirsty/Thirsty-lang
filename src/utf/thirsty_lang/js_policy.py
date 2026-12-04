@@ -12,34 +12,45 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
 from typing import BinaryIO, TextIO
 
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.broker import CapabilityBroker, CapabilityDenied
-from utf.tarl.context import load_context_json
+from utf.tarl.context import load_context_json, prepare_context
 from utf.tarl.core import PolicyParser, SafeExpr, _strip_policy_comment
+from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.runtime import TarlRuntime
-from utf.tarl.spec import TarlPolicy
+from utf.tarl.schema import ContextSchema
+from utf.tarl.spec import TarlPolicy, TarlVerdict
+from utf.tarl.verifier import positive_context_authority_admissible
 from utf.thirsty_lang.effect_bounds import checked_effects
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
+    REMOVE_TARGET_PREFIX,
+    WRITE_BYTES_TARGET_PREFIX,
     WRITE_MODULE,
     WRITE_TARGET_PREFIX,
     create_canonical_directories,
     missing_directories,
     output_parts,
+    remove_canonical_entry,
+    write_bytes_atomic,
     write_file_atomic,
 )
+from utf.thirsty_lang.governed_values import governed_call_context
+from utf.thirsty_lang.js_governed import MAX_CALL_FIELDS, decode_governed_snapshot
 from utf.thirsty_lang.js_input import (
     READ_TARGETS,
     canonical_exists,
+    decode_file_hex,
     environment_key,
     file_parts,
     list_canonical_directory,
     read_file,
+    read_file_bytes,
     read_limit,
     text_input,
 )
@@ -59,7 +70,14 @@ from utf.thirsty_lang.js_stdlib import (
     GuestOperationError,
     json_response,
 )
+from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.proof_obligations import derive_context_schema
+from utf.thirsty_lang.stdout_audit import (
+    PublicationDispatch,
+    PublicationIntentDenied,
+    PublicationOutcomeUnavailable,
+    require_unprotected_audit_destination,
+)
 from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
@@ -73,6 +91,7 @@ _FIELDS = {
 }
 _STATIC_FUNCTIONS = {
     "IS_TRUE",
+    "VALUE_OR",
     "LOWER",
     "UPPER",
     "LEN",
@@ -90,7 +109,9 @@ _DATA_IMPORTS = {
 }
 _FILE_WRITES = {
     "write-file": WRITE_TARGET_PREFIX,
+    "write-bytes": WRITE_BYTES_TARGET_PREFIX,
     "make-directory": MKDIR_TARGET_PREFIX,
+    "remove-entry": REMOVE_TARGET_PREFIX,
 }
 _PRIVATE_OPS = (
     *_DATA_IMPORTS,
@@ -98,6 +119,8 @@ _PRIVATE_OPS = (
     *CLOCK_TARGETS,
     *PATH_READS,
     *_FILE_WRITES,
+    "governed-call",
+    "validate-governed-context",
 )
 
 
@@ -123,7 +146,7 @@ class _DelimitedExpression(SafeExpr):
         return ("set", self._arguments("RBRACKET", self.parse_primary))
 
     def _parse_function_body(self, name):
-        if name.upper() == "IS_TRUE":
+        if name.upper() in {"IS_TRUE", "VALUE_OR"}:
             return super()._parse_function_body(name)
         arguments = self._arguments("RPAREN", self.parse_expr)
         arity = 1 if name.upper() in {"LOWER", "UPPER", "LEN"} else 2
@@ -132,18 +155,22 @@ class _DelimitedExpression(SafeExpr):
         return ("call", name.upper(), arguments)
 
 
-def _condition_key(condition: str) -> str:
+def _condition_key(condition: str, call_fields: frozenset[str]) -> str:
     tokens = PolicyParser._tokenize(condition)
     for index, token in enumerate(tokens):
         if token.type == "STRING" and token.pos > len(condition):
             raise ValueError("unterminated policy string")
-        if token.type in {"SOURCE", "DOT"}:
+        if token.type == "SOURCE" or (token.type == "DOT" and not call_fields):
             raise ValueError("the stdout adapter has no external or nested context")
         if token.type == "IDENT":
             if tokens[index + 1].type == "LPAREN":
                 if token.value.upper() not in _STATIC_FUNCTIONS:
                     raise ValueError(f"unsupported policy function {token.value}")
-            elif token.value not in _FIELDS:
+            elif (
+                (index == 0 or tokens[index - 1].type != "DOT")
+                and token.value not in _FIELDS
+                and token.value not in call_fields
+            ):
                 raise ValueError(f"unknown stdout policy field {token.value}")
     parser = _DelimitedExpression(tokens)
     tree = parser.parse_expr()
@@ -151,7 +178,12 @@ def _condition_key(condition: str) -> str:
     return repr(tree)
 
 
-def parse_js_policy(policy_text: str) -> TarlPolicy:
+def parse_js_policy(
+    policy_text: str,
+    *,
+    call_fields: frozenset[str] = frozenset(),
+    context_schema: ContextSchema | None = None,
+) -> TarlPolicy:
     if type(policy_text) is not str:
         raise ValueError("a TARL policy string is required")
     # Proofs bind the UTF-8 policy source. JSON can also encode lone surrogates.
@@ -174,7 +206,7 @@ def parse_js_policy(policy_text: str) -> TarlPolicy:
         if rule is None or rule.group(3) is not None:
             raise ValueError(f"line {number}: expected a static TARL rule")
         try:
-            key = _condition_key(rule.group(1).strip())
+            key = _condition_key(rule.group(1).strip(), call_fields)
         except (SafeExpr.ParseError, ValueError, RecursionError) as error:
             raise ValueError(
                 f"line {number}: invalid stdout policy condition: {error}"
@@ -186,20 +218,31 @@ def parse_js_policy(policy_text: str) -> TarlPolicy:
         raise ValueError("at least one static TARL rule is required")
 
     policy = PolicyParser.parse(policy_text)
+    if context_schema is not None:
+        context_schema.fingerprint()
     schema = derive_context_schema(policy_text)
-    if not schema.complete:
+    if not schema.complete and context_schema is None:
         raise ValueError(
             "the stdout policy requires a completely derived context schema"
         )
     for field in schema.fields:
-        if _FIELDS.get(field["name"]) not in field["kinds"]:
-            raise ValueError(f"unsupported stdout policy type for {field['name']}")
+        name = field["name"]
+        if name in _FIELDS:
+            if _FIELDS[name] not in field["kinds"]:
+                raise ValueError(f"unsupported stdout policy type for {name}")
+        elif name.split(".", 1)[0] not in call_fields:
+            raise ValueError(f"unsupported stdout policy field {name}")
     return policy
 
 
-def validate_js_policy(policy_text: str) -> None:
+def validate_js_policy(
+    policy_text: str,
+    *,
+    call_fields: frozenset[str] = frozenset(),
+    context_schema: ContextSchema | None = None,
+) -> None:
     """Validate the single-policy, fixed-context profile used by the Node host."""
-    parse_js_policy(policy_text)
+    parse_js_policy(policy_text, call_fields=call_fields, context_schema=context_schema)
 
 
 def _serve(
@@ -226,6 +269,31 @@ def _serve(
         if type(op) is not str:
             raise ValueError("expected an operation name")
         keys = {"op", "policy", "authority"}
+        context_schema = None
+        schema_hash = os.environ.get("THIRSTY_JS_CONTEXT_SCHEMA_HASH")
+        if schema_hash is not None:
+            keys.add("context_schema")
+            raw_schema = request.get("context_schema")
+            if type(raw_schema) is not dict:
+                raise ValueError("Context schema required by the verified Node launch")
+            context_schema = ContextSchema.from_dict(raw_schema)
+            if context_schema.fingerprint() != schema_hash:
+                raise ValueError(
+                    "Context schema does not match the verified Node launch"
+                )
+        call_fields: frozenset[str] = frozenset()
+        if "call_fields" in request:
+            keys.add("call_fields")
+            fields = request["call_fields"]
+            if (
+                type(fields) is not list
+                or len(fields) > MAX_CALL_FIELDS
+                or any(not is_identifier_spelling(name) for name in fields)
+            ):
+                raise ValueError("Invalid governed function parameter inventory")
+            call_fields = frozenset(fields)
+            if len(fields) != len(call_fields) or "result" in call_fields:
+                raise ValueError("Invalid governed function parameter inventory")
         bound = None
         if "effects" in request:
             keys.add("effects")
@@ -236,18 +304,24 @@ def _serve(
             keys.add("text")
         elif op in ("import", "source-import"):
             keys.add("module")
+            if op == "source-import" and "source_integrity" in request:
+                keys.add("source_integrity")
         elif private_json and op not in CLOCK_TARGETS:
             keys.add("value")
-            if op == "read-file":
+            if op in {"read-file", "read-bytes"}:
                 keys.add("limit")
             elif op == "read-env":
                 keys.add("fallback")
             elif op == "write-file":
                 keys.add("text")
+            elif op == "write-bytes":
+                keys.add("hex")
             elif op == "normalize-text":
                 keys.add("form")
             elif op == "json-parse-checked":
                 keys.add("schema")
+            elif op == "governed-call":
+                keys.add("name")
         allowed = (
             _PRIVATE_OPS
             if private_json
@@ -269,10 +343,15 @@ def _serve(
         output = b""
         action, target = "write", "stdout"
         operation_module = None
+        source_integrity = None
         parts: tuple[str, ...] = ()
         metadata_path = ""
         limit = 0
-        env_key = fallback = ""
+        input_root: Path | None = None
+        env_key = fallback = file_text = ""
+        file_bytes = b""
+        directory_only = False
+        arguments: dict = {}
         if op == "write":
             if type(request["text"]) is not str:
                 raise ValueError("write requires text")
@@ -294,9 +373,33 @@ def _serve(
                 or not module.endswith(".thirsty")
             ):
                 raise ValueError("unexpected local source import")
+            source_integrity = request.get("source_integrity")
+            if "source_integrity" in request and type(source_integrity) is not str:
+                raise ValueError("unexpected local source integrity digest")
             # This request addresses embedded, already verified bytes. Do not
             # resolve or reopen the guest file after comparing the artifact.
             action, target = "import", str(Path(root).joinpath(*parts))
+        elif op in {"governed-call", "validate-governed-context"}:
+            if "call_fields" not in request or type(request["value"]) is not str:
+                raise ValueError("Invalid governed function context")
+            try:
+                arguments = decode_governed_snapshot(request["value"])
+                permitted = call_fields
+                if op == "validate-governed-context":
+                    permitted = permitted | {"result"}
+                if set(arguments) - permitted:
+                    raise ValueError("Invalid governed function argument inventory")
+            except (ValueError, RecursionError):
+                print("Governance denied: invalid governed context", file=stderr)
+                return 2
+            if op == "validate-governed-context":
+                if expired():
+                    return 124
+                stdout.write(b"true")
+                return 0
+            action = request["name"]
+            if not is_identifier_spelling(action):
+                raise ValueError("Invalid governed function name")
         elif op in PATH_OPERATIONS:
             try:
                 pathname_args = path_arguments(op, request["value"])
@@ -316,10 +419,16 @@ def _serve(
         elif op in READ_TARGETS:
             operation_module, prefix = READ_TARGETS[op]
             action = "read"
-            if op == "read-file":
+            if op in {"read-file", "read-bytes"}:
                 parts = file_parts(request["value"])
                 limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
+                if op == "read-bytes":
+                    try:
+                        input_root = Path.cwd()
+                    except OSError:
+                        print("Governed Node input read failed", file=stderr)
+                        return GUEST_OPERATION_FAILED
             elif op == "read-env":
                 env_key = environment_key(request["value"])
                 fallback = text_input(request["fallback"])
@@ -331,26 +440,41 @@ def _serve(
                 target = prefix + name
         elif op in _FILE_WRITES:
             try:
-                parts = output_parts(request["value"])
+                spelling = request["value"]
+                if type(spelling) is not str:
+                    raise ValueError("Expected a relative file path")
+                directory_only = op == "remove-entry" and spelling.endswith("/")
+                if directory_only and len(spelling.encode("utf-8")) > 4096:
+                    raise ValueError("Expected a bounded removal path")
+                parts = output_parts(spelling[:-1] if directory_only else spelling)
                 relative = "/".join(parts)
                 if op == "write-file":
                     file_text = text_input(request["text"])
                 else:
                     workdir = Path.cwd()
-                    destination = str(workdir.joinpath(*parts))
+                    if op == "write-bytes":
+                        file_bytes = decode_file_hex(request["hex"])
+                    else:
+                        destination = str(workdir.joinpath(*parts))
             except (OSError, ValueError):
-                print("Invalid file output path or text", file=stderr)
+                if op == "remove-entry":
+                    print("Invalid file removal path", file=stderr)
+                else:
+                    payload = "data" if op == "write-bytes" else "text"
+                    print(f"Invalid file output path or {payload}", file=stderr)
                 return GUEST_OPERATION_FAILED
             operation_module = WRITE_MODULE
-            target = _FILE_WRITES[op] + relative
-        policy = parse_js_policy(request["policy"])
+            target = _FILE_WRITES[op] + relative + ("/" if directory_only else "")
+        policy = parse_js_policy(
+            request["policy"], call_fields=call_fields, context_schema=context_schema
+        )
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
         return 1
 
     if (
         bound is not None
-        and op != "bind"
+        and op not in {"bind", "governed-call"}
         and op not in _DATA_IMPORTS
         and (action, target) not in bound
     ):
@@ -374,20 +498,70 @@ def _serve(
         if require_audit and archive is None:
             print("Governance denied: Node audit archive unavailable", file=stderr)
             return 2
+        launch_binding = None
+        if archive is not None:
+            try:
+                launch_binding = LaunchBinding.from_dict(
+                    load_context_json(os.environ.get("THIRSTY_JS_LAUNCH_BINDING", ""))
+                )
+                if launch_binding.host != "node":
+                    raise ValueError("Expected Node launch binding")
+                if op == "source-import" and source_integrity is None:
+                    raise ValueError("Missing verified source integrity digest")
+            except ValueError:
+                print(
+                    "Governance denied: invalid Node audit launch binding", file=stderr
+                )
+                return 2
         runtime = (
-            TarlRuntime(policy).set_archive(archive).set_require_audit(require_audit)
+            TarlRuntime(policy, launch_binding=launch_binding)
+            .set_archive(archive)
+            .set_require_audit(require_audit)
         )
         resources.callback(runtime.shutdown)
+        if context_schema is not None:
+            runtime.set_context_schema(context_schema)
         if not runtime.ensure_context_schema():
             print("Invalid governed stdout broker schema", file=stderr)
             return 1
-        broker = CapabilityBroker(runtime, authority=authority)
+        broker = CapabilityBroker(
+            runtime,
+            authority=authority,
+            source_integrity=source_integrity if launch_binding is not None else None,
+        )
         if op == "bind":
+            return 0
+        if op == "governed-call":
+            try:
+                context = governed_call_context(
+                    action, arguments, broker._authority_context()
+                )
+                expected = prepare_context(context).original_context_hash
+                call_decision, call_proof = runtime.evaluate_with_proof(context)
+                admitted = (
+                    call_decision.verdict == TarlVerdict.ALLOW
+                    and positive_context_authority_admissible(call_proof)
+                    and call_proof.original_context_hash == expected
+                )
+            except Exception:
+                admitted = False
+            if expired():
+                return 124
+            if not admitted:
+                print("Governance denied: governed function policy", file=stderr)
+                return 2
+            stdout.write(b"true")
             return 0
         try:
             if operation_module is not None:
                 broker.require("import", operation_module)
-            broker.require(action, target)
+            if op == "remove-entry":
+                require_unprotected_audit_destination(
+                    archive,
+                    destination,
+                    denial="file removal would remove audit storage",
+                )
+            decision = broker.require(action, target)
             if op == "make-directory":
                 try:
                     missing = missing_directories(destination)
@@ -408,6 +582,9 @@ def _serve(
                     broker.require("write", parent_target)
                     if expired():
                         return 124
+        except PublicationIntentDenied as error:
+            print(f"Governance denied: {error}", file=stderr)
+            return 2
         except CapabilityDenied as denial:
             denied_action, denied_target = denial.action, denial.target
             print(
@@ -454,6 +631,8 @@ def _serve(
                 data: str | bool | list[str]
                 if op == "read-file":
                     data = text_input(read_file(parts, limit))
+                elif op == "read-bytes":
+                    data = read_file_bytes(parts, limit, root=input_root).hex()
                 elif op == "read-env":
                     data = text_input(os.environ.get(env_key, fallback))
                 elif op == "file-exists":
@@ -465,31 +644,89 @@ def _serve(
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _FILE_WRITES:
+            operation = {
+                "make-directory": "directory creation",
+                "remove-entry": "file removal",
+            }.get(op, "file publication")
 
             def before_mutation():
                 if expired():
                     raise _OutputDeadline
 
             try:
-                if op == "write-file":
-                    count = write_file_atomic(
-                        relative, file_text, before_publish=before_mutation
-                    )
+                if op in {"write-file", "write-bytes"}:
+
+                    @contextmanager
+                    def publish_output(destination: str):
+                        with PublicationDispatch(destination=destination) as dispatch:
+                            approval = broker.require(action, target)
+                            dispatch.prepare(runtime, approval.proof)
+                            dispatch.check_authorization_windows()
+
+                            def apply_publication(apply):
+                                before_mutation()
+                                dispatch.publish(apply)
+
+                            yield apply_publication
+
+                    if op == "write-file":
+                        count = write_file_atomic(
+                            relative,
+                            file_text,
+                            before_publish=before_mutation,
+                            publication=publish_output,
+                        )
+                    else:
+                        count = write_bytes_atomic(
+                            relative,
+                            file_bytes,
+                            root=workdir,
+                            before_publish=before_mutation,
+                            publication=publish_output,
+                        )
                     output = str(count).encode("ascii")
-                else:
+                elif op == "make-directory":
                     created = create_canonical_directories(
                         destination, missing, before_mutation
                     )
                     output = json.dumps(created).encode("ascii")
+                elif op == "remove-entry":
+                    removed = remove_canonical_entry(
+                        destination, before_mutation, directory_only=directory_only
+                    )
+                    output = json.dumps(removed).encode("ascii")
             except _OutputDeadline:
                 return 124
+            except (CapabilityDenied, PublicationIntentDenied):
+                print(f"Governance denied: {operation}", file=stderr)
+                return 2
+            except PublicationOutcomeUnavailable as error:
+                print(str(error), file=stderr)
+                return 1
             except (OSError, ValueError):
-                verb = (
-                    "file publication" if op == "write-file" else "directory creation"
-                )
-                print(f"Governed Node {verb} failed", file=stderr)
+                print(f"Governed Node {operation} failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        if op == "write" or private_json:
+        if op == "write":
+            try:
+                with PublicationDispatch() as dispatch:
+                    dispatch.prepare(runtime, decision.proof)
+                    dispatch.check_authorization_windows()
+                    if expired():
+                        return 124
+
+                    def write_and_flush():
+                        if stdout.write(output) != len(output):
+                            raise OSError("Short stdout write")
+                        stdout.flush()
+
+                    dispatch.publish(write_and_flush)
+            except PublicationIntentDenied as error:
+                print(f"Governance denied: {error}", file=stderr)
+                return 2
+            except PublicationOutcomeUnavailable as error:
+                print(str(error), file=stderr)
+                return 1
+        elif private_json:
             if expired():
                 return 124
             stdout.write(output)

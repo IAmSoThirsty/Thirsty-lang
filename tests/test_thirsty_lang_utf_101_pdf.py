@@ -22,6 +22,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from build_thirsty_lang_utf_101 import (  # noqa: E402
     CanonicalDocTemplate,
     MarkdownRenderer,
+    inline_markup,
     load_manifest,
     make_styles,
     register_fonts,
@@ -51,6 +52,15 @@ def _pdf_text_fragments(page):
 def _running_header(page):
     height = float(page.mediabox.height)
     return [text for text, _x, y in _pdf_text_fragments(page) if y > height - 36]
+
+
+def test_inline_code_keeps_operators_and_markdown_literals_opaque():
+    value = "Use `sequence * count` or **reverse with `count * sequence`**. `[x](/p) ~~ **`."
+    mono = '<font name="Courier" color="#075985">'
+    assert inline_markup(value, MANIFEST) == (
+        f"Use {mono}sequence * count</font> or <b>reverse with "
+        f"{mono}count * sequence</font></b>. {mono}[x](/p) ~~ **</font>."
+    )
 
 
 def test_pdf_table_parser_preserves_pipe_operators_in_code_spans():
@@ -354,7 +364,7 @@ def test_adjacent_wide_tables_do_not_insert_a_blank_portrait_page(
 
 def test_manifest_is_complete_and_repository_confined():
     config = load_manifest(MANIFEST)
-    assert config.software_version == "0.9.8"
+    assert config.software_version == "0.9.9"
     assert len(config.documents) >= 14
     paths = {
         document.path.relative_to(ROOT).as_posix() for document in config.documents
@@ -434,7 +444,7 @@ def test_embedded_docs_report_the_package_version(tmp_path: Path):
         text=True,
     )
     generated = (output / "index.html").read_text(encoding="utf-8")
-    assert "v0.9.8" in generated
+    assert "v0.9.9" in generated
     assert "v1.0.0" not in generated
     assert "tarl-lsp" in generated
     assert "Documentation:" in completed.stdout

@@ -11,6 +11,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import StrEnum
 
+from utf.tarl.launch_binding import LaunchBinding
+from utf.tarl.source_import import SourceImportBinding
+
 # Safety ordering: DENY=0 < ESCALATE=1 < ALLOW=2
 _VERDICT_RANK: dict[TarlVerdict, int] = {}
 
@@ -292,6 +295,8 @@ class TarlProof:
     context_schema_representation_id: str | None = None
     context_schema_validation_status: str | None = None
     expires_at: str | None = None
+    launch_binding: LaunchBinding | None = None
+    source_import: SourceImportBinding | None = None
 
     def _context_binding(self) -> dict[str, str | None]:
         return {
@@ -331,6 +336,10 @@ class TarlProof:
         schema_binding = self._schema_binding()
         if any(value is not None for value in schema_binding.values()):
             data["context_schema_binding"] = schema_binding
+        if self.launch_binding is not None:
+            data["launch_binding"] = self.launch_binding.to_dict()
+        if self.source_import is not None:
+            data["source_import"] = self.source_import.to_dict()
         return json.dumps(
             data, sort_keys=True, separators=(",", ":"), allow_nan=False
         ).encode("utf-8")
@@ -350,6 +359,10 @@ class TarlProof:
         }
         data.update(self._context_binding())
         data.update(self._schema_binding())
+        if self.launch_binding is not None:
+            data["launch_binding"] = self.launch_binding.to_dict()
+        if self.source_import is not None:
+            data["source_import"] = self.source_import.to_dict()
         return data
 
     def to_json(self) -> str:
@@ -379,6 +392,16 @@ class TarlProof:
             context_schema_representation_id=d.get("context_schema_representation_id"),
             context_schema_validation_status=d.get("context_schema_validation_status"),
             expires_at=d.get("expires_at"),
+            launch_binding=(
+                LaunchBinding.from_dict(d["launch_binding"])
+                if "launch_binding" in d
+                else None
+            ),
+            source_import=(
+                SourceImportBinding.from_dict(d["source_import"])
+                if "source_import" in d
+                else None
+            ),
         )
 
     @classmethod

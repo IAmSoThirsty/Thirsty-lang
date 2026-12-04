@@ -16,7 +16,8 @@ ALLOW_OUTPUT = 'when action == "write" and target == "stdout" => ALLOW\n'
 DENY = "when true => DENY\n"
 
 
-def test_suspension_and_replay_with_lexical_closure(tmp_path):
+@pytest.mark.parametrize("anonymous", [False, True], ids=["named", "anonymous"])
+def test_suspension_and_replay_with_lexical_closure(tmp_path, anonymous):
     source = """drink mut pulls = 0
 glass make(base: Int) {
     glass* squares(count: Int = 3) -> Unfold[Int] effects [] {
@@ -39,9 +40,13 @@ pour pulls
 pour [item for item in factory(count: 2)]
 pour pulls
 """
+    if anonymous:
+        source = source.replace("glass* squares(", "drink squares = glass*(")
     parsed, errors, _ = _check_source(source)
     assert not errors, errors
     source = format_program(parsed)
+    if anonymous:
+        assert "glass*(count: Int = 3) -> Unfold[Int] effects []" in source
     path, artifact, policy = compile_program(tmp_path, source, ALLOW_OUTPUT + DENY)
     run_both(
         tmp_path,
@@ -53,8 +58,28 @@ pour pulls
     manifest = json.loads(
         path.with_suffix(".manifest.json").read_text(encoding="utf-8")
     )
-    info = next(entry for entry in manifest["functions"] if entry["name"] == "squares")
+    name = "<lambda>" if anonymous else "squares"
+    info = next(entry for entry in manifest["functions"] if entry["name"] == name)
     assert info["generator"] and info["return_type"] == "Unfold[Int]"
+    assert info["effect_bound"] == [] and info["defaulted_parameters"] == ["count"]
+
+
+def test_anonymous_generator_supports_recursion_and_immediate_construction(tmp_path):
+    source = """drink count_up = glass*(n: Int) -> Unfold[Int] effects [] {
+    thirsty (n > 0) {
+        for item in count_up(n - 1) { yield item }
+        yield n
+    }
+}
+glass*() effects [] { yield 99 }();
+pour [item for item in count_up(n: 3)]
+pour [item for item in glass*() { yield "inline" }()][0]
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source, ALLOW_OUTPUT + DENY),
+        output="[1, 2, 3]\ninline\n",
+    )
 
 
 def test_control_flow_and_recovery_continue_after_yield(tmp_path):
@@ -85,7 +110,8 @@ pour [item for item in values()]
     )
 
 
-def test_ordinary_cleanup_can_complete_before_or_after_yield(tmp_path):
+@pytest.mark.parametrize("anonymous", [False, True], ids=["named", "anonymous"])
+def test_ordinary_cleanup_can_complete_before_or_after_yield(tmp_path, anonymous):
     source = """glass* values() -> Unfold[Int] effects [write "stdout"] {
     cleanup { pour "begin" } finally { pour "begin done" }
     yield 4
@@ -95,6 +121,8 @@ for item in values() { pour item; break }
 pour "second"
 for item in values() { pour item }
 """
+    if anonymous:
+        source = source.replace("glass* values(", "drink values = glass*(")
     run_both(
         tmp_path,
         *compile_program(tmp_path, source, ALLOW_OUTPUT + DENY),
@@ -138,12 +166,35 @@ pour [item for item in values()]
         ),
     ],
 )
-def test_invalid_generator_forms_fail_the_checker(source, diagnostic):
+@pytest.mark.parametrize("anonymous", [False, True], ids=["named", "anonymous"])
+def test_invalid_generator_forms_fail_the_checker(source, diagnostic, anonymous):
+    if anonymous:
+        source = source.replace("glass* one(", "drink one = glass*(")
     _, errors, _ = _check_source(source)
     assert any(diagnostic in error.format() for error in errors)
 
 
-def test_typed_generator_rejects_a_dynamic_invalid_item_before_loop_body(tmp_path):
+@pytest.mark.parametrize(
+    "source",
+    ["glass* producer() ] yield 1 }", "drink producer = glass*() ] yield 1 }"],
+    ids=["named", "anonymous"],
+)
+def test_generator_requires_opening_brace(source):
+    _, errors, _ = _check_source(source)
+    assert any("Expected LBRACE" in error.message for error in errors)
+
+
+def test_anonymous_generator_checks_effect_bound():
+    _, errors, _ = _check_source(
+        'drink producer = glass*() effects [] { yield 1; pour "denied" }'
+    )
+    assert any("declared bound" in error.message for error in errors)
+
+
+@pytest.mark.parametrize("anonymous", [False, True], ids=["named", "anonymous"])
+def test_typed_generator_rejects_a_dynamic_invalid_item_before_loop_body(
+    tmp_path, anonymous
+):
     source = """glass* values(value: Any) -> Unfold[Int] {
     yield 2
     yield value
@@ -151,10 +202,30 @@ def test_typed_generator_rejects_a_dynamic_invalid_item_before_loop_body(tmp_pat
 spillage { for item in values("wrong") { pour item } }
 error { pour "item rejected" }
 """
+    if anonymous:
+        source = source.replace("glass* values(", "drink values = glass*(")
     run_both(
         tmp_path,
         *compile_program(tmp_path, source),
         output="2\nitem rejected\n",
+    )
+
+
+def test_anonymous_generator_bound_follows_dynamic_callback_after_yield(tmp_path):
+    source = """glass print_value() effects [write "stdout"] { pour "unexpected" }
+drink factory = glass*(callback: Any) -> Unfold[Int] effects [] {
+    yield 1
+    callback()
+}
+spillage { for item in factory(print_value) { pour item } }
+error { pour "caught" }
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source, ALLOW_OUTPUT + DENY),
+        code=2,
+        error="governance denied",
+        output="1\n",
     )
 
 
@@ -180,13 +251,18 @@ pour factory.yield(6)
 
 
 @pytest.mark.parametrize("restriction", ["creator", "consumer"])
-def test_later_pull_rechecks_creator_and_consumer_bounds(tmp_path, restriction):
+@pytest.mark.parametrize("anonymous", [False, True], ids=["named", "anonymous"])
+def test_later_pull_rechecks_creator_and_consumer_bounds(
+    tmp_path, restriction, anonymous
+):
     source = """glass* values() -> Unfold[Int] effects [write "stdout"] {
     yield 4
     pour "unexpected"
     yield 5
 }
 """
+    if anonymous:
+        source = source.replace("glass* values(", "drink values = glass*(")
     if restriction == "creator":
         source += """glass make() -> Unfold[Int] effects [] { return values() }
 drink recipe = make()
@@ -207,13 +283,16 @@ spillage { use(values()) } error { pour "caught" }
     )
 
 
-def test_resumed_infinite_body_is_stopped_and_cannot_be_caught(tmp_path):
+@pytest.mark.parametrize("anonymous", [False, True], ids=["named", "anonymous"])
+def test_resumed_infinite_body_is_stopped_and_cannot_be_caught(tmp_path, anonymous):
     source = """glass* values() -> Unfold[Int] {
     yield 7
     refill (true) {}
 }
 spillage { for item in values() { pour item } } error { pour "caught" }
 """
+    if anonymous:
+        source = source.replace("glass* values(", "drink values = glass*(")
     entry, artifact, policy = compile_program(tmp_path, source)
     for host, program in (("run", entry), ("run-js", artifact)):
         launch(

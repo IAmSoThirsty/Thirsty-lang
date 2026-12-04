@@ -22,7 +22,7 @@ from utf.tarl.core import PolicyParser, SafeExpr
 from utf.tarl.optional_analysis import (
     UnsupportedOptionalAnalysis,
     partition_cases,
-    uses_optional_boolean,
+    uses_optional_field,
 )
 from utf.tarl.spec import TarlPolicy, TarlRule, TarlVerdict
 
@@ -173,7 +173,7 @@ def _unavailable(kind: str) -> AnalysisResult:
 
 
 def _optional_result(kind: str, *policies: TarlPolicy) -> AnalysisResult | None:
-    if not uses_optional_boolean(policies):
+    if not uses_optional_field(policies):
         return None
     try:
         cases = partition_cases(*policies)
@@ -632,7 +632,7 @@ class PolicyAnalyzer:
     """
     Static analysis engine for a single T.A.R.L. policy.
 
-    All methods return AnalysisResult. Policies with IS_TRUE use finite context
+    All methods return AnalysisResult. Policies with optional fields use finite context
     partitions. The remaining policies use the optional Z3 solver.
     """
 

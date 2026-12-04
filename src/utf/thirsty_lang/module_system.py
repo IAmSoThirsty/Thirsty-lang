@@ -45,10 +45,12 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
     "thirst::path": {"absolute": "read", "relative": "read"},
     "thirst::fs": {
         "read_file": "read",
+        "read_bytes": "read",
         "exists": "read",
         "list_dir": "read",
         "write_file": "write",
         "write_file_atomic": "write",
+        "write_bytes_atomic": "write",
         "mkdir": "write",
         "remove": "write",
     },
@@ -383,6 +385,7 @@ def _make_fs_module() -> dict:
     from utf.thirsty_lang.file_output import (
         create_canonical_directories,
         remove_canonical_entry,
+        write_bytes_atomic,
         write_canonical_file,
         write_file_atomic,
     )
@@ -391,6 +394,7 @@ def _make_fs_module() -> dict:
         file_path_string,
         list_canonical_directory,
         open_canonical_input,
+        read_bytes,
     )
 
     def read_file(
@@ -481,8 +485,10 @@ def _make_fs_module() -> dict:
 
     return {
         "read_file": read_file,
+        "read_bytes": read_bytes,
         "write_file": write_file,
         "write_file_atomic": write_file_atomic,
+        "write_bytes_atomic": write_bytes_atomic,
         "exists": exists,
         "list_dir": list_dir,
         "mkdir": mkdir,
@@ -836,17 +842,17 @@ def _make_process_module() -> dict:
 def _make_log_module() -> dict:
     """thirst::log — Logging utilities."""
 
-    def info(msg: str) -> None:
-        print(f"[INFO] {msg}")
+    def info(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[INFO] {msg}")
 
-    def warn(msg: str) -> None:
-        print(f"[WARN] {msg}")
+    def warn(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[WARN] {msg}")
 
-    def error(msg: str) -> None:
-        print(f"[ERROR] {msg}")
+    def error(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[ERROR] {msg}")
 
-    def debug(msg: str) -> None:
-        print(f"[DEBUG] {msg}")
+    def debug(msg: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"[DEBUG] {msg}")
 
     return {
         "info": info,
@@ -872,11 +878,12 @@ def _make_test_module() -> dict:
             raise AssertionError(f"AssertionError: {v!r} is not truthy")
 
     def assert_raises(fn: Callable[..., Any], *args, **kwargs) -> None:
+        from utf.thirsty_lang.execution import ExecutionError
         from utf.thirsty_lang.interpreter import GovernanceViolation
 
         try:
             fn(*args, **kwargs)
-        except GovernanceViolation:
+        except (GovernanceViolation, ExecutionError):
             raise
         except Exception:
             return
@@ -884,12 +891,12 @@ def _make_test_module() -> dict:
 
     describe_results = {}
 
-    def describe(name: str) -> None:
+    def describe(name: str, *, _emit: Callable[[str], None] | None = None) -> None:
         describe_results["current"] = name
-        print(f"\n  {name}")
+        (_emit or print)(f"\n  {name}")
 
-    def it(name: str) -> None:
-        print(f"    ✓ {name}")
+    def it(name: str, *, _emit: Callable[[str], None] | None = None) -> None:
+        (_emit or print)(f"    ✓ {name}")
 
     return {
         "assert_eq": assert_eq,

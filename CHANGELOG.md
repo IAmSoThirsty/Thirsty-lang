@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.9] - 2026-12-04
+
+Development commits 71–80 after 0.9.1, ending at `b9e95b49605eb5caec70f7e288aee4264d147ddb`. Local release tag `pypi-v0.9.9`.
+
+- Bind audited decisions to governed launches (`2b14006d1e04`)
+- Bind audited decisions to checked source imports (`aeed301795f5`)
+- Record governed stdout intents and host outcomes (`a51146d13d0a`)
+- Record atomic file publication intents and outcomes (`2962f331a637`)
+- Support anonymous suspended generators on both hosts (`69e0742f25f1`)
+- Expose portable TSCG-B text frames on governed Node (`b74225d54edb`)
+- Add governed binary file reads and atomic writes (`6614e3067e51`)
+- Add portable guarded single-entry file removal (`67f765685637`)
+- Enforce governed function contracts on Node (`a9884c946f1a`)
+- Bind explicit Node schemas and support typed optional TARL fields (`b9e95b49605e`)
+
 ## [0.9.8] - 2026-12-04
 
 Development commits 61–70 after 0.9.1, ending at `ce22e7fc449369ff83242990f5349ec1fa02a1d9`. Local release tag `pypi-v0.9.8`.

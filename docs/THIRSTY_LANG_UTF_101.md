@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.8**
+- **Canonical bridge manual for Thirsty-Lang 0.9.9**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.8 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.9 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.8 wheel configuration packages these namespaces:
+The 0.9.9 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.8 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.9 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.8 Python package build and are not part of its
+are not included in the 0.9.9 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.8 installation.
+Use an isolated environment for the pinned 0.9.9 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.8-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.9-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.8-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.9-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -499,6 +499,18 @@ design-by-contract even with host Core opt-out. Under the default governance
 floor, contracted methods and governed top-level calls also require policy and
 authority admission. Contracts do not supply authority themselves.
 
+Named function contracts also run on governed Node. Both hosts check
+effective arguments and live snapshots at entry, and validate the actual
+return before exit predicates. The Node host sends the entry context through
+TARL and binds its positive decision to the same projected values. See
+[Portable governed function contracts](GENERAL_PURPOSE_LANGUAGE.md#portable-governed-function-contracts)
+for a program and policy that work on both hosts.
+
+For a policy shared by governed calls and ordinary effects, `VALUE_OR` allows
+a typed fallback for an absent field and still rejects malformed values.
+Both hosts accept an explicit TARL schema. Node binds the schema into its
+artifact and checks it again at launch.
+
 #### 7.3.1 Governed native values: M3.5
 
 Governed function and contract-bearing method entry/exit contexts accept exact
@@ -708,7 +720,7 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.8 standard library registers 17 namespaces:
+The 0.9.9 standard library registers 17 namespaces:
 
 ```text
 thirst::time          thirst::crypto       thirst::reservoir
@@ -735,7 +747,7 @@ Governed mode wraps the functions currently declared in
 
 | Namespace | Mapped actions |
 |---|---|
-| `thirst::fs` | `read_file`, `exists`, `list_dir` as `read`; `write_file`, `mkdir`, `remove` as `write` |
+| `thirst::fs` | `read_file`, `read_bytes`, `exists`, `list_dir` as `read`. `write_file`, `write_file_atomic`, `write_bytes_atomic`, `mkdir`, `remove` as `write`. |
 | `thirst::http` | `get`, `post`, `put`, `delete` as `network` |
 | `thirst::net` | TCP/UDP connect, listen/bind, accept, send, receive, and close as `network` |
 | `thirst::env` | `get`, `all` as `read`; `set` as `write` |
@@ -748,6 +760,12 @@ This table is a boundary, not a claim that every callable in all 17 namespaces
 is mediated. The interpreter additionally wraps time reads/sleep and crypto
 randomness/UUID for effect checks. A production embedding must inspect every
 additional host adapter it exposes and route external effects through the broker.
+
+Guarded removal on the reference and Node hosts opens exactly one named file
+or empty directory under the applicable host rules. The Node policy grants
+`write` on `thirst::fs.remove:<relative path>`. The active operator audit
+archive remains protected. See [Guarded removal](GENERAL_PURPOSE_LANGUAGE.md#guarded-removal)
+for runnable commands and platform behavior.
 
 ### 8.3 Package manager scope
 
@@ -762,7 +780,7 @@ verification of externally fetched code.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.8 command family. Use each command's `--help` for
+The following is the 0.9.9 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -1555,7 +1573,12 @@ CRC32              4 bytes
 SHA-256             32 bytes
 ```
 
-Guest programs can import `thirst::tscgb` for the v1 text profile. Its `encode` accepts up to 65,535 UTF-8 bytes. Its `decode` requires precisely one zero-flag frame as native bytes or a list of integer octets. The import uses the ordinary TARL import gate.
+Guest programs on the reference and governed Node hosts can import `thirst::tscgb` for the v1 text profile. Its `encode` accepts up to 65,535 UTF-8 bytes. Its `decode` requires precisely one zero-flag frame as native bytes or a list of integer octets and preserves the exact text. The import uses the ordinary TARL import gate. Encoding and decoding work inside `effects []` after the import. See the portable example in [General Purpose Language](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames).
+
+Use `thirst::fs.write_bytes_atomic` to save a frame and `thirst::fs.read_bytes`
+to reopen it on either host. Each file operation requires its own TARL effect
+grant. See [Binary files](GENERAL_PURPOSE_LANGUAGE.md#binary-files) for the
+permissions and a complete example.
 
 The minimum frame is 44 bytes. The decoder verifies magic, version, declared
 length, CRC32, and SHA-256. `StreamDecoder` buffers partial input and can
@@ -1797,7 +1820,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.8-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.9-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -1836,7 +1859,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.8 |
+| Term | Meaning in Thirsty-Lang 0.9.9 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -1952,7 +1975,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.8 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.9 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

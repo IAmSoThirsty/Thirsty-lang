@@ -15,12 +15,15 @@ Usage::
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
 from pathlib import Path
+from re import fullmatch
 
-from utf.tarl.spec import TarlProof
+from utf.tarl.spec import TarlProof, TarlVerdict
 
 # Genesis link for the per-archive hash chain (prev_hash of the first record).
 _GENESIS = "sha256:" + hashlib.sha256(b"TARL-AUDIT-GENESIS").hexdigest()
@@ -48,6 +51,120 @@ class ChainVerification:
         status = "INTACT" if self.valid else "BROKEN"
         tail = "" if self.valid else f" at row {self.broken_at}: {self.reason}"
         return f"[{status}] audit chain, {self.length} record(s){tail}"
+
+
+@dataclass(frozen=True)
+class _Journal:
+    table: str
+    schema: str
+    label: str
+    success: str
+    genesis: str
+    has_destination: bool = False
+
+    @property
+    def outcomes(self) -> tuple[str, str, str]:
+        return self.success, "uncertain", "not_dispatched"
+
+    @property
+    def destination_column(self) -> str:
+        return ", destination_integrity" if self.has_destination else ""
+
+
+_STDOUT = _Journal(
+    "stdout_events",
+    "thirsty.stdout.v1",
+    "stdout",
+    "flushed",
+    "sha256:" + hashlib.sha256(b"TARL-STDOUT-GENESIS-v1").hexdigest(),
+)
+_FILE_PUBLICATION = _Journal(
+    "file_publication_events",
+    "thirsty.file-publication.v1",
+    "file publication",
+    "published",
+    "sha256:" + hashlib.sha256(b"TARL-FILE-PUBLICATION-GENESIS-v1").hexdigest(),
+    has_destination=True,
+)
+
+
+@dataclass(frozen=True)
+class PublicationReceipt:
+    dispatch_id: str
+    run_id: str
+    proof_id: int
+    proof_hash: str
+    prepared_at: str
+    outcome: str = "unresolved"
+    observed_at: str | None = None
+
+
+@dataclass(frozen=True, kw_only=True)
+class FilePublicationReceipt(PublicationReceipt):
+    destination_integrity: str
+
+
+@dataclass(frozen=True)
+class PublicationReport:
+    valid: bool
+    head: str
+    receipts: tuple[PublicationReceipt, ...] = ()
+    error: str = ""
+
+
+StdoutReceipt = PublicationReceipt
+StdoutReport = PublicationReport
+
+
+def _journal_schema(journal: _Journal) -> str:
+    destination = (
+        "destination_integrity TEXT NOT NULL," if journal.has_destination else ""
+    )
+    return f"""
+        CREATE TABLE IF NOT EXISTS {journal.table} (
+            id INTEGER PRIMARY KEY,
+            dispatch_id TEXT NOT NULL,
+            phase TEXT NOT NULL CHECK(phase IN ('intent', 'outcome')),
+            outcome TEXT NOT NULL CHECK(
+                (phase = 'intent' AND outcome = 'unresolved') OR
+                (phase = 'outcome' AND outcome IN ('{journal.success}', 'uncertain', 'not_dispatched'))
+            ),
+            recorded_at TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            proof_id INTEGER NOT NULL,
+            proof_hash TEXT NOT NULL,
+            {destination}
+            prev_hash TEXT NOT NULL,
+            entry_hash TEXT NOT NULL,
+            UNIQUE(dispatch_id, phase)
+        );
+    """
+
+
+def _effect_record(
+    journal: _Journal,
+    dispatch_id: str,
+    phase: str,
+    outcome: str,
+    recorded_at: str,
+    run_id: str,
+    proof_id: int,
+    proof_hash: str,
+    destination_integrity: str | None,
+) -> str:
+    fields = [
+        journal.schema,
+        dispatch_id,
+        phase,
+        outcome,
+        recorded_at,
+        run_id,
+        proof_id,
+        proof_hash,
+    ]
+    if journal.has_destination:
+        fields.append(destination_integrity)
+    return json.dumps(fields, separators=(",", ":"))
 
 
 class TarlAuditArchive:
@@ -138,6 +255,9 @@ class TarlAuditArchive:
                 CREATE INDEX IF NOT EXISTS idx_evaluated_at
                     ON proofs (evaluated_at);
             """)
+            conn.executescript(
+                _journal_schema(_STDOUT) + _journal_schema(_FILE_PUBLICATION)
+            )
             # Migrate older archives that predate the hash chain.
             existing = {
                 r[1] for r in conn.execute("PRAGMA table_info(proofs)").fetchall()
@@ -219,6 +339,300 @@ class TarlAuditArchive:
                     "(intent_id, run_id, generation, scope_hash) VALUES (?, ?, ?, ?)",
                     (intent_id, run_id, generation, scope_hash),
                 )
+
+    # ── Publication observations ─────────────────────────────────────────────
+
+    def protects_destination(self, destination: str) -> bool:
+        """Recognize the active archive and its SQLite companions."""
+        with self._lock:
+            databases = self._connect().execute("PRAGMA database_list").fetchall()
+        filename = next((row[2] for row in databases if row[1] == "main"), "")
+        if not filename:
+            return False
+        target = Path(destination).resolve()
+        storage = Path(filename)
+        for path in {storage, storage.resolve()}:
+            if any(
+                target == Path(str(path) + suffix).resolve()
+                for suffix in ("", "-journal", "-wal", "-shm")
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _append_effect_event(
+        conn: sqlite3.Connection,
+        journal: _Journal,
+        dispatch_id: str,
+        phase: str,
+        outcome: str,
+        run_id: str,
+        proof_id: int,
+        proof_hash: str,
+        destination_integrity: str | None = None,
+    ) -> None:
+        recorded_at = datetime.now(UTC).isoformat()
+        record = _effect_record(
+            journal,
+            dispatch_id,
+            phase,
+            outcome,
+            recorded_at,
+            run_id,
+            proof_id,
+            proof_hash,
+            destination_integrity,
+        )
+        latest = conn.execute(
+            f"SELECT entry_hash FROM {journal.table} ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+        prev = latest[0] if latest else journal.genesis
+        destination_value = ", ?" if journal.has_destination else ""
+        destination_arg = (destination_integrity,) if journal.has_destination else ()
+        conn.execute(
+            f"""INSERT INTO {journal.table}
+                (dispatch_id, phase, outcome, recorded_at, run_id, proof_id, proof_hash
+                 {journal.destination_column}, prev_hash, entry_hash)
+                VALUES (?, ?, ?, ?, ?, ?, ?{destination_value}, ?, ?)""",
+            (
+                dispatch_id,
+                phase,
+                outcome,
+                recorded_at,
+                run_id,
+                proof_id,
+                proof_hash,
+                *destination_arg,
+                prev,
+                _entry_hash(prev, record),
+            ),
+        )
+
+    def prepare_stdout(self, proof: TarlProof, dispatch_id: str) -> None:
+        """Commit a stdout intent anchored to a persisted launch decision."""
+        self._prepare_effect(_STDOUT, proof, dispatch_id)
+
+    def prepare_file_publication(
+        self, proof: TarlProof, dispatch_id: str, destination_integrity: str
+    ) -> None:
+        """Commit the destination digest and authorization before publication."""
+        if not fullmatch("sha256-[0-9a-f]{64}", destination_integrity):
+            raise ValueError("Invalid file publication destination digest")
+        self._prepare_effect(
+            _FILE_PUBLICATION, proof, dispatch_id, destination_integrity
+        )
+
+    def _prepare_effect(
+        self,
+        journal: _Journal,
+        proof: TarlProof,
+        dispatch_id: str,
+        destination_integrity: str | None = None,
+    ) -> None:
+        if (
+            proof.verdict is not TarlVerdict.ALLOW
+            or proof.launch_binding is None
+            or proof.source_import is not None
+        ):
+            raise ValueError("Publication intent requires a launch-bound ALLOW proof")
+        if not fullmatch("[0-9a-f]{32}", dispatch_id):
+            raise ValueError("Invalid publication dispatch identifier")
+        proof_json = proof.to_json()
+        with self._lock:
+            conn = self._connect()
+            conn.execute("PRAGMA synchronous = EXTRA")
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    """SELECT id, prev_hash, entry_hash FROM proofs
+                       WHERE evaluated_at = ? AND verdict = 'ALLOW' AND proof_json = ?
+                       ORDER BY id DESC LIMIT 1""",
+                    (proof.evaluated_at, proof_json),
+                ).fetchone()
+                if (
+                    row is None
+                    or not row[1]
+                    or row[2] != _entry_hash(row[1], proof_json)
+                ):
+                    raise ValueError("Stored publication decision unavailable")
+                self._append_effect_event(
+                    conn,
+                    journal,
+                    dispatch_id,
+                    "intent",
+                    "unresolved",
+                    proof.launch_binding.run_id,
+                    row[0],
+                    row[2],
+                    destination_integrity,
+                )
+
+    def finish_stdout(self, dispatch_id: str, outcome: str) -> None:
+        """Append at most one host result for a stdout intent."""
+        self._finish_effect(_STDOUT, dispatch_id, outcome)
+
+    def finish_file_publication(self, dispatch_id: str, outcome: str) -> None:
+        """Append at most one host result for a file publication intent."""
+        self._finish_effect(_FILE_PUBLICATION, dispatch_id, outcome)
+
+    def _finish_effect(self, journal: _Journal, dispatch_id: str, outcome: str) -> None:
+        if outcome not in journal.outcomes:
+            raise ValueError(f"Unsupported {journal.label} outcome")
+        with self._lock:
+            conn = self._connect()
+            conn.execute("PRAGMA synchronous = EXTRA")
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    f"SELECT run_id, proof_id, proof_hash{journal.destination_column} "
+                    f"FROM {journal.table} WHERE dispatch_id = ? AND phase = 'intent'",
+                    (dispatch_id,),
+                ).fetchone()
+                if row is None:
+                    raise ValueError(f"{journal.label.capitalize()} intent unavailable")
+                self._append_effect_event(
+                    conn, journal, dispatch_id, "outcome", outcome, *row
+                )
+
+    def stdout_report(self, expected_head: str | None = None) -> StdoutReport:
+        """Verify stdout events, their lifecycle, and their linked TARL decisions."""
+        return self._publication_report(_STDOUT, expected_head)
+
+    def file_publication_report(
+        self, expected_head: str | None = None
+    ) -> PublicationReport:
+        """Verify file publication events, destinations, and linked TARL decisions."""
+        return self._publication_report(_FILE_PUBLICATION, expected_head)
+
+    def _publication_report(
+        self, journal: _Journal, expected_head: str | None
+    ) -> PublicationReport:
+        with self._lock:
+            conn = self._connect()
+            exists = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                (journal.table,),
+            ).fetchone()
+            destination = (
+                "e.destination_integrity" if journal.has_destination else "NULL"
+            )
+            rows = (
+                conn.execute(
+                    f"""SELECT e.id, e.dispatch_id, e.phase, e.outcome, e.recorded_at,
+                               e.run_id, e.proof_id, e.proof_hash, {destination},
+                               e.prev_hash, e.entry_hash, p.prev_hash, p.entry_hash, p.proof_json
+                        FROM {journal.table} e LEFT JOIN proofs p ON p.id = e.proof_id
+                        ORDER BY e.id"""
+                ).fetchall()
+                if exists
+                else []
+            )
+
+        head = journal.genesis
+        receipts: dict[str, PublicationReceipt] = {}
+        for row in rows:
+            (
+                seq,
+                dispatch_id,
+                phase,
+                outcome,
+                recorded_at,
+                run_id,
+                proof_id,
+                proof_hash,
+                destination_integrity,
+                previous,
+                entry_hash,
+                proof_previous,
+                actual_hash,
+                proof_json,
+            ) = row
+            record = _effect_record(
+                journal,
+                dispatch_id,
+                phase,
+                outcome,
+                recorded_at,
+                run_id,
+                proof_id,
+                proof_hash,
+                destination_integrity,
+            )
+            if previous != head or entry_hash != _entry_hash(head, record):
+                return PublicationReport(
+                    False, head, error=f"Broken {journal.label} chain at row {seq}"
+                )
+            if journal.has_destination and (
+                type(destination_integrity) is not str
+                or not fullmatch("sha256-[0-9a-f]{64}", destination_integrity)
+            ):
+                return PublicationReport(
+                    False, head, error=f"Invalid destination at row {seq}"
+                )
+            if (
+                not proof_previous
+                or proof_hash != actual_hash
+                or _entry_hash(proof_previous, proof_json) != proof_hash
+            ):
+                return PublicationReport(
+                    False, head, error=f"Broken decision link at row {seq}"
+                )
+            current = receipts.get(dispatch_id)
+            if phase == "intent" and current is None and outcome == "unresolved":
+                try:
+                    proof = TarlProof.from_json(proof_json)
+                except (TypeError, ValueError, KeyError):
+                    return PublicationReport(
+                        False, head, error=f"Invalid decision at row {seq}"
+                    )
+                if (
+                    proof.verdict is not TarlVerdict.ALLOW
+                    or proof.launch_binding is None
+                    or proof.launch_binding.run_id != run_id
+                    or proof.source_import is not None
+                ):
+                    return PublicationReport(
+                        False, head, error=f"Invalid decision at row {seq}"
+                    )
+                if destination_integrity is None:
+                    receipts[dispatch_id] = PublicationReceipt(
+                        dispatch_id, run_id, proof_id, proof_hash, recorded_at
+                    )
+                else:
+                    receipts[dispatch_id] = FilePublicationReceipt(
+                        dispatch_id,
+                        run_id,
+                        proof_id,
+                        proof_hash,
+                        recorded_at,
+                        destination_integrity=destination_integrity,
+                    )
+            elif (
+                phase == "outcome"
+                and current is not None
+                and current.outcome == "unresolved"
+                and outcome in journal.outcomes
+                and (current.run_id, current.proof_id, current.proof_hash)
+                == (run_id, proof_id, proof_hash)
+                and getattr(current, "destination_integrity", None)
+                == destination_integrity
+            ):
+                receipts[dispatch_id] = replace(
+                    current, outcome=outcome, observed_at=recorded_at
+                )
+            else:
+                return PublicationReport(
+                    False, head, error=f"Invalid {journal.label} lifecycle at row {seq}"
+                )
+            head = entry_hash
+
+        if expected_head is not None and head != expected_head:
+            return PublicationReport(
+                False,
+                head,
+                error=f"{journal.label.capitalize()} chain head differs from checkpoint",
+            )
+        return PublicationReport(True, head, tuple(receipts.values()))
 
     # ── Read ──────────────────────────────────────────────────────────────────
 

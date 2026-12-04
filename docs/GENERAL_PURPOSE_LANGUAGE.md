@@ -452,6 +452,84 @@ M3-M7 remain incomplete and robotics stays deferred. Consult the separate
 [M3.5 verification record](operations/M3_VALUE_IDENTITY_VERIFICATION.md) for the
 increment's integration outcome; earlier totals do not verify it.
 
+### Portable governed function contracts
+
+The reference and governed Node hosts enforce `requires`, `ensures` and
+`invariant` on named functions. Entry binds positional, named and default
+arguments, validates their declared types, and captures a bounded snapshot.
+The host checks the precondition and entry invariant before sending the
+function action, projected arguments and host authority to TARL. A successful
+decision binds the exact composed context to its proof. Declared effect bounds
+still apply inside predicates and the body.
+
+After a successful body and its finalizers, the host validates the return
+type and binds the actual value as `result`. The postcondition and exit
+invariant run against that new snapshot. A failed predicate, invalid
+projection or changed snapshot is a terminal governance denial. Already
+completed body effects remain visible after exit denial.
+
+Save the following program as `reserve.thirsty`.
+
+```thirsty
+module reserve: governed
+glass reserve(units: Int, approved: Bool) -> Int effects []
+    requires units > 0 ensures result == units invariant units <= 40 {
+    return units
+}
+pour reserve(12, true)
+```
+
+Save this policy as `reserve.tarl`.
+
+```tarl
+when action == "reserve" and IS_TRUE(approved) and VALUE_OR(units, 41) <= 40 => ALLOW
+when action == "write" and VALUE_OR(target, "") == "stdout" => ALLOW
+when true => DENY
+```
+
+Save this explicit schema as `reserve.json`.
+
+```json
+{
+  "fields": [
+    {"name": "action", "kinds": ["string"]},
+    {"name": "approved", "kinds": ["bool"], "required": false},
+    {"name": "target", "kinds": ["string"], "required": false},
+    {"name": "units", "kinds": ["int"], "required": false}
+  ]
+}
+```
+
+```text
+thirsty run reserve.thirsty --policy reserve.tarl --context-schema reserve.json --authority operator
+thirsty build reserve.thirsty --policy reserve.tarl --context-schema reserve.json
+thirsty run-js reserve.js --policy reserve.tarl --context-schema reserve.json --authority operator
+```
+
+Both launchers print `12`. Node binds the canonical schema in the built
+artifact and rechecks it at launch. Field order and JSON whitespace can
+change. A different schema or an omitted schema fails artifact verification.
+The verified host pins the same fingerprint for every broker request.
+Use an operator-owned archive outside the Node launch directory with
+`--audit-db` and `--require-audit` to persist both decisions. Their proofs
+carry the active context schema fingerprint.
+
+Node accepts TARL paths rooted at declared function parameters, including
+native record paths such as `row.fields.amount`. `VALUE_OR(path, fallback)`
+uses an explicit scalar literal only when a field is absent. Present values
+must match the fallback's Boolean, string, or numeric kind. Malformed paths,
+conflicting representations, nulls, and wrong kinds fail closed. A field used
+only through `VALUE_OR` or `IS_TRUE` is optional in the derived schema. Direct
+references keep the required-field contract. TARL still validates both sides
+of Boolean operators.
+
+In this policy, each fallback is outside the granting condition, so an absent
+field cannot satisfy that rule. The explicit schema further limits `units` to
+Int. The default build derives a schema if the host supplies neither schema
+argument. Ordinary Node uses a single static policy and a host-asserted
+subject. Registered sources and fountain method contracts require the
+reference host.
+
 ## Collection library
 
 Import with `import "thirst::collections" as c`. Arguments are positional.
@@ -670,9 +748,31 @@ A policy denial or execution stop ends the traversal and skips remaining
 guest finalizers. A terminal failure during close also takes precedence over
 an ordinary error that was already being handled. A finalizer cannot yield.
 A finalizer entered across suspension can use its own loops and cannot
-transfer control to an enclosing loop. Generator declarations support
-named functions, regular parameters and defaults, and effect bounds.
-Anonymous generators and fountain generator methods remain future work.
+transfer control to an enclosing loop.
+
+Use `glass*(...)` without a declaration name to make a generator value.
+Both forms support default and named arguments, `Unfold[T]` return types,
+and `effects` bounds. An anonymous generator captures its defining scope
+and can be passed as a callback or returned by a function.
+
+```thirsty
+glass make_range(start: Int) {
+    return glass*(count: Int = 3) -> Unfold[Int] effects [] {
+        drink mut i = 0
+        refill (i < count) {
+            yield start + i
+            i = i + 1
+        }
+    }
+}
+
+drink values = make_range(10)
+pour [item for item in values(count: 2)]
+```
+
+With `write stdout` allowed, this prints `[10, 11]` on both hosts. The producer
+body starts when the comprehension asks for its first item. Fountain
+generator methods remain future work.
 
 ## Leaving or skipping a loop
 
@@ -988,12 +1088,29 @@ import "thirst::fs" as fs
 fs.remove("outputs/temporary.txt")
 ```
 
-Run it with `thirsty run remove.thirsty --policy remove.tarl --path-guard-root outputs`.
-In `remove.tarl`, allow the `thirst::fs` import and allow `write` on the
-canonical absolute path of `outputs/temporary.txt`. Guarded removal accepts
-a regular file or an empty directory and returns false for an absent
-name. The guard refuses symlink aliases, nonempty directories, and a
-destination ending in `.` or `..`. A trailing slash requires a directory.
+On the reference host, run
+`thirsty run remove.thirsty --policy remove.tarl --path-guard-root outputs`.
+Allow the `thirst::fs` import and allow `write` on the canonical absolute
+path of `outputs/temporary.txt`.
+
+For governed Node, build with `thirsty build remove.thirsty --policy remove.tarl`
+and launch with
+`thirsty run-js remove.js --policy remove.tarl --authority cleanup-operator`.
+Allow the same import and grant `write` on the exact target
+`thirst::fs.remove:outputs/temporary.txt`. Use exact, forward-slash relative
+names under the launch directory. A trailing slash is part of the Node
+policy target and any declared function effect bound.
+
+Guarded removal accepts a regular file or an empty directory and returns
+`False` for an absent name. A trailing slash requires a directory. A regular
+file with that qualifier remains intact and the call returns `False`.
+Links, nonempty directories, and operator audit storage are refused.
+Node also refuses reserved staging names and `.` or `..` path components.
+The reference host also uses held names when an audit archive is active,
+even without a root guard. It denies removal if the audit configuration
+changes during admission, then holds the accepted configuration through
+dispatch. With required audit enabled, the TARL decision must be saved
+before removal.
 
 On Windows, removal uses the verified entry handle and requires OS list
 access on the parent chain. On Linux, the host checks the held entry and
@@ -1114,6 +1231,34 @@ object keys, invalid Unicode scalars and non-finite numbers. Both hosts
 use the same validator under the existing `import thirst::json` permission.
 The operation can run inside `effects []`.
 
+### Portable TSCG-B text frames
+
+Both the reference interpreter and governed Node host support `thirst::tscgb`.
+Import it through the ordinary TARL import gate. After admission, `encode` and
+`decode` can run inside `effects []`. They work on in-memory values.
+
+```thirsty
+import "thirst::tscgb" as frames
+
+glass round_trip(message: String) -> String effects [] {
+    drink frame = frames.encode(message)
+    return frames.decode(frame)
+}
+
+pour round_trip("water λ")
+```
+
+With `import thirst::tscgb` and `write stdout` allowed, both hosts print
+`water λ`. `encode` produces immutable bytes for one zero-flag version 1 frame
+with up to 65,535 bytes of UTF-8 payload. `decode` accepts those bytes or a
+list of integer octets. It verifies the exact length, header, CRC32 and
+SHA-256 before returning the UTF-8 text. Leading U+FEFF, whitespace and
+other valid Unicode scalars are preserved. A truncated frame, trailing
+bytes, invalid text or integrity failure raises a data error.
+
+CRC32 and SHA-256 detect corruption. Workflows requiring authenticity
+still need a separately verified signature.
+
 ## Security posture and execution targets
 
 Pure mode blocks mediated external effects through imports, aliases, callbacks,
@@ -1149,6 +1294,106 @@ Node's archive records TARL decisions reached by the broker, including stdout
 preflight and publication admission. It omits effect payloads and uses the
 ordinary Node host's asserted subject. Shield runs select their archive
 through [shield-renew](DEFENSIVE_COMPARTMENTS.md#require-shield-audit).
+
+Audited ordinary launches add a `thirsty.launch.v1` binding to each TARL
+proof. One `run_id` identifies all decisions from a launch, including
+denials. `entry_integrity` hashes the UTF-8 source text after the host's
+parser newline normalization. Node also records `artifact_integrity` for
+the verified JavaScript bytes it actually sends to the engine. The
+`runtime_integrity` digest identifies the installed UTF Python source
+and Python implementation/version used by the trusted launcher. Locked
+runs record the validated lock fingerprint. These identifiers are supplied
+by the launcher and live outside the guest's policy context.
+
+```text
+tarl audit verify-chain --db ../operator/audit.sqlite3
+tarl audit query --db ../operator/audit.sqlite3 --json
+```
+
+The binding participates in the archive hash chain and in any configured
+proof signature. Python verifiers can pass `expected_launch` to
+`ProofVerifier.verify` and require equality with independently obtained
+launch evidence. Existing proofs without a binding stay readable and
+retain their original canonical signature bytes. The binding covers the
+captured launch inputs. Protect the operator's archive and retain chain
+checkpoints separately.
+
+For local `.thirsty` source imports, the archive also records a versioned
+`source_import` binding. It contains the SHA-256 digests of the resolved
+policy target and the UTF-8 text accepted by the parser. The reference
+host first authorizes the read, then authorizes the captured, checked
+source before starting the module. Node attaches the compiler's digest
+during its import authorization, using the dependency already embedded
+in the verified artifact. With `--require-audit`, an unavailable import
+proof denies module execution. The same run ID links direct, transitive,
+and repeated imports. Python verifiers can require independently obtained
+source import evidence with `expected_source_import`. Rebuild Node artifacts
+that include local source imports to emit the new evidence.
+
+An import decision documents admission and checked source identity.
+Completion of the imported module and foreign dependencies still require
+separate evidence.
+
+### Stdout receipts
+
+Audited ordinary reference and Node runs record a stdout intent linked to
+the exact stored TARL ALLOW proof before writing. The reference host checks
+permission before evaluating a `pour` operand and checks again at
+publication. Reference logging and test-reporting imports use the same
+journal with their existing policy targets. Time-bound approvals must
+remain live after intent storage. The journal contains identifiers,
+timestamps, and status. Output text stays out of it.
+
+```text
+tarl audit stdout --db ../operator/audit.sqlite3 --json
+```
+
+`flushed` means the host accepted the complete write and its flush
+returned successfully. `uncertain` means the write or flush could not be
+confirmed and output may already exist. `not_dispatched` means the host
+canceled before attempting the write. `unresolved` means the intent has
+no terminal record. A crash or a journal failure can leave that state
+even after bytes reached stdout. Receiver delivery requires its own
+acknowledgment.
+
+With `--require-audit`, failure before the intent is committed denies
+publication. Failure to record a required result after a write halts the
+run and leaves the intent available for reconciliation. Publication is
+never retried by the audit path. Retain the stdout head in a trusted
+external checkpoint and compare it with `tarl audit stdout --checkpoint`.
+Keep the TARL decision-chain checkpoint as well. Shield stdout retains its
+own operator ledger.
+
+### Atomic file publication receipts
+
+Audited reference and Node runs record a file publication intent for
+`thirst::fs.write_file_atomic`. Both hosts authorize before staging and
+reauthorize the pinned publication after writing and syncing the staged
+UTF-8 bytes. The intent binds the stored ALLOW proof to the SHA-256 digest
+of the selected destination path. The journal omits the path and payload.
+The adapter refuses to publish over the active audit database or its
+SQLite sidecar files.
+
+```text
+tarl audit file-publications --db ../operator/audit.sqlite3 --json
+```
+
+`published` means the host's final link, rename, or replacement call
+returned successfully. `not_dispatched` records a stop before that call.
+`uncertain` means the system call failed to confirm the publication.
+`unresolved` means a persisted intent has no recorded terminal result.
+A process stop or a result append failure can leave the last state with
+the new bytes already visible. These observations report the host call.
+File-system metadata persistence across power loss requires its own
+durability guarantee.
+
+With `--require-audit`, an unavailable intent prevents final publication.
+If a required terminal result cannot be appended after publication, the
+run stops. The audit path does not repeat a publication. The file journal
+has its own head for checkpoint comparison using `--checkpoint FILE`.
+The stdout and TARL decision heads remain available through their
+existing inspection commands. In-place writes, directory operations,
+network effects, and foreign calls still require outcome evidence.
 
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
@@ -1210,10 +1455,18 @@ Both kinds support iteration, length, slicing, equality, ordering,
 concatenation and repetition. They reject indexed assignment. Tuple members
 can still hold mutable values under their original contracts. JSON renders
 tuples as arrays and refuses bytes. UTF-8 decoding rejects malformed input
-and preserves a leading byte order mark. Node caps construction and
-repetition of tuples and bytes at 1,000,000 items. Repeat counts must fit
-the reference host's signed index range, including for empty sequences.
-Copying and codec work consume the Node execution step budget.
+and preserves a leading byte order mark.
+
+Repeat a String or Reservoir with `sequence * count` or `count * sequence`.
+The count must be an Int, and the result keeps the sequence type. Zero and
+negative counts give an empty sequence. Repeated lists allocate fresh outer
+slots that still share their original element references. Native tuples
+and bytes support the same operation.
+
+Both hosts check repeat counts against the host's signed index range and
+limit the result to 1,000,000 items or UTF-16 code units before allocation.
+Node also caps tuple and bytes construction at 1,000,000 items. Copying and
+codec work consume the Node execution step budget.
 
 Node provides `thirst::fs.read_file(path, max_bytes)` and
 `thirst::env.get(key, fallback)`. Reads require exact TARL targets such as
@@ -1852,6 +2105,34 @@ readers. Directory durability after power loss depends on the filesystem.
 A process terminated before acknowledgement may have published already or
 left a staging file. Inspect the output before retrying an interrupted run.
 
+### Binary files
+
+The reference and governed Node hosts provide two operations for raw octets.
+
+- `thirst::fs.read_bytes(path, max_bytes=1048576)` returns immutable `Bytes` from a regular file. An optional integer limit from zero through 1 MiB controls the largest permitted input. A file above that limit fails without returning a prefix.
+- `thirst::fs.write_bytes_atomic(path, data)` accepts immutable `Bytes` of up to 1 MiB and returns the number of bytes published. It uses the atomic publication and audit receipts described above.
+
+Both operations preserve every byte, including NUL and invalid UTF-8. Use
+forward-slash relative paths with the exact spelling and an existing parent
+directory under the working directory. Links, reparse points, special files
+and reserved names are rejected.
+
+The TARL policy needs the `thirst::fs` import grant and a separate rule for
+each effect. For the example below, use
+`thirst::fs.write_bytes_atomic:report.tscgb` as the `write` target and
+`thirst::fs.read_bytes:report.tscgb` as the `read` target. The example also
+requires the `thirst::tscgb` import and a `write` grant for `stdout`. On the
+reference host with `--path-guard-root`, authorize the canonical absolute
+file target for each action.
+
+```thirsty
+import "thirst::fs" as fs
+import "thirst::tscgb" as frames
+drink report = frames.encode("water λ")
+fs.write_bytes_atomic("report.tscgb", report)
+pour frames.decode(fs.read_bytes("report.tscgb"))
+```
+
 Governed Node supports module-scope `struct` and `enum` declarations.
 Constructors can be called directly, through a callable alias, or with
 `new`. An enum variant belongs to its declaration even if another enum
@@ -1993,7 +2274,7 @@ headerless/Core input; a governed declaration still requires governance and
 denies effects without policy. The manifest records the opt-out request and
 the artifact's effective governance separately. A manifest may remain after a
 later build failure; it does not certify successful artifact production.
-JS sequence repetition is capped at 1,000,000 elements or UTF-16 code units.
+Sequence repetition is capped at 1,000,000 elements or UTF-16 code units on both hosts.
 Standalone compatibility JS retains its own formatting for generated `main` output.
 Pyodide pins the package version and checks all bundled `utf` Python source
 files before importing the language. This fingerprint excludes the Python ABI,

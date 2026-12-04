@@ -9,7 +9,9 @@ import sys
 import traceback
 from contextlib import ExitStack
 from pathlib import Path
+from typing import TYPE_CHECKING
 
+from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang import __version__
 from utf.thirsty_lang.ast import (
     ArrayLiteral,
@@ -29,6 +31,8 @@ from utf.thirsty_lang.ast import (
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
+    GovernedFunctionDecl,
     Identifier,
     IfStmt,
     ImportStmt,
@@ -59,8 +63,12 @@ from utf.thirsty_lang.ast import (
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
+from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
 from utf.thirsty_lang.shield_profile import checked_body, module_shield, public_record
 from utf.thirsty_lang.token import TokenType
+
+if TYPE_CHECKING:
+    from utf.thirsty_lang.proof_obligations import DerivedContextSchema
 
 
 def _add_execution_limit_options(parser, *, node=False):
@@ -300,7 +308,7 @@ def main():
         "--context-schema",
         type=str,
         metavar="FILE",
-        help="Path to an explicit context schema JSON file for the emitted manifest",
+        help="Explicit TARL context schema JSON for the manifest and any governed Node build",
     )
     build_parser.add_argument(
         "--locked", action="store_true", help="Bind the Node build to the project lock"
@@ -313,6 +321,11 @@ def main():
     )
     js_runner.add_argument(
         "--policy", required=True, help="Host-selected policy used for this build"
+    )
+    js_runner.add_argument(
+        "--context-schema",
+        metavar="FILE",
+        help="Explicit TARL context schema used to build this artifact",
     )
     js_runner.add_argument(
         "--authority",
@@ -850,7 +863,21 @@ result
 
         with open(policy_path, encoding="utf-8") as pf:
             policy = PolicyParser.parse(pf.read())
-        runtime = TarlRuntime(policy)
+        launch_binding = None
+        if shield is None and getattr(args, "audit_db", None):
+            from utf.tarl.launch_binding import LaunchBinding
+            from utf.thirsty_lang.package_manager import (
+                content_integrity,
+                runtime_integrity,
+            )
+
+            launch_binding = LaunchBinding.new(
+                "reference",
+                runtime_integrity(),
+                entry=content_integrity(source.encode("utf-8")),
+                lock=locked_imports.fingerprint if locked_imports is not None else None,
+            )
+        runtime = TarlRuntime(policy, launch_binding=launch_binding)
         resources.callback(runtime.shutdown)
         schema_path = getattr(args, "context_schema", None)
         if schema_path:
@@ -860,7 +887,6 @@ result
                     file=sys.stderr,
                 )
                 sys.exit(1)
-            from utf.tarl.schema import ContextSchema
             from utf.thirsty_lang.proof_obligations import (
                 load_explicit_context_schema,
             )
@@ -1277,6 +1303,9 @@ def cmd_build(args):
             "a shield requires a policy-bound host that enforces its one-use grant"
         )
     policy_path = getattr(args, "policy", None)
+    context_schema_path = getattr(args, "context_schema", None)
+    context_schema = None
+    described_schema = None
     policy_text = None
     if target == "js" and not opt_out:
         if policy_path is None:
@@ -1287,11 +1316,8 @@ def cmd_build(args):
             sys.exit(1)
         if Path(args.file).suffix != ".thirsty":
             raise ValueError("Governed JS requires a .thirsty source file")
-        if getattr(args, "context_schema", None) is not None:
-            raise ValueError(
-                "Governed JS requires a schema derived from the bound policy"
-            )
         policy_text = _read_optional_policy(policy_path)
+        context_schema, described_schema = _node_context_schema(context_schema_path)
         governance_loss = False
     else:
         governance_loss = _authorize_build_governance_loss(target, opt_out)
@@ -1311,6 +1337,7 @@ def cmd_build(args):
                 policy_text,
                 modules=modules,
                 lock_identity=lock.fingerprint if lock is not None else None,
+                context_schema=context_schema,
             )
         else:
             compiled_code = _transpile_to_js(ast)
@@ -1325,7 +1352,8 @@ def cmd_build(args):
         policy_path=policy_path,
         policy_text=policy_text,
         guarded_js=target == "js" and not governance_loss,
-        context_schema_path=getattr(args, "context_schema", None),
+        context_schema_path=context_schema_path,
+        explicit_schema=described_schema,
         source_root=source_root,
         source_modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
@@ -1359,6 +1387,7 @@ def cmd_run_js(args):
     lock = _node_project_lock(getattr(args, "locked", False))
     source, ast, text = _checked_node_entry(artifact.with_suffix(".thirsty"), lock)
     policy = Path(args.policy).read_text(encoding="utf-8")
+    context_schema, _ = _node_context_schema(getattr(args, "context_schema", None))
     source_root, modules = _governed_js_sources(source, ast, lock=lock)
     expected = _compile_governed_js(
         ast,
@@ -1366,6 +1395,7 @@ def cmd_run_js(args):
         policy,
         modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
+        context_schema=context_schema,
     )
     block = module_shield(ast)
     run_id = getattr(args, "shield_run_id", None)
@@ -1402,7 +1432,13 @@ def cmd_run_js(args):
                 generation=generation,
             ) as run:
                 status = _launch_shield(
-                    artifact, expected, text, block.span[:2], policy, run
+                    artifact,
+                    expected,
+                    text,
+                    block.span[:2],
+                    policy,
+                    run,
+                    context_schema=context_schema,
                 )
         except ShieldDenied as error:
             print(f"Governance denied: {error}", file=sys.stderr)
@@ -1431,6 +1467,9 @@ def cmd_run_js(args):
             limits=_execution_limits(args),
             source_root=source_root,
             audit_db=audit_db,
+            entry_source=text,
+            lock_integrity=lock.fingerprint if lock is not None else None,
+            context_schema=context_schema,
             require_audit=require_audit,
         )
     if status:
@@ -1496,8 +1535,28 @@ def _governed_js_sources(path, ast, *, lock=None):
     return None, ()
 
 
+def _node_context_schema(
+    path: str | None,
+) -> tuple[ContextSchema | None, "DerivedContextSchema | None"]:
+    """Read one schema snapshot for artifact verification and its manifest."""
+    from utf.thirsty_lang.proof_obligations import load_explicit_context_schema
+
+    if path is None:
+        return None, None
+    if not Path(path).is_file():
+        raise ValueError(f"Context schema file not found: {path}")
+    described = load_explicit_context_schema(path)
+    return ContextSchema.from_dict(described.to_dict()), described
+
+
 def _compile_governed_js(
-    ast, source: str, policy: str, *, modules=(), lock_identity: str | None = None
+    ast,
+    source: str,
+    policy: str,
+    *,
+    modules=(),
+    lock_identity: str | None = None,
+    context_schema: ContextSchema | None = None,
 ) -> str:
     import hashlib
 
@@ -1505,7 +1564,9 @@ def _compile_governed_js(
     header = f"// Thirsty-Lang source SHA-256: {digest}\n"
     if lock_identity is not None:
         header += f"// Thirsty-Lang project lock: {lock_identity}\n"
-    return header + _transpile_to_js(ast, policy=policy, modules=modules)
+    return header + _transpile_to_js(
+        ast, policy=policy, modules=modules, context_schema=context_schema
+    )
 
 
 def _checked_build_source(path, *, lock=None):
@@ -1574,7 +1635,13 @@ def _validate_build_mode(ast) -> None:
             pending.extend(node)
 
 
-def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
+def _transpile_to_js(
+    ast,
+    *,
+    policy: str | None = None,
+    modules=(),
+    context_schema: ContextSchema | None = None,
+) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import READ_TARGETS
@@ -1582,6 +1649,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
     from utf.thirsty_lang.js_times import times_runtime
+    from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
     from utf.thirsty_lang.typesys import UnfoldType
@@ -1594,7 +1662,9 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     if block is not None:
         if policy is None:
             raise ValueError("a shield requires a policy-bound Node host")
-        return _shield_javascript(checked_body(block), policy)
+        return _shield_javascript(
+            checked_body(block), policy, context_schema=context_schema
+        )
     lines = ["// Generated by Thirsty-Lang compiler", _JS_PRIMITIVES, ""]
 
     guarded = policy is not None
@@ -1612,6 +1682,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     }
     reads = bool(imported_paths & input_modules)
     runtime_features: set[type] = set()
+    call_fields: set[str] = set()
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -1629,7 +1700,13 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             lines.append(f"return __inMode({flags}, () => {{")
             runtime_features.update(
                 _emit_js_module(
-                    module.program, lines, True, modules, module.imports, index
+                    module.program,
+                    lines,
+                    True,
+                    modules,
+                    module.imports,
+                    index,
+                    call_fields,
                 )
             )
             _emit_js_exports(module.program, lines)
@@ -1638,7 +1715,13 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
         lines.append("function __executeGuest() {")
     runtime_features.update(
         _emit_js_module(
-            ast, lines, guarded, modules, modules[0].imports if modules else {}, 0
+            ast,
+            lines,
+            guarded,
+            modules,
+            modules[0].imports if modules else {},
+            0,
+            call_fields,
         )
     )
     if policy is not None:
@@ -1648,10 +1731,18 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
             pure=mode == "pure",
             strict=mode == "strict",
             ranges=RANGE_MODULE in imported_paths,
+            tscgb=TSCGB_MODULE in imported_paths,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
+            local_sources=len(modules) > 1,
+            context_schema=context_schema,
+            governed_calls=(
+                frozenset(call_fields)
+                if GovernedFunctionDecl in runtime_features
+                else None
+            ),
         )
         lines.append("}")
         if SipStmt in runtime_features:
@@ -1686,7 +1777,7 @@ def _transpile_to_js(ast, *, policy: str | None = None, modules=()) -> str:
     return "\n".join(lines)
 
 
-def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
+def _emit_js_module(ast, lines, guarded, modules, local_imports, index, call_fields):
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.generator_support import generator_paths
@@ -1733,6 +1824,8 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 EnumDecl,
                 ForStmt,
                 GeneratorDecl,
+                GeneratorExpr,
+                GovernedFunctionDecl,
                 IfStmt,
                 ImportStmt,
                 LambdaExpr,
@@ -1770,7 +1863,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         visited += 1
         if isinstance(node, (SipStmt, TimesStmt)):
             runtime_features.add(type(node))
-        if isinstance(node, GeneratorDecl):
+        if isinstance(node, (GeneratorDecl, GeneratorExpr)):
             if not guarded:
                 raise ValueError("A generator requires a policy-bound JavaScript host")
             generator_paths(node.body)
@@ -1781,6 +1874,9 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
+        if isinstance(node, GovernedFunctionDecl):
+            runtime_features.add(GovernedFunctionDecl)
+            call_fields.update(name for name, _ in node.params if name != "result")
         if isinstance(node, ImportStmt) and (
             id(node) not in imports
             or (node.module_path not in NODE_MODULES and id(node) not in local_imports)
@@ -1792,13 +1888,19 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
             raise ValueError(
                 "Governed JS requires module-scope enum and struct declarations"
             )
-        if isinstance(node, (FunctionDecl, LambdaExpr)) and node.defaults:
+        if (
+            isinstance(node, (FunctionDecl, GovernedFunctionDecl, LambdaExpr))
+            and node.defaults
+        ):
             if not guarded:
                 raise ValueError(
                     "Standalone JavaScript does not support parameter defaults"
                 )
             validate_defaults(node.defaults, len(node.params))
-        if isinstance(node, FunctionDecl) and node.effects is not None:
+        if (
+            isinstance(node, (FunctionDecl, GovernedFunctionDecl, GeneratorExpr))
+            and node.effects is not None
+        ):
             if not guarded:
                 raise ValueError(
                     "An effects clause requires a policy-bound JavaScript host"
@@ -1824,7 +1926,15 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         seen = set(names)
         for stmt in statements:
             if isinstance(
-                stmt, (VariableDecl, FunctionDecl, ImportStmt, EnumDecl, StructDecl)
+                stmt,
+                (
+                    VariableDecl,
+                    FunctionDecl,
+                    GovernedFunctionDecl,
+                    ImportStmt,
+                    EnumDecl,
+                    StructDecl,
+                ),
             ):
                 name = (
                     (stmt.alias or stmt.module_path)
@@ -1834,7 +1944,7 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
                 if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
                 seen.add(name)
-            if type(stmt) is FunctionDecl:
+            if type(stmt) in (FunctionDecl, GovernedFunctionDecl):
                 body = (
                     stmt.body.statements
                     if isinstance(stmt.body, BlockStmt)
@@ -1899,10 +2009,11 @@ def _emit_js_module(ast, lines, guarded, modules, local_imports, index):
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
             index = local_imports[id(stmt)]
             path = json.dumps(modules[index].path)
+            integrity = json.dumps(modules[index].source_integrity)
             binding = _js_name(stmt.alias or stmt.module_path)
             lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
             lines.append(
-                f"const {binding} = __importSource({path}, __sourceModule{index});"
+                f"const {binding} = __importSource({path}, {integrity}, __sourceModule{index});"
             )
         else:
             _js_stmt(
@@ -1924,7 +2035,10 @@ def _emit_js_exports(ast, lines):
     for stmt in ast.stmts:
         if isinstance(stmt, ImportStmt):
             name = stmt.alias or stmt.module_path
-        elif isinstance(stmt, (VariableDecl, FunctionDecl, EnumDecl, StructDecl)):
+        elif isinstance(
+            stmt,
+            (VariableDecl, FunctionDecl, GovernedFunctionDecl, EnumDecl, StructDecl),
+        ):
             name = stmt.name
         else:
             continue
@@ -1934,7 +2048,10 @@ def _emit_js_exports(ast, lines):
     lines.append(f"return new Map([{entries}]);")
 
 
-_JS_PRIMITIVES = """'use strict';
+_JS_PRIMITIVES = (
+    """'use strict';
+const __repeatSequenceLimit = /*__REPEAT_SEQUENCE_LIMIT__*/;
+const __repeatIndexMax = /*__REPEAT_INDEX_MAX__*/;
 const __immutableSequences = new WeakMap();
 const __nominalValues = new WeakMap();
 const __resultValues = new WeakMap();
@@ -2052,11 +2169,16 @@ function __binary(op, a, b) {
   if (op === '+' && Array.isArray(a) && Array.isArray(b)) return a.concat(b);
   if (op === '*' && (typeof a === 'string' || Array.isArray(a))) {
     if (typeof b !== 'bigint') throw new Error('Sequence repeat count must be Int');
+    if (b < -__repeatIndexMax - 1n || b > __repeatIndexMax) {
+      throw new RangeError('Sequence repeat count exceeds the index-sized Int range');
+    }
+    if (b <= 0n || a.length === 0) return typeof a === 'string' ? '' : [];
+    if (b > BigInt(__repeatSequenceLimit) / BigInt(a.length)) {
+      throw new RangeError('Sequence repeat resource limit exceeded');
+    }
     const count = Number(b);
-    if (count <= 0) return typeof a === 'string' ? '' : [];
-    if (!Number.isSafeInteger(count) || count * a.length > 1000000) throw new Error('JS sequence resource limit exceeded');
     if (typeof a === 'string') return a.repeat(count);
-    return Array.from({length: count}, () => a).flat();
+    return Array.from({length: count * a.length}, (_, index) => a[index % a.length]);
   }
   if (op === '*' && (typeof b === 'string' || Array.isArray(b))) return __binary(op, b, a);
   if (['<','<=','>','>='].includes(op) && typeof a === 'string' && typeof b === 'string') {
@@ -2102,22 +2224,32 @@ function __binary(op, a, b) {
   }
   throw new Error('Unsupported operator');
 }
-""" + DECIMAL_RUNTIME
+""".replace("/*__REPEAT_SEQUENCE_LIMIT__*/", str(MAX_REPEATED_SEQUENCE_UNITS)).replace(
+        "/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n"
+    )
+    + DECIMAL_RUNTIME
+)
 
 
-def _shield_javascript(body: BlockStmt, policy: str) -> str:
+def _shield_javascript(
+    body: BlockStmt, policy: str, *, context_schema: ContextSchema | None = None
+) -> str:
     import hashlib
 
     from utf.thirsty_lang.js_policy import validate_js_policy
     from utf.thirsty_lang.shield_node import JS_CHANNEL
 
-    validate_js_policy(policy)
+    validate_js_policy(policy, context_schema=context_schema)
     digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
         _JS_PRIMITIVES,
         JS_CHANNEL,
     ]
+    if context_schema is not None:
+        lines.insert(
+            1, f"// Shield stdout v1 context schema {context_schema.fingerprint()}"
+        )
     for stmt in body.statements:
         if isinstance(stmt, VariableDecl):
             _js_stmt(stmt, lines)
@@ -2320,6 +2452,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
 
     prefix = "  " * indent
     guarded = contracts is not None
+    governed = isinstance(stmt, GovernedFunctionDecl)
     parameter_names = [name for name, _ in stmt.params]
     param_bindings = [_js_name(name) for name in parameter_names]
     params = ", ".join(param_bindings)
@@ -2378,14 +2511,55 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         if stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
-    generator = isinstance(stmt, GeneratorDecl)
+    def predicates(phase, names_at_boundary, types_at_boundary):
+        entry = phase == "entry"
+        items = (
+            (
+                ("precondition", stmt.requires_expr)
+                if entry
+                else ("postcondition", stmt.ensures_expr)
+            ),
+            (f"invariant ({phase})", stmt.invariant_expr),
+        )
+        parts = [
+            f"[{json.dumps(label)}, () => "
+            f"{_js_expression(expr, names_at_boundary, guarded=True, contracts=types_at_boundary, contract_for=contract_for, pure=pure)}]"
+            for label, expr in items
+            if expr is not None
+        ]
+        return "[" + ", ".join(parts) + "]"
+
+    if governed:
+        # Snapshot parameters only. A later exit snapshot binds the reserved
+        # result in the declaration environment, outside all body scopes.
+        assert body_names is not None and local is not None
+        predicate_names = dict(body_names)
+        predicate_types = dict(local)
+        if "result" in parameter_names:
+            lines.append(
+                f"{prefix}  __failTerminal('Governance denied: reserved result parameter', 2);"
+            )
+        entries = ", ".join(
+            f"[{json.dumps(name)}, {param}]"
+            for name, param in zip(parameter_names, param_bindings, strict=True)
+        )
+        lines.append(f"{prefix}  const __governedArguments = new Map([{entries}]);")
+        entry = predicates("entry", predicate_names, predicate_types)
+        lines.append(
+            f"{prefix}  const __callContext = __governedChecks(__governedArguments, 'entry', {entry});"
+        )
+        lines.append(
+            f"{prefix}  __broker('governed-call', {{name: {json.dumps(stmt.name)}, value: __callContext}});"
+        )
+
+    generator = isinstance(stmt, (GeneratorDecl, GeneratorExpr))
     body_indent = indent + 1
     if generator:
         lines.append(
             f"{prefix}  const __returned = __makeGenerator(function*(__cursor) {{"
         )
         body_indent += 1
-    elif result_contract is not None:
+    elif governed or result_contract is not None:
         # Complete the body and its finalizers before validating a return.
         lines.append(f"{prefix}  const __returned = (() => {{")
         body_indent += 1
@@ -2410,11 +2584,28 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         lines.append(f"{prefix}  }});")
         checked = bind_expression("__returned", result_contract, stmt.span)
         lines.append(f"{prefix}  return {checked};")
-    elif result_contract is not None:
+    elif governed or result_contract is not None:
         lines.append(f"{prefix}  }})();")
         checked = bind_expression("__returned", result_contract, stmt.span)
-        lines.append(f"{prefix}  return {checked};")
-    effects = stmt.effects if isinstance(stmt, FunctionDecl) else None
+        if governed:
+            lines.append(f"{prefix}  const __checkedResult = {checked};")
+            lines.append(
+                f"{prefix}  __governedArguments.set('result', __checkedResult);"
+            )
+            predicate_names["result"] = "__checkedResult"
+            predicate_types["result"] = result_contract
+            exit_checks = predicates("exit", predicate_names, predicate_types)
+            lines.append(
+                f"{prefix}  __governedChecks(__governedArguments, 'exit', {exit_checks});"
+            )
+            lines.append(f"{prefix}  return __checkedResult;")
+        else:
+            lines.append(f"{prefix}  return {checked};")
+    effects = (
+        stmt.effects
+        if isinstance(stmt, (FunctionDecl, GovernedFunctionDecl, GeneratorExpr))
+        else None
+    )
     if effects is not None:
         bounds = json.dumps(sorted(checked_effects(effects) or ()))
         lines.append(f"{prefix}}}, {bounds});")
@@ -2508,7 +2699,7 @@ def _js_stmt(
         lines.append(f"{prefix}{remember}null;")
     if isinstance(stmt, ExprStmt):
         lines.append(f"{prefix}{remember}{emit(stmt.expr)};")
-    elif type(stmt) in (FunctionDecl, GeneratorDecl) and (
+    elif type(stmt) in (FunctionDecl, GovernedFunctionDecl, GeneratorDecl) and (
         contracts is not None or not in_function
     ):
         # Initialize in source order and expose the declaration to its own body.
@@ -3142,6 +3333,7 @@ def _emit_manifest(
     governance_loss=False,
     policy_path: str | None = None,
     context_schema_path: str | None = None,
+    explicit_schema: "DerivedContextSchema | None" = None,
     policy_text: str | None = None,
     guarded_js: bool = False,
     source_root: Path | None = None,
@@ -3152,6 +3344,8 @@ def _emit_manifest(
     """Emit governance manifest."""
     from utf.thirsty_lang.file_output import (
         MKDIR_TARGET_PREFIX,
+        REMOVE_TARGET_PREFIX,
+        WRITE_BYTES_TARGET_PREFIX,
         WRITE_MODULE,
         WRITE_TARGET_PREFIX,
     )
@@ -3169,10 +3363,18 @@ def _emit_manifest(
         policy_text=policy_text,
         policy_path=policy_path,
         explicit_schema_path=context_schema_path,
+        explicit_schema=explicit_schema,
         target=target,
         governance_loss=governance_loss,
     )
     if guarded_js:
+        if explicit_schema is not None:
+            manifest["build"]["context_schema"] = {
+                "mode": "explicit",
+                "fingerprint": ContextSchema.from_dict(
+                    explicit_schema.to_dict()
+                ).fingerprint(),
+            }
         if lock_identity is not None:
             manifest["build"]["project_lock"] = {"integrity": lock_identity}
         programs = (
@@ -3223,7 +3425,12 @@ def _emit_manifest(
                 ),
                 *(
                     {"action": "write", "target_prefix": prefix}
-                    for prefix in (WRITE_TARGET_PREFIX, MKDIR_TARGET_PREFIX)
+                    for prefix in (
+                        WRITE_TARGET_PREFIX,
+                        WRITE_BYTES_TARGET_PREFIX,
+                        MKDIR_TARGET_PREFIX,
+                        REMOVE_TARGET_PREFIX,
+                    )
                     if WRITE_MODULE in modules
                 ),
                 *([{"action": "read", "target": "stdin"}] if governed_stdin else []),

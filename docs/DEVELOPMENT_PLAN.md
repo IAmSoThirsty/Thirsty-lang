@@ -530,6 +530,25 @@ Both hosts also support guarded directory creation. Each missing ancestor
 requires its own write grant before the first creation. Node uses
 launch-relative targets and checks any declared function effect bound.
 
+Guarded single-entry cleanup also works on both hosts through
+`thirst::fs.remove`. Node uses a separate launch-relative `write` target.
+Both hosts protect the active operator audit archive and its SQLite
+companions. The CLI and broker tests cover exact authority, terminal
+denial, qualified directory names and nonrecursive removal.
+
+Both hosts now enforce `requires`, `ensures` and `invariant` for named
+functions. The Node compiler retains argument bindings, result checks,
+and effect bounds. The Node broker evaluates the exact projected entry
+context under the static TARL policy and can persist its launch-bound proof.
+The installed conformance suite checks proof parity, terminal denials,
+snapshot mutation, local imports, and large integer values in native policy paths.
+
+Reference and Node can share an explicit TARL context schema. Node verifies
+the canonical schema against the artifact before starting guest execution.
+`VALUE_OR` supports mixed call and effect policies by giving an absent
+field a typed fallback while retaining fail-closed validation of malformed
+and wrong-type context.
+
 Both hosts support bounded exact `Decimal` values with explicit rounding.
 The parity fixture calculates a report in a pure imported module, uses the
 same V2 project lock on both hosts, and publishes the result through a
@@ -554,13 +573,13 @@ creator, definer, and consumer restrictions, including `sip` admission and
 the execution budget. `Unfold[T]` checks yielded items before delivery
 and provides the item type to loops and comprehensions. The contract follows
 aliases without prefetching or weakening pre-existing mutable constraints.
-Named [generator functions](GENERAL_PURPOSE_LANGUAGE.md#suspended-generator-functions)
-now supply suspended bodies with `glass*` and `yield` on both hosts. They
+Named and anonymous [generator functions](GENERAL_PURPOSE_LANGUAGE.md#suspended-generator-functions)
+supply suspended bodies with `glass*` and `yield` on both hosts. They
 reuse `Unfold[T]` delivery checks and run each resumption under the active
 limits and effect restrictions. Both hosts close entered generator cleanup
 frames on ordinary traversal exit. A terminal denial or stop prevents the
 remaining guest finalizers from running. A general iterator protocol and
-anonymous and fountain generator forms remain open.
+fountain generator methods remain open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause
@@ -627,8 +646,17 @@ OS worker isolation remains open.
    identities and adapter inputs/results, with redacted commitments for secrets.
    Define trusted input boundaries; signatures do not prove truthful sensors or
    external service responses.
-  Ordinary governed Node runs can now use the same TARL decision archive as
-  the reference host and require persistence before broker dispatch.
+   Audited ordinary runs on both hosts record launch identity, entry source,
+   Python runtime and checked lock fingerprints in their TARL proofs. Node
+   also records the verified JavaScript artifact digest. Operators can require
+   persistence before broker dispatch. On both hosts, audited local source
+   imports carry the checked dependency digest and resolved target digest in
+   the pre-execution decision. Ordinary stdout has a proof-linked intent
+   and a host observation on both runtimes. Atomic UTF-8 file publication
+   records the selected destination digest and its link, rename, or
+   replace result on both runtimes. Missing terminal records stay
+   unresolved across restarts. Foreign dependencies, other adapters,
+   downstream receipt, and complete runtime capture remain open.
 4. **Resource effects and bounded evaluation.** Shadow sampling now has real AST
    budgets. Extend CPU/memory/output/network/time budgets to the runtime, ensure
    cancellation reaches blocking adapters, and use OS isolation for hostile code.

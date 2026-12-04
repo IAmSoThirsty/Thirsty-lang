@@ -8,6 +8,8 @@ import sys
 from pathlib import Path
 
 from utf.tarl.archive import TarlAuditArchive
+from utf.tarl.launch_binding import LaunchBinding
+from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang.execution import ExecutionLimits
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
@@ -28,6 +30,7 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_RUNTIME,
     RANGE_TAG,
 )
+from utf.thirsty_lang.js_tscgb import TSCGB_RUNTIME
 from utf.thirsty_lang.js_unfold import (
     UNFOLD_CONTRACT,
     UNFOLD_DISPLAY,
@@ -37,6 +40,7 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_RUNTIME,
     UNFOLD_TAG,
 )
+from utf.thirsty_lang.package_manager import content_integrity, runtime_integrity
 from utf.thirsty_lang.typesys import (
     AnyType,
     DictType,
@@ -142,19 +146,46 @@ def host_prelude(
     pure: bool = False,
     strict: bool = False,
     ranges: bool = False,
+    tscgb: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
+    local_sources: bool = False,
+    governed_calls: frozenset[str] | None = None,
+    context_schema: ContextSchema | None = None,
 ) -> str:
+    from utf.thirsty_lang.js_governed import governed_runtime
     from utf.thirsty_lang.js_policy import validate_js_policy
 
-    validate_js_policy(policy)
-    host = _NODE_HOST
+    validate_js_policy(
+        policy, call_fields=governed_calls or frozenset(), context_schema=context_schema
+    )
+    host = (
+        _NODE_HOST.replace(
+            "/*__SOURCE_IMPORT_ARG__*/", "source_integrity, " if local_sources else ""
+        )
+        .replace(
+            "/*__SOURCE_IMPORT_FIELD__*/", ", source_integrity" if local_sources else ""
+        )
+        .replace(
+            "/*__CONTEXT_SCHEMA_REQUEST__*/",
+            (
+                "  request.context_schema = __contextSchema;\n"
+                if context_schema is not None
+                else ""
+            ),
+        )
+    )
     for marker, hook in GENERATOR_TERMINAL_HOOKS.items():
         host = host.replace(marker, hook if generators else "")
     return (
         f"const __policy = {json.dumps(policy)};\n"
-        f"const __inputLimit = {INPUT_LIMIT};\n"
+        + (
+            f"const __contextSchema = {json.dumps(context_schema.to_dict(), sort_keys=True)};\n"
+            if context_schema is not None
+            else ""
+        )
+        + f"const __inputLimit = {INPUT_LIMIT};\n"
         f"const __directoryEntryLimit = {DIRECTORY_ENTRY_LIMIT};\n"
         f"const __jsonTextLimit = {JSON_TEXT_LIMIT}, __jsonWireLimit = {JSON_WIRE_LIMIT};\n"
         f"const __jsonIntegerDigits = {JSON_INTEGER_DIGITS};\n"
@@ -179,8 +210,10 @@ def host_prelude(
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB
         + (RANGE_RUNTIME if ranges else "")
+        + (TSCGB_RUNTIME if tscgb else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
+        + (governed_runtime(governed_calls) if governed_calls is not None else "")
     )
 
 
@@ -193,6 +226,9 @@ def launch_verified(
     source_root: Path | None = None,
     audit_db: Path | None = None,
     require_audit: bool = False,
+    entry_source: str | None = None,
+    lock_integrity: str | None = None,
+    context_schema: ContextSchema | None = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
@@ -211,6 +247,18 @@ def launch_verified(
             TarlAuditArchive(str(path)).close()
         except (OSError, sqlite3.Error) as exc:
             raise ValueError("Node audit archive unavailable") from exc
+        launch_binding = LaunchBinding.new(
+            "node",
+            runtime_integrity(),
+            entry=(
+                content_integrity(entry_source.encode("utf-8"))
+                if entry_source is not None
+                else None
+            ),
+            artifact=content_integrity(code),
+            lock=lock_integrity,
+        )
+        env["THIRSTY_JS_LAUNCH_BINDING"] = json.dumps(launch_binding.to_dict())
         env["THIRSTY_JS_AUDIT_DB"] = str(path)
         if require_audit:
             env["THIRSTY_JS_REQUIRE_AUDIT"] = "1"
@@ -223,6 +271,8 @@ def launch_verified(
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
+    if context_schema is not None:
+        env["THIRSTY_JS_CONTEXT_SCHEMA_HASH"] = context_schema.fingerprint()
     if uses_stdin(expected):
         return launch_with_stdin(node, code, env, limits.timeout_seconds)
     return run_with_deadline(
@@ -235,7 +285,7 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     with artifact.open("rb") as stream:
         if stream.read(len(code) + 1) != code:
             raise ValueError(
-                "JS artifact does not match its source, host-selected policy, and lock selection"
+                "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
             )
     # Resolve the host tool only in absolute PATH entries, excluding the guest directory.
     executable = "node.exe" if os.name == "nt" else "node"
@@ -253,8 +303,10 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     selected = {
         "NODE_OPTIONS",
         "THIRSTY_JS_SOURCE_ROOT",
+        "THIRSTY_JS_CONTEXT_SCHEMA_HASH",
         "THIRSTY_JS_AUDIT_DB",
         "THIRSTY_JS_REQUIRE_AUDIT",
+        "THIRSTY_JS_LAUNCH_BINDING",
     }
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected
@@ -262,7 +314,14 @@ def _verified_node(artifact: Path, expected: str) -> tuple[str, bytes, dict[str,
     return node, code, env
 
 
-def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -> int:
+def run_shield(
+    artifact: Path,
+    policy_text: str,
+    run,
+    *,
+    locked: bool = False,
+    context_schema: ContextSchema | None = None,
+) -> int:
     """Verify an installed Node artifact and use the embedding host's live grant."""
     from utf.thirsty_lang.cli import (
         _check_source,
@@ -286,22 +345,38 @@ def run_shield(artifact: Path, policy_text: str, run, *, locked: bool = False) -
     block = module_shield(ast)
     if errors or block is None:
         raise ValueError("expected a checked governed stdout shield module")
+    if context_schema is not None:
+        context_schema = ContextSchema.from_dict(context_schema.to_dict())
     expected = _compile_governed_js(
         ast,
         source,
         policy_text,
         lock_identity=lock.fingerprint if lock is not None else None,
+        context_schema=context_schema,
     )
     try:
         return _launch_shield(
-            artifact, expected, source, block.span[:2], policy_text, run
+            artifact,
+            expected,
+            source,
+            block.span[:2],
+            policy_text,
+            run,
+            context_schema=context_schema,
         )
     except ShieldTransportError:
         return 1
 
 
 def _launch_shield(
-    artifact: Path, expected: str, source: str, site: tuple[int, int], policy: str, run
+    artifact: Path,
+    expected: str,
+    source: str,
+    site: tuple[int, int],
+    policy: str,
+    run,
+    *,
+    context_schema: ContextSchema | None = None,
 ) -> int:
     from utf.tarl.broker import CapabilityBroker, CapabilityDenied
     from utf.tarl.runtime import TarlRuntime
@@ -312,8 +387,10 @@ def _launch_shield(
     if not run.matches(source, site):
         raise ShieldDenied("shield source or site does not match the run")
     node, code, env = _verified_node(artifact, expected)
-    runtime = TarlRuntime(parse_js_policy(policy))
+    runtime = TarlRuntime(parse_js_policy(policy, context_schema=context_schema))
     try:
+        if context_schema is not None:
+            runtime.set_context_schema(context_schema)
         if not runtime.ensure_context_schema():
             raise ValueError("invalid shield policy schema")
         broker = CapabilityBroker(
@@ -381,8 +458,8 @@ function __inMode(pure, strict, evaluate, bound = null) {
     __effectBound = previousBound;
   }
 }
-function __importSource(module, evaluate) {
-  __broker('source-import', {module});
+function __importSource(module, /*__SOURCE_IMPORT_ARG__*/evaluate) {
+  __broker('source-import', {module/*__SOURCE_IMPORT_FIELD__*/});
   return evaluate();
 }
 function __broker(op, fields = {}) {
@@ -390,14 +467,17 @@ function __broker(op, fields = {}) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
   const request = {op, authority: __authority, policy: __policy, ...fields};
-  if (__effectBound !== null) {
+  if (typeof __callPolicyFields !== 'undefined') request.call_fields = __callPolicyFields;
+/*__CONTEXT_SCHEMA_REQUEST__*/  if (__effectBound !== null) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = op === 'json-parse' || op === 'json-parse-checked' ||
-    op === 'json-stringify' || op === 'read-file' ||
+    op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
-    op === 'write-file' || op === 'make-directory' || op === 'clock-now' || op === 'clock-epoch-ms' ||
+    op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
+    op === 'remove-entry' || op === 'governed-call' || op === 'validate-governed-context' ||
+    op === 'clock-now' || op === 'clock-epoch-ms' ||
     op === 'normalize-text' || op.startsWith('path-');
   if (reply && input.length > __jsonWireLimit) throw new RangeError('Input exceeds the private transport limit');
   const args = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
@@ -431,8 +511,12 @@ function __brokerResult(op, reply, result) {
         throw new Error('Invalid JSON transport');
       }
       const value = JSON.parse(result.stdout.toString('ascii'));
+      if (op === 'governed-call' || op === 'validate-governed-context') {
+        if (value !== true) throw new Error('Invalid governed call reply');
+        return value;
+      }
       if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
-      if (op === 'file-exists' || op === 'make-directory') {
+      if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
       }
@@ -448,7 +532,14 @@ function __brokerResult(op, reply, result) {
         }
         return value;
       }
-      if (op === 'write-file') {
+      if (op === 'read-bytes') {
+        if (typeof value !== 'string' || value.length % 2 !== 0 ||
+            value.length > 2 * __inputLimit || /[^0-9a-f]/.test(value)) {
+          throw new Error('Invalid binary file reply');
+        }
+        return value;
+      }
+      if (op === 'write-file' || op === 'write-bytes') {
         if (!Number.isInteger(value) || value < 0 || value > __inputLimit) {
           throw new Error('Invalid file output count');
         }
@@ -567,7 +658,7 @@ function __defineEnum(name, tag, names, loc) {
   for (const variant of names) {
     __step(loc);
     const value = Object.freeze(Object.create(null));
-    __nominalValues.set(value, {name, tag, variant});
+    __nominalValues.set(value, {kind: 'enum', name, tag, variant});
     variants.set(variant, value);
   }
   const constructor = __stdlibFunction(value => {
@@ -585,7 +676,7 @@ function __defineStruct(name, tag, fields, loc) {
     __bindValues(bindings, loc);
     const value = Object.freeze(Object.create(null));
     const record = new Map(fields.map(([field], index) => [field, args[index]]));
-    __nominalValues.set(value, {name, tag, schema, record});
+    __nominalValues.set(value, {kind: 'struct', name, tag, schema, record});
     return value;
   }, fields.length);
   __callParameters.set(construct, [fields.map(([name]) => name), fields.length]);

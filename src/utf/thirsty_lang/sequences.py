@@ -1,4 +1,4 @@
-"""Native guest indexing and slicing without sequence coercion callbacks.
+"""Native guest sequence operations without coercion callbacks.
 
 Only exact list, str, tuple, bytes, and (for indexing) dict containers are
 accepted. Sequence indices and slice bounds require exact integers, excluding
@@ -16,13 +16,16 @@ references remain shared. Tuples, strings, and bytes remain their original
 immutable container type; a full slice may reuse the original object.
 """
 
+import sys
 from typing import TypeAlias, cast
 
 from utf.thirsty_lang.mutable_contracts import checked_setitem
 
 SequenceValue: TypeAlias = list[object] | str | tuple[object, ...] | bytes
 
-__all__ = ["get_index", "set_index", "get_slice"]
+MAX_REPEATED_SEQUENCE_UNITS = 1_000_000
+
+__all__ = ["get_index", "set_index", "get_slice", "repeat_sequence"]
 
 
 def _sequence(obj: object) -> SequenceValue:
@@ -107,3 +110,22 @@ def get_slice(
     if stride == 0:
         raise ValueError("slice step cannot be zero")
     return sequence[slice(first, last, stride)]
+
+
+def repeat_sequence(value: object, count: object) -> SequenceValue:
+    """Repeat an exact native sequence within the portable allocation limit."""
+    sequence = _sequence(value)
+    if type(count) is not int:
+        raise TypeError("Sequence repeat count must be Int")
+    if not -sys.maxsize - 1 <= count <= sys.maxsize:
+        raise OverflowError("Sequence repeat count exceeds the index-sized Int range")
+    if count <= 0 or not sequence:
+        return sequence[:0]
+
+    units = len(sequence)
+    limit = MAX_REPEATED_SEQUENCE_UNITS // count
+    if units <= limit and isinstance(sequence, str) and not sequence.isascii():
+        units += sum(ord(character) > 0xFFFF for character in sequence)
+    if units > limit:
+        raise ValueError("Sequence repeat resource limit exceeded")
+    return sequence * count

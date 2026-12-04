@@ -4,6 +4,8 @@ Evaluates Thirsty-Lang AST programs with full environment scoping,
 governance enforcement, tail-call optimization, and async support.
 """
 
+import os
+import sys
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
@@ -15,6 +17,9 @@ from threading import RLock
 from types import FunctionType as PythonFunction
 from typing import Any
 
+from utf.tarl.broker import CapabilityBroker
+from utf.tarl.runtime import TarlRuntime
+from utf.tarl.spec import TarlProof
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -43,6 +48,7 @@ from utf.thirsty_lang.ast import (
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
+    GeneratorExpr,
     GovernedFunctionDecl,
     GuardExpr,
     Identifier,
@@ -109,8 +115,13 @@ from utf.thirsty_lang.mutable_contracts import (
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
-from utf.thirsty_lang.sequences import get_index, get_slice, set_index
+from utf.thirsty_lang.sequences import get_index, get_slice, repeat_sequence, set_index
 from utf.thirsty_lang.stdin_input import read_stdin_line
+from utf.thirsty_lang.stdout_audit import (
+    PublicationDispatch,
+    PublicationIntentDenied,
+    require_unprotected_audit_destination,
+)
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
@@ -626,14 +637,32 @@ class Interpreter:
             self._builtin_callables[id(bound)] = bound
             self.env.define(name, bound, is_mut=False)
 
+    def _publish_stdout(self, *args, target: str = "stdout") -> None:
+        with PublicationDispatch() as dispatch:
+            try:
+                self._gate_capability("write", target, publication_dispatch=dispatch)
+            except PublicationIntentDenied as exc:
+                raise GovernanceViolation(f"write {target}", str(exc)) from exc
+
+            if not dispatch.audited:
+                print(*args)
+                return
+
+            def write_and_flush() -> None:
+                text = " ".join(str(arg) for arg in args) + "\n"
+                stream = sys.stdout
+                if stream.write(text) != len(text):
+                    raise OSError("Short stdout write")
+                stream.flush()
+
+            dispatch.publish(write_and_flush)
+
     def _builtin_print(self, *args):
-        self._gate_capability("write", "stdout")
-        print(*args)
+        self._publish_stdout(*args)
         return args[-1] if args else None
 
     def _builtin_pour(self, *args):
-        self._gate_capability("write", "stdout")
-        print(*args)
+        self._publish_stdout(*args)
         return args[-1] if args else None
 
     def interpret(
@@ -1041,7 +1070,7 @@ class Interpreter:
             raise RuntimeError("I/O ('pour') is not allowed in a 'pure' module")
         self._gate_capability("write", "stdout")
         value = self._evaluate(stmt.value)
-        print(value)
+        self._publish_stdout(value)
         return None  # pour handles its own output — no value propagation
 
     def _execute_sip(self, stmt: SipStmt) -> object:
@@ -1120,13 +1149,17 @@ class Interpreter:
         freeze_path: bool = False,
         expected_canonical: str | None = None,
         prepare_guarded_path: Callable[[str], None] | None = None,
+        source_integrity: str | None = None,
+        publication_dispatch: PublicationDispatch | None = None,
+        removal_audit: ExitStack | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
         A held-path adapter can supply the name it needs authorized exactly.
         Reads can request selection of one canonical name. When a guard
         applies, prepare its input before final live validation and return
-        the selected name.
+        the selected name. For removal, keep the caller's audit stack open
+        until the filesystem operation finishes.
         """
         self._execution_domain.checkpoint()
         frames = _merge_execution_frames(
@@ -1183,17 +1216,45 @@ class Interpreter:
             from utf.tarl.pathguard import canonical_path
 
             selected_path = canonical_path(path)
+        removal_revisions: dict[TarlRuntime, int] = {}
+        audited_removal = False
         try:
+            if removal_audit is not None and selected_path is not None:
+                for owner in owners:
+                    runtime = owner.tarl_runtime
+                    if (
+                        not isinstance(runtime, TarlRuntime)
+                        or runtime in removal_revisions
+                    ):
+                        continue
+                    with runtime.hold_audit_configuration() as (revision, archive):
+                        removal_revisions[runtime] = revision
+                    require_unprotected_audit_destination(
+                        archive,
+                        selected_path,
+                        denial="file removal would remove audit storage",
+                    )
+
+            publication_decisions = []
             for owner in owners:
+                runtime = owner.tarl_runtime
                 if selected_path is not None:
-                    owner._gate_capability_local(
+                    proof = owner._gate_capability_local(
                         action,
                         target,
                         path=selected_path,
                         expected_canonical=selected_path,
+                        source_integrity=source_integrity,
                     )
                 else:
-                    owner._gate_capability_local(action, target, path=path)
+                    proof = owner._gate_capability_local(
+                        action, target, path=path, source_integrity=source_integrity
+                    )
+                if publication_dispatch is not None:
+                    publication_decisions.append((runtime, proof))
+            if publication_dispatch is not None:
+                for runtime, proof in publication_decisions:
+                    publication_dispatch.prepare(runtime, proof)
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
             if (
@@ -1209,17 +1270,42 @@ class Interpreter:
                 violation = changed or owner._hardened_precheck(action, target)
                 if violation is not None:
                     raise violation
-            # Credential revalidation may call trusted host code. Check every
-            # original binding again after all such callbacks have returned.
+            if publication_dispatch is not None:
+                publication_dispatch.check_authorization_windows()
+            # Credential and clock checks may call trusted host code. Check
+            # every original binding after all such callbacks have returned.
             for owner, snapshot in snapshots:
                 violation = owner._changed_authorization(snapshot, action, target)
                 if violation is not None:
                     raise violation
+            if removal_audit is not None and selected_path is not None:
+                # Acquire shared runtime locks in a consistent order, after
+                # callback-capable authorization has finished.
+                for runtime in sorted(removal_revisions, key=id):
+                    revision, archive = removal_audit.enter_context(
+                        runtime.hold_audit_configuration()
+                    )
+                    if revision != removal_revisions[runtime]:
+                        raise GovernanceViolation(
+                            f"{action} {target}",
+                            "audit configuration changed before file removal",
+                        )
+                    require_unprotected_audit_destination(
+                        archive,
+                        selected_path,
+                        denial="file removal would remove audit storage",
+                    )
+                    audited_removal = audited_removal or archive is not None
+        except PublicationIntentDenied as error:
+            if removal_audit is None:
+                raise
+            self._last_proof = None
+            raise GovernanceViolation(f"{action} {target}", str(error)) from error
         except GovernanceViolation as denied:
             self._last_proof = denied.proof
             raise
         self._execution_domain.checkpoint()
-        return selected_path if guarded_path else None
+        return selected_path if guarded_path or audited_removal else None
 
     def _gate_capability_local(
         self,
@@ -1228,7 +1314,8 @@ class Interpreter:
         *,
         path: str | None = None,
         expected_canonical: str | None = None,
-    ) -> None:
+        source_integrity: str | None = None,
+    ) -> TarlProof:
         """Capability gate for sensitive operations (imports, I/O) in governed
         mode. Fail-closed: in governed mode a gated capability is denied unless
         a TARL policy engine + authority are attached AND return ALLOW. With no
@@ -1278,7 +1365,12 @@ class Interpreter:
                 "authorize this capability (run with --policy)",
                 proof,
             )
-        broker = self.make_broker()
+        broker = (
+            self.make_broker(source_integrity=source_integrity)
+            if source_integrity is not None
+            and getattr(self.tarl_runtime, "launch_binding", None) is not None
+            else self.make_broker()
+        )
         try:
             if path is not None and self.path_guard is not None:
                 decision = broker.require_path(
@@ -1324,6 +1416,7 @@ class Interpreter:
         changed = self._changed_authorization(authorization_snapshot, action, target)
         if changed is not None:
             raise changed
+        return decision.proof
 
     def _wrap_imported_module_capabilities(
         self, module_path: str, module: object
@@ -1390,14 +1483,50 @@ class Interpreter:
                         )
                     return __fn(*args, confined_path=selected)
 
-                if __is_fs and __name == "write_file_atomic":
+                if __is_fs and __name == "read_bytes":
+
+                    def authorize_input(filename: str) -> None:
+                        self._gate_capability(
+                            __action, target, expected_canonical=filename
+                        )
+
+                    payload = __fn(*args, authorize_path=authorize_input)
+                    self._execution_domain.checkpoint()
+                    return payload
+
+                if __is_fs and __name in {"write_file_atomic", "write_bytes_atomic"}:
 
                     def authorize_output(destination: str) -> None:
                         self._gate_capability(
                             __action, target, expected_canonical=destination
                         )
 
-                    return __fn(*args, authorize_path=authorize_output)
+                    @contextmanager
+                    def publish_output(destination: str):
+                        with PublicationDispatch(destination=destination) as dispatch:
+                            try:
+                                self._gate_capability(
+                                    __action,
+                                    target,
+                                    expected_canonical=destination,
+                                    publication_dispatch=dispatch,
+                                )
+                            except PublicationIntentDenied as error:
+                                raise GovernanceViolation(
+                                    f"{__action} {target}", str(error)
+                                ) from error
+
+                            def apply_publication(apply: Callable[[], None]) -> None:
+                                self._execution_domain.checkpoint()
+                                dispatch.publish(apply)
+
+                            yield apply_publication
+
+                    return __fn(
+                        *args,
+                        authorize_path=authorize_output,
+                        publication=publish_output,
+                    )
                 if __is_fs and __name == "mkdir":
                     from utf.thirsty_lang.file_output import missing_directories
 
@@ -1429,21 +1558,38 @@ class Interpreter:
                     return __fn(*args)
                 if __is_fs and __name == "remove":
                     # Removal addresses the directory entry itself. Authorize
-                    # this absolute spelling without following an alias.
-                    destination = Path(target_detail)
-                    if not destination.is_absolute():
-                        destination = Path.cwd() / destination
-                    selected = self._gate_capability(
-                        __action, target, expected_canonical=str(destination)
-                    )
-                    if selected is not None:
-                        return __fn(
-                            *args,
-                            confined_path=selected,
-                            checkpoint=self._execution_domain.checkpoint,
+                    # this absolute spelling without following an alias. Preserve
+                    # a trailing slash for callers using the legacy adapter.
+                    drive, relative_name = os.path.splitdrive(target_detail)
+                    if Path(target_detail).is_absolute():
+                        fixed_name = target_detail
+                    elif drive and not relative_name.startswith(("/", "\\")):
+                        fixed_name = os.path.join(
+                            os.path.abspath(drive + "."), relative_name
                         )
-                    return __fn(*args)
+                    else:
+                        fixed_name = os.path.join(os.getcwd(), target_detail)
+                    destination = str(Path(fixed_name))
+                    with ExitStack() as audit:
+                        selected = self._gate_capability(
+                            __action,
+                            target,
+                            expected_canonical=destination,
+                            removal_audit=audit,
+                        )
+                        if selected is not None:
+                            return __fn(
+                                *args,
+                                confined_path=selected,
+                                checkpoint=self._execution_domain.checkpoint,
+                            )
+                        return __fn(fixed_name, *args[1:])
                 self._gate_capability(__action, target, path=path)
+                if module_path in {"thirst::log", "thirst::test"}:
+                    return __fn(
+                        *args,
+                        _emit=lambda line: self._publish_stdout(line, target=target),
+                    )
                 return __fn(*args)
 
             wrapped[name] = self._bind_callable(guarded)
@@ -1528,6 +1674,22 @@ class Interpreter:
         diagnostics = check_ast(ast, mode=self.mode)
         if diagnostics:
             raise ImportError(diagnostics[0].format())
+
+        # The initial authorization protects the read. Only the second
+        # decision can name the source we captured and checked.
+        frames = (*_EXECUTION_FRAMES.get(), self._execution_frame())
+        if any(
+            getattr(frame.owner.tarl_runtime, "launch_binding", None) is not None
+            for frame in frames
+        ):
+            from utf.thirsty_lang.package_manager import content_integrity
+
+            self._gate_capability(
+                "import",
+                name,
+                expected_canonical=name,
+                source_integrity=content_integrity(source.encode("utf-8")),
+            )
 
         child = Interpreter(
             self.opt_level, self.debug_mode, allow_ungoverned=self._allow_ungoverned
@@ -2115,7 +2277,7 @@ class Interpreter:
             self.path_guard = PathGuard(list(roots))
         return self
 
-    def make_broker(self):
+    def make_broker(self, *, source_integrity: str | None = None) -> CapabilityBroker:
         """Build a :class:`~utf.tarl.broker.CapabilityBroker` bound to this
         interpreter's runtime, authority, hardened posture, and path guard.
 
@@ -2123,8 +2285,6 @@ class Interpreter:
         (:meth:`_gate_capability`) and any out-of-language adapters (FFI, MCP/
         agent tools, subprocess wrappers) all broker through an identically
         configured broker, so there is one enforcement path, not two."""
-        from utf.tarl.broker import CapabilityBroker
-
         authority = (
             self._verified_authority
             if self._verified_authority is not None
@@ -2135,6 +2295,7 @@ class Interpreter:
             authority=authority,
             require_authenticated=self.hardened,
             path_guard=self.path_guard,
+            source_integrity=source_integrity,
         )
 
     def _authority_context(self) -> dict:
@@ -2601,11 +2762,11 @@ class Interpreter:
             if self.tarl_runtime is not None and self.authority is not None:
                 from utf.tarl.context import (
                     ContextResolutionError,
-                    compose_context_layers,
                     prepare_context,
                 )
                 from utf.thirsty_lang.governed_values import (
                     GovernedValueError,
+                    governed_call_context,
                     project_governed_context,
                 )
 
@@ -2619,12 +2780,11 @@ class Interpreter:
                 )
                 if context_denial is not None:
                     return context_denial
-                action_context = {"action": decl.name if decl is not None else "<call>"}
                 try:
-                    policy_ctx = compose_context_layers(
-                        ("function arguments", project_governed_context(context)),
-                        ("verified authority", self._authority_context()),
-                        ("governed action", action_context),
+                    policy_ctx = governed_call_context(
+                        action_name,
+                        project_governed_context(context),
+                        self._authority_context(),
                     )
                 except (ContextResolutionError, GovernedValueError) as exc:
                     deny_trace = trace + [
@@ -2840,6 +3000,17 @@ class Interpreter:
             return self._evaluate_binary(expr)
         elif isinstance(expr, UnaryOp):
             return self._evaluate_unary(expr)
+        elif isinstance(expr, GeneratorExpr):
+            from utf.thirsty_lang.generator_support import generator_paths
+
+            return self._make_closure(
+                expr.params,
+                expr.body,
+                return_type=expr.return_type,
+                effects=expr.effects,
+                defaults=expr.defaults,
+                suspensions=generator_paths(expr.body),
+            )
         elif isinstance(expr, LambdaExpr):
             return self._make_closure(
                 expr.params,
@@ -2955,6 +3126,10 @@ class Interpreter:
         elif op == TokenType.MINUS:
             return left - right
         elif op == TokenType.STAR:
+            if type(left) in (str, list, tuple, bytes):
+                return repeat_sequence(left, right)
+            if type(right) in (str, list, tuple, bytes):
+                return repeat_sequence(right, left)
             return left * right
         elif op == TokenType.SLASH:
             return left / right

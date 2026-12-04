@@ -120,6 +120,13 @@ class LambdaExpr(Expr):
 
 
 @dataclass
+class GeneratorExpr(LambdaExpr):
+    """An anonymous function whose body advances when its result is traversed."""
+
+    effects: tuple[Effect, ...] | None = None
+
+
+@dataclass
 class Subscript(Expr):
     """obj[index] — index into a reservoir (list), dict, or string."""
 
