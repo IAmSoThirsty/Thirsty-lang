@@ -1,8 +1,9 @@
-"""Record an ordinary governed stdout dispatch at its host boundary."""
+"""Record ordinary governed output at its host publication boundary."""
 
 import sqlite3
 from collections.abc import Callable
 from datetime import UTC, datetime
+from hashlib import sha256
 from uuid import uuid4
 
 from utf.tarl.archive import TarlAuditArchive
@@ -11,41 +12,57 @@ from utf.tarl.spec import TarlProof
 from utf.thirsty_lang.execution import ExecutionError
 
 
-class StdoutIntentDenied(ExecutionError):
+class PublicationIntentDenied(ExecutionError):
     """A required intent could not be committed before dispatch."""
 
 
-class StdoutOutcomeUnavailable(ExecutionError):
-    """The host attempted stdout and could not confirm its effect in the archive."""
+class PublicationOutcomeUnavailable(ExecutionError):
+    """The host attempted an effect without a confirmed outcome receipt."""
 
 
-class StdoutDispatch:
+class PublicationDispatch:
     """One output attempt. Each distinct participating archive gets one intent."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, destination: str | None = None) -> None:
         self.audited = False
+        self._destination = destination
+        self._label = "stdout" if destination is None else "file publication"
+        self._success = "flushed" if destination is None else "published"
         self._used = False
         self._expiry_checks: list[tuple[TarlRuntime, str]] = []
         self._pending: list[tuple[TarlAuditArchive, str, bool]] = []
 
-    def __enter__(self) -> "StdoutDispatch":
+    def __enter__(self) -> "PublicationDispatch":
         return self
 
     def prepare(self, runtime: object, proof: TarlProof) -> None:
         if self._used:
-            raise ExecutionError("stdout dispatch was already used")
+            raise ExecutionError(f"{self._label} dispatch was already used")
         if not isinstance(runtime, TarlRuntime):
             return
         if proof.expires_at is not None:
             self._expiry_checks.append((runtime, proof.expires_at))
-        settings = runtime.stdout_audit()
+        settings = runtime.publication_audit()
         if settings is None:
             return
         archive, required = settings
+        if isinstance(archive, TarlAuditArchive) and self._destination is not None:
+            try:
+                protected = archive.protects_destination(self._destination)
+            except (OSError, sqlite3.Error, RuntimeError, ValueError) as error:
+                raise PublicationIntentDenied(
+                    "could not verify the audit archive location"
+                ) from error
+            if protected:
+                raise PublicationIntentDenied(
+                    "file publication would replace audit storage"
+                )
+        if proof.launch_binding is None:
+            return
         self.audited = True
         try:
-            if archive is None:
-                raise ValueError("Archive unavailable")
+            if not isinstance(archive, TarlAuditArchive):
+                raise ValueError("Publication archive unavailable")
             for index, (prior, dispatch_id, prior_required) in enumerate(self._pending):
                 if prior is archive:
                     self._pending[index] = (
@@ -55,12 +72,18 @@ class StdoutDispatch:
                     )
                     return
             dispatch_id = uuid4().hex
-            archive.prepare_stdout(proof, dispatch_id)
+            if self._destination is None:
+                archive.prepare_stdout(proof, dispatch_id)
+            else:
+                integrity = (
+                    "sha256-" + sha256(self._destination.encode("utf-8")).hexdigest()
+                )
+                archive.prepare_file_publication(proof, dispatch_id, integrity)
             self._pending.append((archive, dispatch_id, required))
         except (OSError, sqlite3.Error, ValueError) as exc:
             if required:
-                raise StdoutIntentDenied(
-                    "required stdout intent could not be stored"
+                raise PublicationIntentDenied(
+                    f"required {self._label} intent could not be stored"
                 ) from exc
 
     def check_authorization_windows(self) -> None:
@@ -70,41 +93,50 @@ class StdoutDispatch:
                 now = runtime._now() or datetime.now(UTC)
                 expired = now >= datetime.fromisoformat(expiration)
             except (TypeError, ValueError) as exc:
-                raise StdoutIntentDenied(
-                    "stdout authorization time unavailable"
+                raise PublicationIntentDenied(
+                    f"{self._label} authorization time unavailable"
                 ) from exc
             if expired:
-                raise StdoutIntentDenied(
-                    "stdout authorization expired before publication"
+                raise PublicationIntentDenied(
+                    f"{self._label} authorization expired before publication"
                 )
 
-    def publish(self, write_and_flush: Callable[[], None]) -> None:
+    def publish(self, apply: Callable[[], None]) -> None:
         if self._used:
-            raise ExecutionError("stdout dispatch was already used")
+            raise ExecutionError(f"{self._label} dispatch was already used")
         self._used = True
         try:
-            write_and_flush()
+            apply()
         except BaseException as exc:
             recorded = self._finish("uncertain")
             if (
                 self.audited
                 and isinstance(exc, Exception)
-                and (not recorded or isinstance(exc, (OSError, ValueError)))
+                and (
+                    not recorded
+                    or (
+                        self._destination is None
+                        and isinstance(exc, (OSError, ValueError))
+                    )
+                )
             ):
-                raise StdoutOutcomeUnavailable(
-                    "stdout write or flush could not be confirmed"
+                raise PublicationOutcomeUnavailable(
+                    f"{self._label} result could not be confirmed"
                 ) from exc
             raise
-        if not self._finish("flushed"):
-            raise StdoutOutcomeUnavailable(
-                "stdout was flushed but its required receipt could not be stored"
+        if not self._finish(self._success):
+            raise PublicationOutcomeUnavailable(
+                f"{self._label} succeeded but its required receipt could not be stored"
             )
 
     def _finish(self, outcome: str) -> bool:
         succeeded = True
         for archive, dispatch_id, required in self._pending:
             try:
-                archive.finish_stdout(dispatch_id, outcome)
+                if self._destination is None:
+                    archive.finish_stdout(dispatch_id, outcome)
+                else:
+                    archive.finish_file_publication(dispatch_id, outcome)
             except (OSError, sqlite3.Error, ValueError):
                 if required:
                     succeeded = False
@@ -113,5 +145,10 @@ class StdoutDispatch:
 
     def __exit__(self, *_exc) -> None:
         self._used = True
-        # An exception or deadline before publish leaves the stream untouched.
+        # An exception or deadline before dispatch leaves publication untouched.
         self._finish("not_dispatched")
+
+
+StdoutDispatch = PublicationDispatch
+StdoutIntentDenied = PublicationIntentDenied
+StdoutOutcomeUnavailable = PublicationOutcomeUnavailable

@@ -114,7 +114,10 @@ from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import get_index, get_slice, set_index
 from utf.thirsty_lang.stdin_input import read_stdin_line
-from utf.thirsty_lang.stdout_audit import StdoutDispatch, StdoutIntentDenied
+from utf.thirsty_lang.stdout_audit import (
+    PublicationDispatch,
+    PublicationIntentDenied,
+)
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
@@ -631,10 +634,10 @@ class Interpreter:
             self.env.define(name, bound, is_mut=False)
 
     def _publish_stdout(self, *args, target: str = "stdout") -> None:
-        with StdoutDispatch() as dispatch:
+        with PublicationDispatch() as dispatch:
             try:
-                self._gate_capability("write", target, stdout_dispatch=dispatch)
-            except StdoutIntentDenied as exc:
+                self._gate_capability("write", target, publication_dispatch=dispatch)
+            except PublicationIntentDenied as exc:
                 raise GovernanceViolation(f"write {target}", str(exc)) from exc
 
             if not dispatch.audited:
@@ -1143,7 +1146,7 @@ class Interpreter:
         expected_canonical: str | None = None,
         prepare_guarded_path: Callable[[str], None] | None = None,
         source_integrity: str | None = None,
-        stdout_dispatch: StdoutDispatch | None = None,
+        publication_dispatch: PublicationDispatch | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
@@ -1208,7 +1211,7 @@ class Interpreter:
 
             selected_path = canonical_path(path)
         try:
-            output_decisions = []
+            publication_decisions = []
             for owner in owners:
                 runtime = owner.tarl_runtime
                 if selected_path is not None:
@@ -1223,11 +1226,11 @@ class Interpreter:
                     proof = owner._gate_capability_local(
                         action, target, path=path, source_integrity=source_integrity
                     )
-                if stdout_dispatch is not None:
-                    output_decisions.append((runtime, proof))
-            if stdout_dispatch is not None:
-                for runtime, proof in output_decisions:
-                    stdout_dispatch.prepare(runtime, proof)
+                if publication_dispatch is not None:
+                    publication_decisions.append((runtime, proof))
+            if publication_dispatch is not None:
+                for runtime, proof in publication_decisions:
+                    publication_dispatch.prepare(runtime, proof)
             for owner, representative in aliases:
                 owner._last_proof = representative._last_proof
             if (
@@ -1243,8 +1246,8 @@ class Interpreter:
                 violation = changed or owner._hardened_precheck(action, target)
                 if violation is not None:
                     raise violation
-            if stdout_dispatch is not None:
-                stdout_dispatch.check_authorization_windows()
+            if publication_dispatch is not None:
+                publication_dispatch.check_authorization_windows()
             # Credential and clock checks may call trusted host code. Check
             # every original binding after all such callbacks have returned.
             for owner, snapshot in snapshots:
@@ -1440,7 +1443,32 @@ class Interpreter:
                             __action, target, expected_canonical=destination
                         )
 
-                    return __fn(*args, authorize_path=authorize_output)
+                    @contextmanager
+                    def publish_output(destination: str):
+                        with PublicationDispatch(destination=destination) as dispatch:
+                            try:
+                                self._gate_capability(
+                                    __action,
+                                    target,
+                                    expected_canonical=destination,
+                                    publication_dispatch=dispatch,
+                                )
+                            except PublicationIntentDenied as error:
+                                raise GovernanceViolation(
+                                    f"{__action} {target}", str(error)
+                                ) from error
+
+                            def apply_publication(apply: Callable[[], None]) -> None:
+                                self._execution_domain.checkpoint()
+                                dispatch.publish(apply)
+
+                            yield apply_publication
+
+                    return __fn(
+                        *args,
+                        authorize_path=authorize_output,
+                        publication=publish_output,
+                    )
                 if __is_fs and __name == "mkdir":
                     from utf.thirsty_lang.file_output import missing_directories
 

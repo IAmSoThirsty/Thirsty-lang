@@ -236,6 +236,16 @@ def main():
     audit_stdout.add_argument(
         "--json", "-j", action="store_true", help="Output as JSON"
     )
+    audit_files = audit_sub.add_parser(
+        "file-publications", help="Verify and inspect atomic file publication receipts"
+    )
+    audit_files.add_argument(
+        "--db", default="tarl_audit.db", help="Existing audit database"
+    )
+    audit_files.add_argument(
+        "--checkpoint", metavar="FILE", help="Trusted file journal head to compare"
+    )
+    audit_files.add_argument("--json", "-j", action="store_true", help="Output as JSON")
     audit_query = audit_sub.add_parser("query", help="Query stored evaluation proofs")
     audit_query.add_argument(
         "--db",
@@ -709,7 +719,7 @@ def _cmd_lint(args):
 def _cmd_audit(args):
     from utf.tarl.archive import TarlAuditArchive
 
-    if args.audit_command in ("verify-chain", "stdout"):
+    if args.audit_command in ("verify-chain", "stdout", "file-publications"):
         expected_head = None
         if getattr(args, "checkpoint", None):
             try:
@@ -718,17 +728,23 @@ def _cmd_audit(args):
             except OSError as e:
                 print(f"Error reading checkpoint: {e}", file=sys.stderr)
                 sys.exit(1)
-        if args.audit_command == "stdout":
+        if args.audit_command != "verify-chain":
+            stdout = args.audit_command == "stdout"
             try:
                 with TarlAuditArchive(args.db, create=False) as arc:
-                    report = arc.stdout_report(expected_head)
+                    report = (
+                        arc.stdout_report(expected_head)
+                        if stdout
+                        else arc.file_publication_report(expected_head)
+                    )
             except Exception as error:
                 print(f"Error reading archive: {error}", file=sys.stderr)
                 sys.exit(1)
             if args.json:
                 print(json.dumps(dataclasses.asdict(report), indent=2))
             elif report.valid:
-                print(f"Stdout journal head {report.head}")
+                label = "Stdout" if stdout else "File publication"
+                print(f"{label} journal head {report.head}")
                 for receipt in report.receipts:
                     print(f"{receipt.dispatch_id}  {receipt.run_id}  {receipt.outcome}")
             else:
@@ -774,7 +790,7 @@ def _cmd_audit(args):
 
     if args.audit_command != "query":
         print(
-            "Usage: tarl audit (query | verify-chain | checkpoint | stdout) [options]",
+            "Usage: tarl audit (query | verify-chain | checkpoint | stdout | file-publications) [options]",
             file=sys.stderr,
         )
         sys.exit(1)

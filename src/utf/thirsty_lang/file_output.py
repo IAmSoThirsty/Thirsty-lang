@@ -6,7 +6,13 @@ import os
 import stat
 import sys
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import (
+    AbstractContextManager,
+    ExitStack,
+    contextmanager,
+    nullcontext,
+    suppress,
+)
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +23,9 @@ WRITE_FUNCTION = "write_file_atomic"
 WRITE_TARGET_PREFIX = f"{WRITE_MODULE}.{WRITE_FUNCTION}:"
 MKDIR_TARGET_PREFIX = f"{WRITE_MODULE}.mkdir:"
 _STAGE_PREFIX = ".thirsty-stage-"
+PublicationBoundary = Callable[
+    [str], AbstractContextManager[Callable[[Callable[[], None]], None]]
+]
 
 
 def output_parts(path: object) -> tuple[str, ...]:
@@ -256,8 +265,9 @@ def write_file_atomic(
     *,
     before_publish: Callable[[], None] | None = None,
     authorize_path: Callable[[str], None] | None = None,
+    publication: PublicationBoundary | None = None,
 ) -> int:
-    """Publish UTF-8 and pass a fixed destination to the host's authority checks."""
+    """Publish staged UTF-8 through an optional host-owned final boundary."""
     parts = output_parts(path)
     root = Path.cwd()
     expected = root.joinpath(*parts)
@@ -273,26 +283,37 @@ def write_file_atomic(
         fd = os.open(staged, flags, 0o600, dir_fd=dir_fd)
         try:
             with os.fdopen(fd, "wb") as stream:
-                stream.write(payload)
+                if stream.write(payload) != len(payload):
+                    raise OSError("Incomplete staged file write")
                 stream.flush()
                 os.fsync(stream.fileno())
             if before_publish is not None:
                 before_publish()
-            if authorize_path is not None:
+            if publication is None and authorize_path is not None:
                 authorize_path(str(expected))
-            if dir_fd is not None and os.readlink(f"/proc/self/fd/{dir_fd}") != str(
-                expected.parent
-            ):
-                raise ValueError("Output directory moved before publication")
-            if exists:
-                if not _existing_file(target, expected, dir_fd):
+
+            def publish_name() -> None:
+                if exists:
+                    os.replace(staged, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                elif dir_fd is not None:
+                    # Publish a new name without overwriting a concurrent creator.
+                    os.link(staged, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                else:
+                    os.rename(staged, target)
+
+            with (
+                publication(str(expected)) if publication is not None else nullcontext()
+            ) as publish:
+                if dir_fd is not None and os.readlink(f"/proc/self/fd/{dir_fd}") != str(
+                    expected.parent
+                ):
+                    raise ValueError("Output directory moved before publication")
+                if exists and not _existing_file(target, expected, dir_fd):
                     raise FileNotFoundError("Output disappeared before publication")
-                os.replace(staged, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            elif dir_fd is not None:
-                # Publish a new name without overwriting a concurrent creator.
-                os.link(staged, target, src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
-            else:
-                os.rename(staged, target)
+                if publish is None:
+                    publish_name()
+                else:
+                    publish(publish_name)
         finally:
             # Preserve terminal policy/stop failures, even if the OS refuses
             # cleanup. The private temporary name is never the published name.

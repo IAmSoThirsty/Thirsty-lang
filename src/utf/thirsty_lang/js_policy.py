@@ -12,7 +12,7 @@ import json
 import os
 import sqlite3
 import sys
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
 from typing import BinaryIO, TextIO
@@ -62,9 +62,9 @@ from utf.thirsty_lang.js_stdlib import (
 )
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 from utf.thirsty_lang.stdout_audit import (
-    StdoutDispatch,
-    StdoutIntentDenied,
-    StdoutOutcomeUnavailable,
+    PublicationDispatch,
+    PublicationIntentDenied,
+    PublicationOutcomeUnavailable,
 )
 from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
@@ -505,8 +505,25 @@ def _serve(
 
             try:
                 if op == "write-file":
+
+                    @contextmanager
+                    def publish_output(destination: str):
+                        with PublicationDispatch(destination=destination) as dispatch:
+                            approval = broker.require(action, target)
+                            dispatch.prepare(runtime, approval.proof)
+                            dispatch.check_authorization_windows()
+
+                            def apply_publication(apply):
+                                before_mutation()
+                                dispatch.publish(apply)
+
+                            yield apply_publication
+
                     count = write_file_atomic(
-                        relative, file_text, before_publish=before_mutation
+                        relative,
+                        file_text,
+                        before_publish=before_mutation,
+                        publication=publish_output,
                     )
                     output = str(count).encode("ascii")
                 else:
@@ -516,6 +533,12 @@ def _serve(
                     output = json.dumps(created).encode("ascii")
             except _OutputDeadline:
                 return 124
+            except (CapabilityDenied, PublicationIntentDenied):
+                print("Governance denied: file publication", file=stderr)
+                return 2
+            except PublicationOutcomeUnavailable as error:
+                print(str(error), file=stderr)
+                return 1
             except (OSError, ValueError):
                 verb = (
                     "file publication" if op == "write-file" else "directory creation"
@@ -524,7 +547,7 @@ def _serve(
                 return GUEST_OPERATION_FAILED
         if op == "write":
             try:
-                with StdoutDispatch() as dispatch:
+                with PublicationDispatch() as dispatch:
                     dispatch.prepare(runtime, decision.proof)
                     dispatch.check_authorization_windows()
                     if expired():
@@ -536,10 +559,10 @@ def _serve(
                         stdout.flush()
 
                     dispatch.publish(write_and_flush)
-            except StdoutIntentDenied as error:
+            except PublicationIntentDenied as error:
                 print(f"Governance denied: {error}", file=stderr)
                 return 2
-            except StdoutOutcomeUnavailable as error:
+            except PublicationOutcomeUnavailable as error:
                 print(str(error), file=stderr)
                 return 1
         elif private_json:

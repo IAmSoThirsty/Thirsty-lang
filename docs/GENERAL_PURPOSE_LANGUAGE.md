@@ -1217,8 +1217,38 @@ run and leaves the intent available for reconciliation. Publication is
 never retried by the audit path. Retain the stdout head in a trusted
 external checkpoint and compare it with `tarl audit stdout --checkpoint`.
 Keep the TARL decision-chain checkpoint as well. Shield stdout retains its
-own operator ledger. Filesystem, network, and foreign effect outcomes
-still require additional evidence.
+own operator ledger.
+
+### Atomic file publication receipts
+
+Audited reference and Node runs record a file publication intent for
+`thirst::fs.write_file_atomic`. Both hosts authorize before staging and
+reauthorize the pinned publication after writing and syncing the staged
+UTF-8 bytes. The intent binds the stored ALLOW proof to the SHA-256 digest
+of the selected destination path. The journal omits the path and payload.
+The adapter refuses to publish over the active audit database or its
+SQLite sidecar files.
+
+```text
+tarl audit file-publications --db ../operator/audit.sqlite3 --json
+```
+
+`published` means the host's final link, rename, or replacement call
+returned successfully. `not_dispatched` records a stop before that call.
+`uncertain` means the system call failed to confirm the publication.
+`unresolved` means a persisted intent has no recorded terminal result.
+A process stop or a result append failure can leave the last state with
+the new bytes already visible. These observations report the host call.
+File-system metadata persistence across power loss requires its own
+durability guarantee.
+
+With `--require-audit`, an unavailable intent prevents final publication.
+If a required terminal result cannot be appended after publication, the
+run stops. The audit path does not repeat a publication. The file journal
+has its own head for checkpoint comparison using `--checkpoint FILE`.
+The stdout and TARL decision heads remain available through their
+existing inspection commands. In-place writes, directory operations,
+network effects, and foreign calls still require outcome evidence.
 
 `shield` has a [one-use stdout profile](DEFENSIVE_COMPARTMENTS.md) for a standalone governed module on the reference and Node hosts.
 `detect`, `defend`, `sanitize`, `armor`, and `interface` are rejected
