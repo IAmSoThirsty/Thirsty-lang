@@ -5,6 +5,7 @@ import sys
 import pytest
 
 from utf.tarl.archive import TarlAuditArchive
+from utf.tarl.spec import TarlVerdict
 from utf.thirsty_lang import cli
 from utf.thirsty_lang.package_manager import PackageManager
 
@@ -22,6 +23,24 @@ def program(tmp_path, mode="governed"):
     return source, policy
 
 
+def assert_audited_stdout(path):
+    with TarlAuditArchive(str(path), create=False) as archive:
+        assert archive.verify_chain().valid
+        decisions = archive.query()
+        # Pour authorizes evaluation of its value and rechecks before dispatch.
+        assert [proof.verdict for proof in decisions] == [TarlVerdict.ALLOW] * 2
+        report = archive.stdout_report()
+        assert report.valid, report.error
+        (receipt,) = report.receipts
+        assert receipt.outcome == "flushed"
+        assert receipt.observed_at is not None
+        assert all(
+            proof.launch_binding is not None
+            and proof.launch_binding.run_id == receipt.run_id
+            for proof in decisions
+        )
+
+
 def test_required_audit_persists_before_effect(monkeypatch, tmp_path, capsys):
     source, policy = program(tmp_path)
     db = tmp_path / "proofs.db"
@@ -36,9 +55,7 @@ def test_required_audit_persists_before_effect(monkeypatch, tmp_path, capsys):
         db,
     )
     assert "executed" in capsys.readouterr().out
-    with TarlAuditArchive(str(db)) as archive:
-        assert archive.verify_chain().valid
-        assert len(archive.query()) == 1
+    assert_audited_stdout(db)
 
 
 def test_required_audit_storage_failure_prevents_effect(monkeypatch, tmp_path, capsys):
@@ -94,9 +111,7 @@ def test_required_audit_preserves_core_semantics_with_governance(
         db,
     )
     assert "executed" in capsys.readouterr().out
-    with TarlAuditArchive(str(db)) as archive:
-        assert archive.verify_chain().valid
-        assert len(archive.query()) == 1
+    assert_audited_stdout(db)
 
 
 @pytest.mark.parametrize(

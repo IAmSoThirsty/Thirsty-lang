@@ -4,7 +4,7 @@
 
 module gods: core
 
-fountain Reservoir {
+fountain ItemReservoir {
     contents: Reservoir
 
     glass init(self) {
@@ -54,7 +54,7 @@ glass safe_process(item) {
 }
 
 // Main
-drink jar = new Reservoir()
+drink jar = new ItemReservoir()
 drink one = jar.push("a")
 drink result = safe_process("test")
 pour result

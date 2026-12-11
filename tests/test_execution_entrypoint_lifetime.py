@@ -33,6 +33,7 @@ def resources(monkeypatch):
         resource_type = getattr(module, name)
         resource_types[kind] = resource_type
         original_close = getattr(resource_type, closer)
+        original_init = resource_type.__init__
 
         def observed_close(self, *, _kind=kind, _close=original_close):
             disposed[_kind] += 1
@@ -42,14 +43,13 @@ def resources(monkeypatch):
 
         monkeypatch.setattr(resource_type, closer, observed_close)
 
-        def acquire(*args, _kind=kind, _type=resource_type, **kwargs):
-            resource = _type(*args, **kwargs)
-            acquired[_kind].append(resource)
+        def observed_init(self, *args, _kind=kind, _init=original_init, **kwargs):
+            _init(self, *args, **kwargs)
+            acquired[_kind].append(self)
             if _kind == "interpreter":
                 options.append(kwargs)
-            return resource
 
-        monkeypatch.setattr(module, name, acquire)
+        monkeypatch.setattr(resource_type, "__init__", observed_init)
     yield acquired, disposed, options, resource_types
     for kind, _module, _name, closer in reversed(kinds):
         for resource in acquired[kind]:
