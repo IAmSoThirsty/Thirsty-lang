@@ -9,7 +9,11 @@ from pathlib import Path
 _LOCATION = "_thirsty_runtime_location"
 _START = "\x00"
 _END = "\x00e\x00"
-_MARKER = re.compile("\x00(?:s([0-9]+):([0-9]+)|m([0-9]+)|e)\x00")
+_MARKER = re.compile("\x00(?:([sd])([0-9]+):([0-9]+)|m([0-9]+)|e)\x00")
+_JS_STEP = re.compile(r" *(__step\()")
+
+# Generated coordinates are zero-based UTF-16, as required by Node Inspector.
+DebugSite = tuple[int, int, str, int, int]
 JS_LOCATION_REPORT = "  __reportGuestLocation(error);"
 _DIAGNOSTIC_CALL = "\n" + JS_LOCATION_REPORT
 _DIAGNOSTIC_START = "\n// Thirsty-Lang runtime source map\n"
@@ -70,11 +74,13 @@ def mark_js_lines(
     *,
     span: tuple[int, int, int, int] | None = None,
     module: int | None = None,
+    statement: bool = False,
 ) -> None:
     if start == len(lines):
         return
     if span is not None and span[0] > 0 and span[1] > 0:
-        opening = f"{_START}s{span[0]}:{span[1]}{_START}"
+        kind = "d" if statement and _JS_STEP.match(lines[start]) else "s"
+        opening = f"{_START}{kind}{span[0]}:{span[1]}{_START}"
     elif module is not None:
         opening = f"{_START}m{module}{_START}"
     else:
@@ -83,7 +89,9 @@ def mark_js_lines(
     lines[-1] += _END
 
 
-def emit_js_locations(marked: str, sources: tuple[str, ...]) -> str:
+def emit_js_locations(
+    marked: str, sources: tuple[str, ...], *, debug_sites: list[DebugSite] | None = None
+) -> str:
     """Strip compiler markers and describe the exact generated columns they enclose."""
     output: list[str] = []
     ranges: dict[int, list[list[int]]] = {}
@@ -116,11 +124,22 @@ def emit_js_locations(marked: str, sources: tuple[str, ...]) -> str:
 
     for marker in _MARKER.finditer(marked):
         append(marked[offset : marker.start()])
-        recorded_line, recorded_column, recorded_module = marker.groups()
+        kind, recorded_line, recorded_column, recorded_module = marker.groups()
         if recorded_line is not None:
             assert module is not None and recorded_column is not None
             location = (int(recorded_line), int(recorded_column))
             stack.append(location)
+            if kind == "d" and debug_sites is not None:
+                step = _JS_STEP.match(marked, marker.end())
+                assert step is not None
+                debug_sites.append(
+                    (
+                        line - 1,
+                        column - 1 + step.start(1) - marker.end(),
+                        sources[module],
+                        *location,
+                    )
+                )
         elif recorded_module is not None:
             assert not stack
             module = int(recorded_module)

@@ -2270,6 +2270,26 @@ Stepping uses normal statement dispatch. Policy decisions and execution
 limits still apply. Time spent paused counts toward the run's deadline,
 which is checked before the next statement runs.
 
+### Governed Node source debugger
+
+Build the JavaScript artifact with the ordinary build command, then launch it
+with the debugger.
+
+```text
+thirsty build report.thirsty --target js --policy report.tarl
+thirsty run-js report.js --policy report.tarl --authority operator --debug
+```
+
+The Node debugger accepts the same commands and source paths as the reference
+debugger, including `--debug-commands FILE`. It uses the compiler's statement
+locations and requires an artifact matching the current compiler output.
+Rebuild an older artifact before debugging it.
+
+The operator connects through a local channel. The debugger leaves the
+verified JavaScript bytes intact. The host deadline includes time at a
+breakpoint. Quitting ends the paused execution before the next statement can
+run. Governed `sip` continues to use the program's standard input.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to

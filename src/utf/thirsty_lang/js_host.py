@@ -57,6 +57,7 @@ from utf.thirsty_lang.node_file_output import (
     file_output_budget,
 )
 from utf.thirsty_lang.package_manager import content_integrity, runtime_integrity
+from utf.thirsty_lang.source_diagnostics import DebugSite
 from utf.thirsty_lang.typesys import (
     AnyType,
     DictType,
@@ -732,6 +733,8 @@ def launch_verified(
     context_schema: ContextSchema | None = None,
     artifact_key_file: Path | None = None,
     release: "ReleaseChannel | None" = None,
+    debug_sites: list[DebugSite] | None = None,
+    debug_commands: Path | None = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
@@ -741,7 +744,7 @@ def launch_verified(
     node, code, env = _verified_node(
         artifact,
         expected,
-        previous_projection=True,
+        previous_projection=debug_sites is None,
         artifact_key_file=artifact_key_file,
         release=release,
     )
@@ -788,6 +791,18 @@ def launch_verified(
     try:
         with file_output_budget(limits.max_file_output_bytes) as budget:
             env[BUDGET_ENV] = str(budget)
+            if debug_sites is not None:
+                from utf.thirsty_lang.node_debugger import launch_debugged_node
+
+                return launch_debugged_node(
+                    node,
+                    code,
+                    env,
+                    limits.timeout_seconds,
+                    max_stdin_bytes=limits.max_stdin_bytes,
+                    sites=debug_sites,
+                    commands=debug_commands,
+                )
             if uses_stdin(expected):
                 return launch_with_stdin(
                     node,

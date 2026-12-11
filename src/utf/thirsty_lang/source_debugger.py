@@ -78,6 +78,10 @@ class SourceDebugger:
             # A broken operator stream must never resume a paused guest.
             return False
 
+    def breakpoint_selection(self) -> frozenset[tuple[str, int]] | None:
+        """Return the selected locations, or None to stop at every statement."""
+        return None if self._step else frozenset(self._breakpoints)
+
     def _say(self, message: str, *, end: str = "\n") -> None:
         print(message, file=self._output, end=end, flush=True)
 

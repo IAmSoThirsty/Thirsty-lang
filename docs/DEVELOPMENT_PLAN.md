@@ -433,7 +433,7 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 |---|---|---|
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |
 | M2: usable data/application foundation | M1; collections, dictionary literals, enums/structs, binary/text conversion, real bounded network, practical application example | End-to-end .thirsty programs, malformed data controls, capability denial before effect, cleanup on failures |
-| M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, diagnostics and debugger | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
+| M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, and broader diagnostics | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
 | M4: one complete portable execution target | M3; governed Node lowers runtime contracts, declared effect bounds, and typed instructions for console I/O, imports, calls, constructors, pipelines, branches, enum matches, loops, returns, yields, throws, recovery, variable declarations, writes, unary and binary operators, eager combinations, guarded expressions, type tests, member access, indexing, slicing, comprehension clauses and projections, reservoir and dictionary literals, Result and quenched construction, and condense expressions from checked module facts. Named fountain annotations enforce declaration identity on both hosts. Broader instruction-level typed/effect-aware IR, resource accounting, cancellation, scheduler ownership and deterministic teardown remain open. Ordinary governed Node runs have host-selected step, call-depth and elapsed-time limits. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
 | M5: practical standard library and interoperability | M3-M4; paths and atomic I/O, decimal/statistics/date/time, async streams, TLS/DNS, serialization schemas, constrained Python/FFI adapter | Real integration fixtures; permission and error tests; defined ownership/encoding/cancellation across every foreign boundary |
 | M6: distribution and ecosystem | M4-M5; package identity, artifact signatures, resolver constraints, transitive lock graph, isolated dependency builds, language server and documentation tooling | Reproducible clean installation, offline locked operation, malicious package tests, upgrade/rollback compatibility corpus |
@@ -780,8 +780,8 @@ report the failing guest line and column on both ordinary hosts, including
 calls into local dependencies. This covers fault localization in M3.
 The [reference source debugger](GENERAL_PURPOSE_LANGUAGE.md#reference-source-debugger)
 can set breakpoints in the entry module or local dependencies, step between
-guest statements, and cancel a paused run. Governed Node debugger support
-remains open.
+guest statements, and cancel a paused run. The [governed Node debugger](GENERAL_PURPOSE_LANGUAGE.md#governed-node-source-debugger)
+uses the same commands at the compiler's guest statement locations.
 
 | Issue | Classification | Next concrete work |
 |---|---|---|

@@ -127,6 +127,7 @@ from utf.thirsty_lang.shield_profile import (
 )
 from utf.thirsty_lang.source_diagnostics import (
     JS_LOCATION_REPORT,
+    DebugSite,
     emit_js_locations,
     mark_js_expression,
     mark_js_lines,
@@ -245,7 +246,9 @@ def main():
         "--trace", action="store_true", help="Enable execution tracing"
     )
     run_parser.add_argument(
-        "--debug", action="store_true", help="Pause at guest statements in the operator console"
+        "--debug",
+        action="store_true",
+        help="Pause at guest statements in the operator console",
     )
     run_parser.add_argument(
         "--debug-commands",
@@ -505,6 +508,15 @@ def main():
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
     js_runner.add_argument(
         "file", help="Compiled .js artifact with its adjacent .thirsty source"
+    )
+    js_runner.add_argument(
+        "--debug", action="store_true", help="Pause at guest statements"
+    )
+    js_runner.add_argument(
+        "--debug-commands",
+        type=Path,
+        metavar="FILE",
+        help="Read debugger commands from a separate UTF-8 file",
     )
     js_runner.add_argument(
         "--policy", required=True, help="Host-selected policy used for this build"
@@ -1172,9 +1184,13 @@ result
         )
 
         commands = resources.enter_context(
-            read_commands(debug_commands) if debug_commands is not None else open_console()
+            read_commands(debug_commands)
+            if debug_commands is not None
+            else open_console()
         )
-        debugger = SourceDebugger(commands, sys.stderr, interactive=debug_commands is None)
+        debugger = SourceDebugger(
+            commands, sys.stderr, interactive=debug_commands is None
+        )
     interpreter = Interpreter(
         opt_level=args.opt,
         debug_mode=args.trace,
@@ -1821,6 +1837,12 @@ def cmd_run_js(args):
     policy = Path(args.policy).read_text(encoding="utf-8")
     context_schema, _ = _node_context_schema(getattr(args, "context_schema", None))
     source_root, modules = _governed_js_sources(source, ast, lock=lock)
+    debug_commands = getattr(args, "debug_commands", None)
+    debug_requested = bool(getattr(args, "debug", False) or debug_commands)
+    block = module_shield(ast)
+    if block is not None and debug_requested:
+        raise ValueError("The source debugger requires a non-shield module")
+    debug_sites: list[DebugSite] | None = [] if debug_requested else None
     expected = _compile_governed_js(
         ast,
         text,
@@ -1828,8 +1850,13 @@ def cmd_run_js(args):
         modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
         context_schema=context_schema,
+        debug_sites=debug_sites,
     )
-    block = module_shield(ast)
+    if debug_sites is not None and not modules:
+        debug_sites = [
+            (row, column, source.name, line, guest_column)
+            for row, column, _, line, guest_column in debug_sites
+        ]
     artifact_key_file = getattr(args, "artifact_key_file", None)
     release = _selected_release(args)
     run_id = getattr(args, "shield_run_id", None)
@@ -1919,6 +1946,8 @@ def cmd_run_js(args):
             require_audit=require_audit,
             artifact_key_file=artifact_key_file,
             release=release,
+            debug_sites=debug_sites,
+            debug_commands=debug_commands,
         )
     if status:
         sys.exit(status)
@@ -2053,6 +2082,7 @@ def _compile_governed_js(
     modules=(),
     lock_identity: str | None = None,
     context_schema: ContextSchema | None = None,
+    debug_sites: list[DebugSite] | None = None,
 ) -> str:
     import hashlib
 
@@ -2066,6 +2096,7 @@ def _compile_governed_js(
         modules=modules,
         context_schema=context_schema,
         header=header,
+        debug_sites=debug_sites,
     )
 
 
@@ -2172,6 +2203,7 @@ def _transpile_to_js(
     modules=(),
     context_schema: ContextSchema | None = None,
     header: str = "",
+    debug_sites: list[DebugSite] | None = None,
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
@@ -2402,7 +2434,9 @@ def _transpile_to_js(
     code = header + "\n".join(lines)
     if guarded:
         return emit_js_locations(
-            code, tuple(module.path for module in modules) or ("<source>",)
+            code,
+            tuple(module.path for module in modules) or ("<source>",),
+            debug_sites=debug_sites,
         )
     return code
 
@@ -2847,7 +2881,7 @@ def _emit_js_module(
             lines.append("")
             continue
         if guarded:
-            mark_js_lines(lines, statement_start, span=stmt.span)
+            mark_js_lines(lines, statement_start, span=stmt.span, statement=True)
     if guarded:
         mark_js_lines(lines, module_start, module=index)
     return runtime_features
@@ -2882,8 +2916,7 @@ def _emit_js_exports(ast, lines):
     lines.append(f"return __sourceNamespace([{entries}]);")
 
 
-_JS_PRIMITIVES_TEMPLATE = (
-    """'use strict';
+_JS_PRIMITIVES_TEMPLATE = """'use strict';
 const __repeatSequenceLimit = /*__SEQUENCE_RESULT_LIMIT__*/;
 const __repeatIndexMax = /*__REPEAT_INDEX_MAX__*/;
 const __immutableSequences = new WeakMap();
@@ -3058,9 +3091,7 @@ function __neg(v) {
   }
   throw new Error('Unsupported operator');
 }
-""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n")
-    + DECIMAL_RUNTIME
-)
+""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n") + DECIMAL_RUNTIME
 
 _JS_PRIMITIVES = (
     _JS_PRIMITIVES_TEMPLATE.replace(
@@ -3805,7 +3836,9 @@ def _js_stmt(stmt, lines, indent=0, **context):
     start = len(lines)
     _emit_js_stmt(stmt, lines, indent, **context)
     if context.get("contracts") is not None:
-        mark_js_lines(lines, start, span=stmt.span)
+        mark_js_lines(
+            lines, start, span=stmt.span, statement=not isinstance(stmt, BlockStmt)
+        )
 
 
 def _emit_js_stmt(
