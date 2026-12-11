@@ -24,6 +24,7 @@ from utf.thirsty_lang import (
     text_tools,
     time_tools,
     timezone_tools,
+    url_tools,
 )
 from utf.thirsty_lang.execution import checkpoint_execution
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
@@ -166,6 +167,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     timezone_tools.MODULE: frozenset(
         {"format_local", "offset_seconds", "resolve_local"}
     ),
+    url_tools.MODULE: frozenset({"parse_http", "encode_component", "decode_component"}),
     time_tools.TIME_MODULE: frozenset(
         {
             "add_days",
@@ -1736,6 +1738,7 @@ STDLIB_MODULES = {
     },
     "thirst::time": _make_time_module,
     timezone_tools.MODULE: timezone_tools.exports,
+    url_tools.MODULE: url_tools.exports,
     "thirst::crypto": _make_crypto_module,
     RESERVOIR_MODULE: _make_reservoir_module,
     "thirst::fs": _make_fs_module,

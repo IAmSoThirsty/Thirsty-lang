@@ -2239,6 +2239,7 @@ def _transpile_to_js(
         UnfoldType,
     )
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+    from utf.thirsty_lang.url_tools import MODULE as URL_MODULE
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -2381,6 +2382,7 @@ def _transpile_to_js(
             graphemes=GRAPHEME_MODULE in imported_paths,
             casing=CASING_MODULE in imported_paths,
             timezones=TIMEZONE_MODULE in imported_paths,
+            urls=URL_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,

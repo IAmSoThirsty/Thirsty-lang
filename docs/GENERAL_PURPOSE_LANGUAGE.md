@@ -2013,6 +2013,45 @@ thirsty run-js verify-report.js --policy verify-report.tarl --authority reviewer
 Both hosts print `True` for the fixture. If you modify `report.bin`, they
 print `False`. Removing either file-read rule denies the corresponding read.
 
+### Portable HTTP URL components
+
+Import `thirst::url` to inspect and assemble HTTP request components with
+the same rules on the reference and governed Node hosts. The module is
+pure. A governed module must still be allowed to import `thirst::url`.
+
+~~~thirsty
+import "thirst::url" as url
+
+drink endpoint = url.parse_http("HTTPS://EXAMPLE.NET:00443/jobs/../next?q=%E2%98%83")
+pour endpoint["origin"]
+pour endpoint["port"] + 1
+pour endpoint["request_target"]
+pour url.encode_component("north & west")
+~~~
+
+`parse_http` returns a dictionary with `scheme`, `host`, `host_kind`, `port`,
+`origin`, `path`, `query`, and `request_target`. The port is an Int. The
+query is `none` when its delimiter is absent, and an empty string for a
+trailing question mark. An empty path becomes `/`. The encoded path and
+query retain their case, dot segments, and escapes.
+
+The origin uses a lowercase scheme and host, compresses bracketed IPv6,
+and omits the default port. `host_kind` is `dns`, `ipv4`, or `ipv6`.
+IPv4-mapped IPv6 uses dotted decimal for its embedded address. The host
+value omits the IPv6 brackets and preserves a trailing DNS dot.
+Use ASCII DNS labels or a canonical IPv4 literal. Ambiguous numeric hosts,
+scoped IPv6 literals, embedded credentials, fragments, raw whitespace,
+and malformed escapes are rejected.
+
+`encode_component` encodes UTF-8 bytes as percent escapes except for URI
+unreserved characters. `decode_component` accepts unreserved ASCII and
+valid percent escapes, requires the decoded bytes to be UTF-8, and treats
+plus as a delimiter that must be escaped. These functions operate on one
+component at a time. URL text and encoded component text are limited to
+8192 bytes. This profile follows the component and origin rules in
+[RFC 3986](https://www.rfc-editor.org/rfc/rfc3986) and
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110).
+
 ### Schema-checked JSON input
 
 Use `thirst::json.parse_checked(document, schema)` when a program needs to check an

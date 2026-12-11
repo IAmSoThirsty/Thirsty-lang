@@ -197,6 +197,7 @@ from utf.thirsty_lang.typesys import (
     unify,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+from utf.thirsty_lang.url_tools import MODULE as URL_MODULE
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
     DeclareVariable,
@@ -2077,6 +2078,21 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == URL_MODULE:
+            descriptor = ModuleType(
+                URL_MODULE,
+                {
+                    "parse_http": FunctionType(
+                        [StringType()], DictType(StringType(), AnyType()), effects=frozenset()
+                    ),
+                    "encode_component": FunctionType(
+                        [StringType()], StringType(), effects=frozenset()
+                    ),
+                    "decode_component": FunctionType(
+                        [StringType()], StringType(), effects=frozenset()
+                    ),
+                },
+            )
         elif stmt.module_path == TIMEZONE_MODULE:
             descriptor = ModuleType(
                 TIMEZONE_MODULE,

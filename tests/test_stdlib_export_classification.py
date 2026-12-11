@@ -50,6 +50,11 @@ def test_reviewed_inventory_covers_the_shipped_registry():
         "offset_seconds",
         "resolve_local",
     }
+    assert NO_AMBIENT_STDLIB_EXPORTS["thirst::url"] == {
+        "parse_http",
+        "encode_component",
+        "decode_component",
+    }
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::binary"] == {"encode_int", "decode_int"}
     assert "parse_checked" in NO_AMBIENT_STDLIB_EXPORTS["thirst::json"]
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::csv"] == {"parse", "stringify"}
@@ -61,7 +66,7 @@ def test_reviewed_inventory_covers_the_shipped_registry():
         "stddev",
         "sample_stddev",
     }
-    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 101
+    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 104
     file_effects = SENSITIVE_STDLIB_CAPABILITIES["thirst::fs"]
     assert file_effects["read_bytes"] == "read"
     assert file_effects["write_bytes_atomic"] == "write"

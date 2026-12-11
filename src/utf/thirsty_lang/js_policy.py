@@ -29,7 +29,13 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
-from utf.thirsty_lang import casing_tools, csv_codec, grapheme_tools, timezone_tools
+from utf.thirsty_lang import (
+    casing_tools,
+    csv_codec,
+    grapheme_tools,
+    timezone_tools,
+    url_tools,
+)
 from utf.thirsty_lang._casing_data import UNICODE_VERSION as CASING_VERSION
 from utf.thirsty_lang._grapheme_data import UNICODE_VERSION
 from utf.thirsty_lang._timezone_data import TZDB_SHA256, TZDB_VERSION
@@ -89,6 +95,7 @@ from utf.thirsty_lang.js_stdlib import (
     NODE_MODULES,
     GuestOperationError,
     json_response,
+    json_value_reply,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.node_file_output import (
@@ -146,7 +153,13 @@ _TZ_INSTANT_OPERATIONS: dict[str, Callable[[int, str], str | int]] = {
     timezone_tools.OFFSET_OP: timezone_tools.offset_seconds,
 }
 _TZ_OPERATIONS = {*_TZ_INSTANT_OPERATIONS, timezone_tools.RESOLVE_OP}
+_URL_OPERATIONS: dict[str, Callable[[object], object]] = {
+    url_tools.PARSE_OP: url_tools.parse_http,
+    url_tools.ENCODE_OP: url_tools.encode_component,
+    url_tools.DECODE_OP: url_tools.decode_component,
+}
 _DATA_IMPORTS = {
+    **dict.fromkeys(_URL_OPERATIONS, url_tools.MODULE),
     **dict.fromkeys(_TZ_OPERATIONS, timezone_tools.MODULE),
     **dict.fromkeys(_CASING_OPERATIONS, casing_tools.MODULE),
     **dict.fromkeys(_GRAPHEME_OPERATIONS, grapheme_tools.MODULE),
@@ -754,6 +767,12 @@ def _serve(
                 output = json.dumps(result, ensure_ascii=True).encode("ascii")
             except (TypeError, ValueError) as error:
                 print(f"Casing operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _URL_OPERATIONS:
+            try:
+                output = json_value_reply(_URL_OPERATIONS[op](request["value"]))
+            except (TypeError, ValueError) as error:
+                print(f"URL operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op == "normalize-text":
             try:

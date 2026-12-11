@@ -2042,9 +2042,10 @@ including `pour`, `sip`, `print`, and effectful standard-library calls through
 aliases or callbacks.
 Select the module mode that matches the intended contract.
 Imports still require policy permission in pure mode, including imports of
-deterministic libraries. The reviewed stdlib inventory has 101 exports: 43 with
-direct mediated effects and 58 without direct ambient effects. The latter can
-mutate guest data or call callbacks, whose active restrictions remain in force.
+deterministic libraries. The standard-library inventory records whether each
+export directly requests a mediated effect. Functions without ambient effects
+can mutate guest data or invoke callbacks. Active restrictions still apply
+inside those callbacks.
 
 ### An imported core file requires policy
 
