@@ -91,6 +91,12 @@ from utf.thirsty_lang.effect_bounds import (
     checked_effects,
     intersect_effects,
 )
+from utf.thirsty_lang.effect_instructions import (
+    EffectInstruction,
+    ImportModule,
+    ReadStdin,
+    WriteStdout,
+)
 from utf.thirsty_lang.execution import resolve_execution_mode
 from utf.thirsty_lang.flow_facts import (
     GuardFacts,
@@ -262,12 +268,14 @@ class Checker:
         source_imports: dict[int, ModuleType] | None = None,
         resolved_annotations: dict[tuple[int, str], Type] | None = None,
         callable_effects: dict[int, EffectBound | None] | None = None,
+        effect_instructions: dict[int, EffectInstruction] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
         self._alias_annotations = alias_annotations
         self._resolved_annotations = resolved_annotations
         self._callable_effects = callable_effects
+        self._effect_instructions = effect_instructions
         self._type_aliases: dict[str, TypeAlias] = {}
         self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
@@ -331,6 +339,8 @@ class Checker:
             self._resolved_annotations.clear()
         if self._callable_effects is not None:
             self._callable_effects.clear()
+        if self._effect_instructions is not None:
+            self._effect_instructions.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -643,10 +653,14 @@ class Checker:
                     )
                 )
         elif isinstance(stmt, PourStmt):
-            self._check_effect(stmt, "write", "stdout")
-            self._check_expr(stmt.value)
+            self._check_effect(stmt, *WriteStdout.effect)
+            value_type = self._check_expr(stmt.value)
+            if self._effect_instructions is not None:
+                self._effect_instructions[id(stmt)] = WriteStdout(
+                    stmt.value, value_type
+                )
         elif isinstance(stmt, SipStmt):
-            self._check_effect(stmt, "read", "stdin")
+            self._check_effect(stmt, *ReadStdin.effect)
             if isinstance(stmt.target, Identifier):
                 self._check_assign_stmt(
                     AssignStmt(
@@ -655,6 +669,12 @@ class Checker:
                         span=stmt.span,
                     )
                 )
+                if self._effect_instructions is not None:
+                    target = self.scope.lookup(stmt.target.name)
+                    if target is not None:
+                        self._effect_instructions[id(stmt)] = ReadStdin(
+                            stmt.target, target.get("type", AnyType())
+                        )
             else:
                 self._check_expr(stmt.target)
         elif isinstance(stmt, AssignStmt):
@@ -1801,6 +1821,10 @@ class Checker:
                         [AnyType(), AnyType()], UnfoldType(), effects=frozenset()
                     )
                 },
+            )
+        if self._effect_instructions is not None:
+            self._effect_instructions[id(stmt)] = ImportModule(
+                stmt.module_path, alias, descriptor
             )
         if not self.scope.declare(
             alias, {"type": descriptor, "is_mut": False, "kind": "module"}

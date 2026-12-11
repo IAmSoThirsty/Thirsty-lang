@@ -2300,6 +2300,7 @@ def _emit_js_module(
     """Emit declarations and effects into the entry or a fresh module scope."""
     from utf.thirsty_lang.checked_ir import check_module_ir
     from utf.thirsty_lang.effect_bounds import checked_effects
+    from utf.thirsty_lang.effect_instructions import ImportModule
     from utf.thirsty_lang.generator_support import generator_paths
     from utf.thirsty_lang.js_host import collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
@@ -2533,6 +2534,7 @@ def _emit_js_module(
         field=False,
         use_callable_metadata=False,
         use_effect_bound=False,
+        instruction_type=None,
         use_payload_enums=False,
         use_module_index=False,
     ):
@@ -2545,6 +2547,9 @@ def _emit_js_module(
         if use_effect_bound:
             assert checked is not None
             return checked.declared_effects(stmt)
+        if instruction_type is not None:
+            assert checked is not None
+            return checked.effect_instruction(stmt, instruction_type)
         descriptor = (
             checked.resolve_annotation(stmt, annotation)
             if checked is not None and annotation is not None
@@ -2636,7 +2641,8 @@ def _emit_js_module(
             dependency_index = local_imports[id(stmt)]
             path = json.dumps(modules[dependency_index].path)
             integrity = json.dumps(modules[dependency_index].source_integrity)
-            binding = _js_name(stmt.alias or stmt.module_path)
+            instruction = contract_for(stmt, None, instruction_type=ImportModule)
+            binding = _js_name(instruction.binding)
             lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
             lines.append(
                 f"const {binding} = __importSource({path}, {integrity}, __sourceModule{dependency_index});"
@@ -3477,6 +3483,11 @@ def _js_stmt(
     loop_result=None,
 ):
     """Convert a Thirsty-Lang statement to JS."""
+    from utf.thirsty_lang.effect_instructions import (
+        ImportModule,
+        ReadStdin,
+        WriteStdout,
+    )
     from utf.thirsty_lang.js_host import bind_expression
 
     prefix = "  " * indent
@@ -3606,9 +3617,10 @@ def _js_stmt(
     elif isinstance(stmt, YieldStmt) and contracts is not None:
         lines.append(f"{prefix}yield {emit(stmt.value)};")
     elif contracts is not None and isinstance(stmt, ImportStmt):
-        binding = _js_name(stmt.alias or stmt.module_path)
+        instruction = contract_for(stmt, None, instruction_type=ImportModule)
+        binding = _js_name(instruction.binding)
         lines.append(
-            f"{prefix}const {binding} = __importStdlib({json.dumps(stmt.module_path)});"
+            f"{prefix}const {binding} = __importStdlib({json.dumps(instruction.requested_path)});"
         )
     elif isinstance(stmt, VariableDecl):
         # The initializer still sees the previous lexical binding.
@@ -3806,9 +3818,8 @@ def _js_stmt(
     elif contracts is not None and isinstance(stmt, SipStmt):
         if pure:
             raise ValueError("I/O ('sip') is not allowed in a 'pure' module")
-        binding_target = stmt.target
-        if not isinstance(binding_target, Identifier):
-            raise ValueError("Governed Node sip requires a named mutable target")
+        instruction = contract_for(stmt, None, instruction_type=ReadStdin)
+        binding_target = instruction.target
         value = bind_expression(
             f"__sip('{loc}')", contracts.get(binding_target.name), stmt.span
         )
@@ -3821,9 +3832,11 @@ def _js_stmt(
         lines.append(
             f"{prefix}if (__pure) throw new Error('Output effects are not allowed in a pure module');"
         )
-        lines.append(f"{prefix}__broker('check-write');")
+        instruction = contract_for(stmt, None, instruction_type=WriteStdout)
+        action, _ = instruction.effect
+        lines.append(f"{prefix}__broker('check-{action}');")
         lines.append(
-            f"{prefix}__broker('write', {{text: __display({emit(stmt.value)})}});"
+            f"{prefix}__broker('{action}', {{text: __display({emit(instruction.value)})}});"
         )
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")

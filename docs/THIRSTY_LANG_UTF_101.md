@@ -437,7 +437,8 @@ Use `thirsty check main.thirsty` to analyze a portable local source graph.
 Its diagnostics use the declaring module's file and line. The checker uses
 typed exports from each analyzed dependency at the call site.
 Governed Node compilation carries checked annotations and declared effect bounds
-into runtime contracts for each module instance.
+into runtime contracts for each module instance. The emitter also uses checked
+instructions for `pour`, `sip` and imports. TARL still checks each operation at runtime.
 See [type-check a local module graph](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-local-module-graph)
 for a three-file example and the locked option. Governed Node builds and
 artifact verification use the same dependency-aware check. See

@@ -3344,8 +3344,9 @@ entry program's Node execution limits.
 Governed Node builds use checker-resolved annotations when they emit runtime
 contracts. Each imported module instance retains its own nominal type
 identities. A callable's checked effect bound travels with its emitted
-function, including an explicitly empty bound. Runtime checks still apply
-the caller's authority and the active TARL policy.
+function, including an explicitly empty bound. The checker supplies the typed
+`pour` value, `sip` destination and import binding to the Node emitter. Runtime
+checks still apply the caller's authority and the active TARL policy.
 
 `thirsty check FILE` reads the entry source and its module-scope local
 dependencies as data. It uses the portable source path rules and limits

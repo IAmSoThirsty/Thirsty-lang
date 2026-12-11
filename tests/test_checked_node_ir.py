@@ -1,13 +1,21 @@
 """The governed Node backend consumes checked types and effect bounds."""
 
+from dataclasses import replace
 from types import MappingProxyType
 
 import pytest
 
-from utf.thirsty_lang import cli, js_host
+from utf.thirsty_lang import checked_ir, cli, js_host
 from utf.thirsty_lang.checked_ir import check_module_ir
+from utf.thirsty_lang.effect_instructions import ImportModule, ReadStdin, WriteStdout
 from utf.thirsty_lang.js_modules import check_source_types, compile_source_closure
-from utf.thirsty_lang.typesys import IntType, ReservoirType, StructType
+from utf.thirsty_lang.typesys import (
+    IntType,
+    ModuleType,
+    ReservoirType,
+    StringType,
+    StructType,
+)
 
 from .test_function_effect_bounds import compile_program, run_both
 from .test_js_source_modules import write
@@ -100,3 +108,54 @@ pour count({argument})
         output=output,
         error="Governance denied" if code else None,
     )
+
+
+_EFFECT_PROGRAM = """import "thirst::grapheme" as grapheme
+drink mut message: String = ""
+sip message
+pour message
+"""
+
+
+def test_checked_io_and_import_instructions_retain_types_and_targets():
+    program, errors, _ = cli._parse_source(_EFFECT_PROGRAM)
+    assert not errors
+    module = check_module_ir(program)
+    import_stmt, _, sip, pour = program.stmts
+    load = module.effect_instruction(import_stmt, ImportModule)
+    read = module.effect_instruction(sip, ReadStdin)
+    write_instruction = module.effect_instruction(pour, WriteStdout)
+
+    assert load.effect == ("import", "thirst::grapheme")
+    assert load.binding == "grapheme"
+    assert isinstance(load.result_type, ModuleType)
+    assert read.effect == ("read", "stdin")
+    assert read.target is sip.target
+    assert isinstance(read.target_type, StringType)
+    assert isinstance(read.result_type, StringType)
+    assert write_instruction.effect == ("write", "stdout")
+    assert write_instruction.value is pour.value
+    assert isinstance(write_instruction.value_type, StringType)
+    assert isinstance(module.effect_instructions, MappingProxyType)
+
+
+@pytest.mark.parametrize(
+    ("index", "kind"), [(0, ImportModule), (2, ReadStdin), (3, WriteStdout)]
+)
+def test_governed_emitter_requires_each_checked_effect_instruction(
+    monkeypatch, index, kind
+):
+    program, errors, source = cli._parse_source(_EFFECT_PROGRAM)
+    assert not errors
+    module = check_module_ir(program)
+    facts = dict(module.effect_instructions)
+    del facts[id(program.stmts[index])]
+    without_instruction = replace(module, effect_instructions=MappingProxyType(facts))
+    monkeypatch.setattr(
+        checked_ir, "check_module_ir", lambda _program: without_instruction
+    )
+
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(program, source, "when true => ALLOW" + chr(10))
