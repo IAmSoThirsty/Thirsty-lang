@@ -79,7 +79,9 @@ explicit host configuration.
 
 Lexical and parser failures retain failure provenance and cannot become a
 successful partial program, including in explicit compatibility execution.
-Formatting refuses malformed source before writing. Source tooling reads and
+The source formatter preserves line and nested block comments. It checks the
+parsed program and the comments before writing and reports a nonzero status
+for missing files or a failed check. Source tooling reads and
 writes UTF-8 independently of the host's text locale.
 
 These are language/runtime boundaries. They do not establish OS isolation,

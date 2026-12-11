@@ -3,6 +3,7 @@ Thirsty-Lang Lexer
 Character-by-character tokenizer with source span tracking and error handling.
 """
 
+from dataclasses import dataclass, field
 from typing import TypeGuard
 
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
@@ -33,11 +34,29 @@ def is_identifier_spelling(value: object) -> TypeGuard[str]:
     )
 
 
+@dataclass(frozen=True)
+class SourceComment:
+    """Offsets of a comment and the index of the following token."""
+
+    start: int
+    end: int
+    next_token: int
+
+
+@dataclass
+class SourceLayout:
+    """Source offsets for formatting, with EOF at the end of the text."""
+
+    token_offsets: list[tuple[int, int]] = field(default_factory=list)
+    comments: list[SourceComment] = field(default_factory=list)
+
+
 class Lexer:
     """Tokenizes Thirsty-Lang source code into a list of Tokens."""
 
-    def __init__(self, source: str):
+    def __init__(self, source: str, *, layout: SourceLayout | None = None):
         self.source = source
+        self.layout = layout
         self.tokens: list[Token] = []
         self.errors: list[Diagnostic] = BoundedDiagnostics()
         self.start = 0  # start of current lexeme
@@ -103,6 +122,8 @@ class Lexer:
         if len(self.tokens) == MAX_SOURCE_TOKENS:
             raise SourceLimitError(f"source exceeds {MAX_SOURCE_TOKENS} tokens")
         text = lexeme if lexeme is not None else self.source[self.start : self.current]
+        if self.layout is not None:
+            self.layout.token_offsets.append((self.start, self.current))
         self.tokens.append(
             Token(token_type, text, self.line, self.start - self.line_start + 1)
         )
@@ -237,6 +258,11 @@ class Lexer:
                 self._error("E003", "Unterminated block comment")
         else:
             self._add_token(TokenType.SLASH)
+            return
+        if self.layout is not None:
+            self.layout.comments.append(
+                SourceComment(self.start, self.current, len(self.tokens))
+            )
 
     def _identifier(self):
         while _identifier_continue(self._peek()):

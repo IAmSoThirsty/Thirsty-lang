@@ -1524,36 +1524,22 @@ def _cmd_repl(args, resources):
 
 def cmd_fmt(args):
     """Format .thirsty files."""
-    from utf.thirsty_lang.formatter import format
-    from utf.thirsty_lang.lexer import Lexer
-    from utf.thirsty_lang.parser import Parser
+    from utf.thirsty_lang.formatter import FormatSafetyError, format_source
 
+    missing = False
     for file_path in args.files:
-        if not os.path.exists(file_path):
+        try:
+            source = read_source_text(file_path)
+        except FileNotFoundError:
             print(f"Error: File not found: {file_path}", file=sys.stderr)
+            missing = True
             continue
 
-        source = read_source_text(file_path)
-
-        lexer = Lexer(source)
-        tokens = lexer.lex()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        if lexer.errors or parser.errors or ast.parse_failed:
-            from utf.thirsty_lang.diagnostics import DiagnosticBundle
-
-            print(
-                DiagnosticBundle([*lexer.errors, *parser.errors]).format_all(),
-                file=sys.stderr,
-            )
-            print(
-                f"Error: refusing to format malformed source: {file_path}",
-                file=sys.stderr,
-            )
+        try:
+            formatted = format_source(source)
+        except FormatSafetyError as error:
+            print(f"Error: {file_path}: {error}", file=sys.stderr)
             sys.exit(1)
-
-        formatted = format(ast)
 
         if args.check:
             if source.strip() != formatted.strip():
@@ -1563,6 +1549,8 @@ def cmd_fmt(args):
             with open(file_path, "w", encoding="utf-8") as f:
                 f.write(formatted)
             print(f"Formatted: {file_path}")
+    if missing:
+        sys.exit(1)
 
 
 def cmd_new(args):

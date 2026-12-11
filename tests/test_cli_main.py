@@ -202,9 +202,13 @@ def test_fmt_check_would_reformat(monkeypatch, tmp_path):
         )
 
 
-def test_fmt_file_not_found(monkeypatch, capsys):
-    run_cli(monkeypatch, "fmt", "missing.thirsty")
+def test_fmt_file_not_found(monkeypatch, capsys, tmp_path):
+    missing = tmp_path / "missing.thirsty"
+    with pytest.raises(SystemExit) as exc:
+        run_cli(monkeypatch, "fmt", str(missing))
+    assert exc.value.code == 1
     assert "not found" in capsys.readouterr().err
+    assert not missing.exists()
 
 
 # === new ==================================================================
