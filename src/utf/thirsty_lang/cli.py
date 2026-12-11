@@ -75,7 +75,6 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
-    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.control_flow_instructions import (
@@ -98,8 +97,13 @@ from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
+    DictComprehensionInstruction,
     ExpressionInstruction,
     GuardExpressionInstruction,
+    IndexInstruction,
+    MemberInstruction,
+    ReservoirComprehensionInstruction,
+    SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
 )
@@ -3111,6 +3115,15 @@ def _js_expression_value(
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
     elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
+        instruction = contract_for(
+            expr,
+            None,
+            instruction_type=(
+                ReservoirComprehensionInstruction
+                if isinstance(expr, ReservoirComprehension)
+                else DictComprehensionInstruction
+            ),
+        )
         loc = f"{expr.span[0]}:{expr.span[1]}"
         base_binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
         local_names = dict(names or {})
@@ -3127,7 +3140,7 @@ def _js_expression_value(
             )
 
         loops = []
-        for index, clause in enumerate(comprehension_clauses(expr)):
+        for index, clause in enumerate(instruction.clauses):
             iterable = (
                 emit(clause.iterable) if index == 0 else emit_iteration(clause.iterable)
             )
@@ -3145,16 +3158,16 @@ def _js_expression_value(
             )
         loop = "".join(loops)
         close = "} " * len(loops)
-        if isinstance(expr, DictComprehension):
-            key = emit_iteration(expr.key)
-            value = emit_iteration(expr.value)
+        if isinstance(instruction, DictComprehensionInstruction):
+            key = emit_iteration(instruction.key)
+            value = emit_iteration(instruction.value)
             return (
                 f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
                 f"{close}}})(), '{loc}')"
             )
         return (
             "(() => { const __items = []; "
-            f"{loop}__items.push({emit_iteration(expr.projection)}); "
+            f"{loop}__items.push({emit_iteration(instruction.projection)}); "
             f"{close}return __items; }})()"
         )
     elif guarded and isinstance(expr, LambdaExpr):
@@ -3188,18 +3201,26 @@ def _js_expression_value(
         )
         return f"__dict([{entries}], '{loc}')"
     elif isinstance(expr, SliceExpr) and guarded:
+        instruction = contract_for(expr, None, instruction_type=SliceInstruction)
         loc = f"{expr.span[0]}:{expr.span[1]}"
         bounds = ", ".join(
-            "null" if bound is None else emit(bound)
-            for bound in (expr.start, expr.stop, expr.step)
+            "null" if bound is None else emit(bound) for bound in instruction.bounds
         )
-        return f"__slice({emit(expr.obj)}, {bounds}, '{loc}')"
+        return f"__slice({emit(instruction.receiver)}, {bounds}, '{loc}')"
     elif isinstance(expr, Subscript):
+        receiver, index_expr = expr.obj, expr.index
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=IndexInstruction)
+            receiver, index_expr = instruction.receiver, instruction.index
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return f"__get({emit(expr.obj)}, {emit(expr.index)}, '{loc}')"
+        return f"__get({emit(receiver)}, {emit(index_expr)}, '{loc}')"
     elif isinstance(expr, MemberAccess):
+        receiver, member = expr.obj, expr.member
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=MemberInstruction)
+            receiver, member = instruction.receiver, instruction.member
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
+        return f"__member({emit(receiver)}, {json.dumps(member)}, '{loc}')"
     elif guarded and isinstance(expr, CombineExpr):
         instruction = contract_for(expr, None, instruction_type=CombineInstruction)
         if instruction.operator not in {"^", "||"}:

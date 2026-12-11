@@ -26,7 +26,12 @@ from utf.thirsty_lang.effect_instructions import ImportModule, ReadStdin, WriteS
 from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
+    DictComprehensionInstruction,
     GuardExpressionInstruction,
+    IndexInstruction,
+    MemberInstruction,
+    ReservoirComprehensionInstruction,
+    SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
 )
@@ -40,6 +45,7 @@ from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
     ConstructorType,
+    DictType,
     EnumType,
     FountainType,
     FunctionType,
@@ -835,3 +841,167 @@ def test_checked_writes_preserve_ordinary_source_diagnostics(text, diagnostic):
     assert not issues
     with pytest.raises(ValueError, match=diagnostic):
         check_module_ir(program)
+
+
+_COLLECTION_EXPRESSIONS = """struct Cell { value: Int }
+drink cell = Cell(7)
+drink items = [2, 3, 4]
+drink member = cell.value
+drink indexed = items[1]
+drink sliced = items[1::none]
+drink selected = [column for row in items thirsty row > 2 for column in [row]]
+drink mapping = {name: 17 for name in ["ok"]}
+"""
+
+
+def _make_collection_ir():
+    program, errors, source = cli._parse_source(_COLLECTION_EXPRESSIONS)
+    assert not errors, errors
+    return check_module_ir(program), source
+
+
+def test_collection_expression_facts_retain_types_and_scopes():
+    module, _ = _make_collection_ir()
+    struct, _, _, member, index, sliced, selected, mapping = module.program.stmts
+    field = module.expression_instruction(member.init_expr, MemberInstruction)
+    assert field.receiver is member.init_expr.obj
+    assert field.member == "value"
+    assert isinstance(field.receiver_type, StructType)
+    assert field.receiver_type.declaration_id is struct
+    assert isinstance(field.result_type, IntType)
+    subscript = module.expression_instruction(index.init_expr, IndexInstruction)
+    assert subscript.receiver is index.init_expr.obj
+    assert subscript.index is index.init_expr.index
+    assert isinstance(subscript.receiver_type, ReservoirType)
+    assert isinstance(subscript.index_type, IntType)
+    assert isinstance(subscript.result_type, IntType)
+    slice_fact = module.expression_instruction(sliced.init_expr, SliceInstruction)
+    assert slice_fact.receiver is sliced.init_expr.obj
+    assert slice_fact.bounds == (sliced.init_expr.start, None, sliced.init_expr.step)
+    assert isinstance(slice_fact.bound_types[0], IntType)
+    assert slice_fact.bound_types[1] is None
+    assert isinstance(slice_fact.bound_types[2], VoidType)
+    assert slice_fact.result_type is slice_fact.receiver_type
+    reservoir = module.expression_instruction(
+        selected.init_expr, ReservoirComprehensionInstruction
+    )
+    first, second = reservoir.clauses
+    assert (first.variable, second.variable) == ("row", "column")
+    assert first.iterable is selected.init_expr.iterable
+    assert first.condition is selected.init_expr.condition
+    assert isinstance(first.condition_type, BoolType)
+    assert second.condition is second.condition_type is None
+    for clause in reservoir.clauses:
+        assert isinstance(clause.iterable_type, ReservoirType)
+        assert isinstance(clause.element_type, IntType)
+    assert reservoir.projection is selected.init_expr.projection
+    assert isinstance(reservoir.result_type.inner_type, IntType)
+    dictionary = module.expression_instruction(
+        mapping.init_expr, DictComprehensionInstruction
+    )
+    assert dictionary.key is mapping.init_expr.key
+    assert dictionary.value is mapping.init_expr.value
+    assert isinstance(dictionary.clauses[0].element_type, StringType)
+    assert isinstance(dictionary.result_type, DictType)
+    assert isinstance(dictionary.result_type.key_type, StringType)
+    assert isinstance(dictionary.result_type.value_type, IntType)
+
+
+@pytest.mark.parametrize("wrong_kind", [False, True], ids=["missing", "wrong-kind"])
+@pytest.mark.parametrize(
+    "kind",
+    [
+        MemberInstruction,
+        IndexInstruction,
+        SliceInstruction,
+        ReservoirComprehensionInstruction,
+        DictComprehensionInstruction,
+    ],
+)
+def test_collection_expression_requires_a_matching_checked_record(
+    monkeypatch, kind, wrong_kind
+):
+    module, source = _make_collection_ir()
+    records = dict(module.expression_instructions)
+    key = next(key for key, fact in records.items() if isinstance(fact, kind))
+    if wrong_kind:
+        records[key] = next(
+            fact for fact in records.values() if not isinstance(fact, kind)
+        )
+    else:
+        del records[key]
+    changed = replace(module, expression_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+
+
+def test_collection_expression_emission_uses_checked_operands(monkeypatch):
+    module, source = _make_collection_ir()
+    _, _, _, member, index, sliced, selected, mapping = module.program.stmts
+    field = module.expression_instruction(member.init_expr, MemberInstruction)
+    subscript = module.expression_instruction(index.init_expr, IndexInstruction)
+    slice_fact = module.expression_instruction(sliced.init_expr, SliceInstruction)
+    reservoir = module.expression_instruction(
+        selected.init_expr, ReservoirComprehensionInstruction
+    )
+    dictionary = module.expression_instruction(
+        mapping.init_expr, DictComprehensionInstruction
+    )
+    start, stop, step = slice_fact.bounds
+    assert start is not None
+    first, second = reservoir.clauses
+    replacements = {
+        id(member.init_expr): replace(field, member="checked_field"),
+        id(index.init_expr): replace(
+            subscript, index=replace(subscript.index, value=23)
+        ),
+        id(sliced.init_expr): replace(
+            slice_fact, bounds=(replace(start, value=29), stop, step)
+        ),
+        id(selected.init_expr): replace(
+            reservoir,
+            clauses=(replace(first, condition=None, condition_type=None), second),
+            projection=replace(start, value=31),
+        ),
+        id(mapping.init_expr): replace(
+            dictionary, value=replace(dictionary.value, value=37)
+        ),
+    }
+    records = dict(module.expression_instructions)
+    records.update(replacements)
+    changed = replace(module, expression_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+    artifact = cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+    assert '"checked_field"' in artifact
+    assert "__get(" in artifact and ", 23n)" in artifact
+    assert "__slice(" in artifact and ", 29n)" in artifact
+    assert "__items.push((__step(" in artifact and ", 31n)" in artifact
+    assert '__binary(">",' not in artifact
+    assert ", 37n)" in artifact and ", 17n)" not in artifact
+
+
+def test_collection_evaluation_order_matches_on_both_hosts(tmp_path):
+    source = """struct Cell { value: Int }
+drink mut trace: String = ""
+glass cell() -> Cell { trace = trace + "M"; return Cell(12) }
+glass items() -> Reservoir[Int] { trace = trace + "R"; return [3, 4, 5] }
+glass mark(label: String, result: Int) -> Int {
+    trace = trace + label
+    return result
+}
+pour cell().value
+pour items()[mark("I", 1)]
+pour items()[mark("L", 0):mark("H", 3):mark("T", 2)]
+pour [mark("P", value) for n in items() thirsty mark("F", n) == 4 for value in [n]]
+drink table = {"key": mark("V", n) for n in [1]}
+pour table["key"]
+pour trace
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source),
+        output="12\n4\n[3, 5]\n[4]\n1\nMRIRLHTRFFPFV\n",
+    )

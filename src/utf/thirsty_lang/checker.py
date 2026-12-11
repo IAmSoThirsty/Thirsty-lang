@@ -118,8 +118,14 @@ from utf.thirsty_lang.execution import resolve_execution_mode
 from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
+    ComprehensionClauseInstruction,
+    DictComprehensionInstruction,
     ExpressionInstruction,
     GuardExpressionInstruction,
+    IndexInstruction,
+    MemberInstruction,
+    ReservoirComprehensionInstruction,
+    SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
 )
@@ -1713,6 +1719,8 @@ class Checker:
         self, expr: ReservoirComprehension | DictComprehension
     ) -> ReservoirType | DictType:
         clauses = comprehension_clauses(expr)
+        checked_clauses: list[ComprehensionClauseInstruction] = []
+        instructions = self._expression_instructions
 
         def check_clause(index: int) -> ReservoirType | DictType:
             if index == len(clauses):
@@ -1723,7 +1731,7 @@ class Checker:
                 )
 
             clause = clauses[index]
-            _, element_type = self._check_iteration(clause.iterable)
+            iterable_type, element_type = self._check_iteration(clause.iterable)
             self.enter_scope()
             try:
                 self.scope.declare(
@@ -1732,15 +1740,39 @@ class Checker:
                 )
                 with self._isolated_assignments():
                     facts: GuardFacts = {}
+                    condition_type = None
                     if clause.condition is not None:
-                        self._check_condition(clause.condition)
+                        condition_type = self._check_condition(clause.condition)
                         facts, _ = self._guard_facts(clause.condition)
+                    if instructions is not None:
+                        checked_clauses.append(
+                            ComprehensionClauseInstruction(
+                                clause.variable,
+                                clause.iterable,
+                                iterable_type,
+                                element_type,
+                                clause.condition,
+                                condition_type,
+                            )
+                        )
                     with self._under_guard(facts):
                         return check_clause(index + 1)
             finally:
                 self.exit_scope()
 
-        return check_clause(0)
+        result = check_clause(0)
+        if instructions is not None:
+            if isinstance(expr, ReservoirComprehension):
+                assert isinstance(result, ReservoirType)
+                instructions[id(expr)] = ReservoirComprehensionInstruction(
+                    tuple(checked_clauses), expr.projection, result
+                )
+            else:
+                assert isinstance(result, DictType)
+                instructions[id(expr)] = DictComprehensionInstruction(
+                    tuple(checked_clauses), expr.key, expr.value, result
+                )
+        return result
 
     def _iterated_type(self, iterable_type: Type, iterable: Expr) -> Type:
         element_type: Type = AnyType()
@@ -2174,10 +2206,17 @@ class Checker:
         self.errors.append(make_error("E013", span=node.span, name=name))
         return True
 
-    def _check_subscript(self, expr: Subscript, *, assignment: bool = False) -> Type:
-        _, _, targets = self._subscript_targets(expr, assignment=assignment)
-        slot = None if assignment else self._literal_slot(expr)
-        return self._check_expr(slot) if slot is not None else _join_types(targets)
+    def _check_subscript(self, expr: Subscript) -> Type:
+        receiver_type, index_type, targets = self._subscript_targets(
+            expr, assignment=False
+        )
+        slot = self._literal_slot(expr)
+        result = self._check_expr(slot) if slot is not None else _join_types(targets)
+        if self._expression_instructions is not None:
+            self._expression_instructions[id(expr)] = IndexInstruction(
+                expr.obj, expr.index, receiver_type, index_type, result
+            )
+        return result
 
     def _subscript_targets(
         self, expr: Subscript, *, assignment: bool
@@ -2940,23 +2979,33 @@ class Checker:
                 if isinstance(expr.obj, Identifier)
                 else None
             )
-            return self._check_member_type(
+            member_type = self._check_member_type(
                 object_type,
                 expr,
                 result_ok=binding.get("result_ok") if binding else None,
             )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = MemberInstruction(
+                    expr.obj, expr.member, object_type, member_type
+                )
+            return member_type
         elif isinstance(expr, Subscript):
             return self._check_subscript(expr)
         elif isinstance(expr, SliceExpr):
             collection_type = self._check_expr(expr.obj)
-            for bound in (expr.start, expr.stop, expr.step):
+            bounds = (expr.start, expr.stop, expr.step)
+            bound_types: list[Type | None] = []
+            for bound in bounds:
+                bound_type = None
                 if bound is not None:
                     bound_type = self._check_expr(bound)
                     if not isinstance(
                         bound_type, (IntType, VoidType, AnyType, ErrorType)
                     ):
                         self._unsupported(bound, "Slice bound must be an Int or none")
-            if all(
+                bound_types.append(bound_type)
+            slice_type: Type = collection_type
+            if not all(
                 isinstance(
                     item,
                     (
@@ -2970,11 +3019,16 @@ class Checker:
                 )
                 for item in _alternatives(collection_type)
             ):
-                return collection_type
-            self._unsupported(
-                expr.obj, "Slicing requires a sequence (list, string, tuple, or bytes)"
-            )
-            return ErrorType()
+                self._unsupported(
+                    expr.obj,
+                    "Slicing requires a sequence (list, string, tuple, or bytes)",
+                )
+                slice_type = ErrorType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = SliceInstruction(
+                    expr.obj, bounds, collection_type, tuple(bound_types), slice_type
+                )
+            return slice_type
         elif isinstance(expr, SanitizeExpr):
             self._unsupported(
                 expr, "sanitize requires an explicit validator or encoding"
