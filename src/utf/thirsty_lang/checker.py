@@ -75,6 +75,7 @@ from utf.thirsty_lang.ast import (
     TimesStmt,
     TokenType,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -92,6 +93,7 @@ from utf.thirsty_lang.effect_bounds import (
 from utf.thirsty_lang.execution import resolve_execution_mode
 from utf.thirsty_lang.flow_facts import (
     GuardFacts,
+    TypeGuard,
     branch_continuation,
     guard_facts,
     merge_facts,
@@ -100,6 +102,7 @@ from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
+    TYPE_TEST_TARGETS,
     AnyType,
     BoolType,
     BytesType,
@@ -130,6 +133,7 @@ from utf.thirsty_lang.typesys import (
     VoidType,
     compile_type_alias,
     is_assignable,
+    narrow_type_test,
     type_from_name,
     type_to_string,
     unify,
@@ -259,6 +263,7 @@ class Checker:
         self._annotation_leaves = annotation_leaves
         self._alias_annotations = alias_annotations
         self._type_aliases: dict[str, TypeAlias] = {}
+        self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
         self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
@@ -1106,7 +1111,7 @@ class Checker:
                 expr.left, self._check_expr(expr.left), expected
             ):
                 return False
-            yes, no = guard_facts(expr.left)
+            yes, no = self._guard_facts(expr.left)
             with self._under_guard(yes if expr.op == TokenType.AND else no):
                 return self._is_expr_assignable(
                     expr.right, self._check_expr(expr.right), expected
@@ -1184,6 +1189,9 @@ class Checker:
                     self._unsupported(method, str(error))
             self._check_function_decl(method, member_scope=members)
 
+    def _guard_facts(self, condition: Expr) -> tuple[GuardFacts, GuardFacts]:
+        return guard_facts(condition, type_guards=self._type_guards)
+
     def _flow_assumptions(self, facts: GuardFacts) -> dict[str, dict]:
         assumptions: dict[str, dict] = {}
         for (name, kind), truth in facts.items():
@@ -1215,6 +1223,9 @@ class Checker:
                             else ValueChoiceType(selected)
                         ),
                     }
+            elif isinstance(kind, TypeGuard):
+                narrowed = narrow_type_test(self._read_type(info), kind.target, truth)
+                assumptions[name] = {**info, "type": narrowed}
             else:
                 results = tuple(
                     item for item in alternatives if not isinstance(item, VoidType)
@@ -1247,7 +1258,7 @@ class Checker:
 
     def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
         self._check_condition(stmt.condition)
-        yes, no = guard_facts(stmt.condition)
+        yes, no = self._guard_facts(stmt.condition)
         incoming = self._assigned.copy()
         after_then = self._check_block(stmt.then_block, yes)
         then_assigned = self._assigned
@@ -1403,7 +1414,7 @@ class Checker:
 
     def _check_while_stmt(self, stmt: WhileStmt):
         self._check_condition(stmt.condition)
-        yes, _ = guard_facts(stmt.condition)
+        yes, _ = self._guard_facts(stmt.condition)
         with self._isolated_assignments():
             self._check_block(stmt.body, yes)
 
@@ -1412,7 +1423,7 @@ class Checker:
         try:
             self._check_stmt(stmt.initializer)
             self._check_condition(stmt.condition)
-            yes, _ = guard_facts(stmt.condition)
+            yes, _ = self._guard_facts(stmt.condition)
             with self._isolated_assignments():
                 self._check_block(stmt.body, yes)
             # A continue may reach the update before any assignment in the body.
@@ -1466,7 +1477,7 @@ class Checker:
                     facts: GuardFacts = {}
                     if clause.condition is not None:
                         self._check_condition(clause.condition)
-                        facts, _ = guard_facts(clause.condition)
+                        facts, _ = self._guard_facts(clause.condition)
                     with self._under_guard(facts):
                         return check_clause(index + 1)
             finally:
@@ -2341,10 +2352,34 @@ class Checker:
                 self.errors.append(Diagnostic("E011", msg, expr.span, "error"))
                 return ErrorType()
             return self._read_type(info)
+        elif isinstance(expr, TypeTest):
+            self._check_expr(expr.value)
+            before = len(self.errors)
+            target = self._resolve_type(expr.annotation, expr)
+            if len(self.errors) != before:
+                return ErrorType()
+            if not isinstance(target, TYPE_TEST_TARGETS):
+                self.errors.append(
+                    make_error(
+                        "E026",
+                        span=expr.span,
+                        detail=f"Type test requires a scalar or a declared nominal type, got {target}",
+                    )
+                )
+                return ErrorType()
+            declaration = (
+                target.declaration_id
+                if isinstance(target, (EnumType, InterfaceType, StructType))
+                else None
+            )
+            self._type_guards[id(expr)] = TypeGuard(
+                (type(target), id(declaration)), target
+            )
+            return BoolType()
         elif isinstance(expr, BinaryOp):
             left_type = self._check_expr(expr.left)
             if expr.op in (TokenType.AND, TokenType.OR):
-                yes, no = guard_facts(expr.left)
+                yes, no = self._guard_facts(expr.left)
                 with self._under_guard(yes if expr.op == TokenType.AND else no):
                     return unify(left_type, self._check_expr(expr.right))
             right_type = self._check_expr(expr.right)
@@ -2408,7 +2443,7 @@ class Checker:
             )
         elif isinstance(expr, GuardExpr):
             self._check_condition(expr.condition)
-            yes, _ = guard_facts(expr.condition)
+            yes, _ = self._guard_facts(expr.condition)
             with self._isolated_assignments(), self._under_guard(yes):
                 value_type = self._check_expr(expr.expr)
             if isinstance(expr.condition, BoolLiteral):

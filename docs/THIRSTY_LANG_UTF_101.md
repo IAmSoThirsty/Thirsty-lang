@@ -760,11 +760,16 @@ The implementation precedence, lowest to highest, is:
 2. pipe and thirst
 3. `or`
 4. `and`
-5. comparisons
+5. comparisons and `is` type tests
 6. `+` and `-`
 7. `*`, `/`, `%`
 8. arrow, `||`, and `^`
 9. member access, calls, and subscripts
+
+On the reference interpreter and governed Node, `value is Type` checks a
+portable scalar or an initialized enum, struct, or interface. A success
+can narrow an immutable binding before a typed operation. See
+[runtime type tests](GENERAL_PURPOSE_LANGUAGE.md#runtime-type-tests).
 
 In Tier 1, `^` and `||` require Boolean operands. The pipe tokens `|>` and bare
 `|` are both recognized. With a known callable on the right, pipes and `->`

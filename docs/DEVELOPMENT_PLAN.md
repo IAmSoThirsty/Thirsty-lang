@@ -498,6 +498,9 @@ governed function proofs include the result projection. The shared checker
 [refines branch types](GENERAL_PURPOSE_LANGUAGE.md#type-narrowing-in-branches)
 for immutable optional and Result values, including short-circuit conditions
 and facts shared by every path that reaches the next statement.
+[Runtime type tests](GENERAL_PURPOSE_LANGUAGE.md#runtime-type-tests) let both
+hosts check portable scalar and nominal identities before using dynamic input.
+The same branch rules refine an immutable value after a proven test.
 [Definite assignment](GENERAL_PURPOSE_LANGUAGE.md#definite-assignment)
 uses the same continuation paths to prove an actual write. Core keeps
 observable none at declaration, and both hosts check writes to delayed typed

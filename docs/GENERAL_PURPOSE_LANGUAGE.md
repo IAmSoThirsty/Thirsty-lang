@@ -2487,6 +2487,36 @@ host, the native value projection records the intrinsic result kind, variant,
 and bounded payload.
 
 
+### Runtime type tests
+
+`value is Type` evaluates one operand and returns a Boolean on the reference
+interpreter and governed Node. A successful test can refine an immutable
+binding, including one declared `Any`. A failed test can remove matching
+alternatives from a known choice. Facts follow the same branches, early
+returns, and short-circuit paths as the other narrowing rules.
+
+```thirsty
+glass label(input: Any) -> String {
+    thirsty (input is String and input != "") {
+        return input + "!"
+    }
+    return "unlabeled"
+}
+```
+
+Supported targets are `Any`, `Bool`, `Bytes`, `Decimal`, `Float`, `Int`, `Range`,
+`String`, `Void`, and declared enums, structs, and interfaces. A type alias can
+resolve to any supported target. An integer satisfies a `Float` test under
+the existing numeric widening rule. Boolean values have their own native
+representation. `Void` tests for `none`. Nominal tests compare the initialized
+declaration identity, including across source imports.
+
+The test leaves writable contracts and the value itself untouched.
+Typed collections, `Result`, `Quenched`, `Callable`, and other generic
+wrappers are outside this test contract. Ordinary evaluation of the operand
+still follows its declared effect bounds and policy. The standalone JS and
+LLVM targets reject this construct.
+
 ### Type narrowing in branches
 
 A check against `none` can narrow a known optional value held by an
@@ -2536,9 +2566,9 @@ their own checking without supplying new facts to the enclosing block.
 
 A compound condition carries only the facts guaranteed on every route to
 the selected branch. A local declaration that shadows the checked name
-has its own type. Mutable variables, `Any`, and repeated reads such as
-`condense cell` keep their existing types. Use an immutable local to capture
-a value from a mutable container before checking it.
+has its own type. Mutable variables and repeated reads such as `condense cell`
+keep their existing types. An absence check alone leaves `Any` gradual. Use
+an immutable local to capture a value from a mutable container before checking it.
 
 Guard facts stay in the current execution scope. A function or initializer
 can run later, when a captured name resolves to a different binding. The

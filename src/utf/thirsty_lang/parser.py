@@ -75,6 +75,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -1254,14 +1255,14 @@ class Parser:
             self._advance()
             return Identifier(name="__error__", span=self._current_span())
 
-        while precedence < self._get_precedence():
+        while precedence < self._get_precedence(prefix):
             token = self._peek()
             op = token.type
             # Capture the operator's precedence BEFORE advancing past it. After
             # _advance() the current token is the right operand (precedence 0 for
             # literals/identifiers), so reading precedence post-advance silently
             # collapsed every operator to one right-associative level.
-            op_prec = self._get_precedence()
+            op_prec = self._get_precedence(prefix)
             # The loop guard above is strict (`precedence < peek`), so a left-
             # associative operator recurses at `op_prec` (the right side grabs
             # only strictly-tighter operators; an equal-precedence operator
@@ -1284,6 +1285,15 @@ class Parser:
                     target=prefix,
                     value=right,
                     span=(prefix.span[0], prefix.span[1], right.span[2], right.span[3]),
+                )
+            elif op == TokenType.IDENTIFIER and token.lexeme == "is":
+                self._advance()
+                annotation = self._parse_type_name()
+                end = self._span(self._previous())
+                prefix = TypeTest(
+                    value=prefix,
+                    annotation=annotation,
+                    span=(prefix.span[0], prefix.span[1], end[2], end[3]),
                 )
             elif op == TokenType.LPAREN:
                 prefix = self._parse_call_suffix(prefix)
@@ -1730,9 +1740,15 @@ class Parser:
     # grabs comparisons/arithmetic (>= 5) but not `and`/`or`.
     NOT_PRECEDENCE = 4
 
-    def _get_precedence(self) -> int:
+    def _get_precedence(self, left: Expr) -> int:
         """Return precedence of the current token (higher = binds tighter)."""
         token = self._peek()
+        if (
+            token.type == TokenType.IDENTIFIER
+            and token.lexeme == "is"
+            and token.line == left.span[2]
+        ):
+            return 5
         return self._precedence_map().get(token.type, 0)
 
     def _precedence_map(self) -> dict[TokenType, int]:

@@ -69,6 +69,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -522,6 +523,11 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, Identifier):
         return node.name
+
+    elif isinstance(node, TypeTest):
+        # The contextual operator must stay on the same source line as its value.
+        result = f"{format_expr(node.value, 5)} is {node.annotation}"
+        return f"({result})" if precedence > 5 else result
 
     elif isinstance(node, BinaryOp):
         prec_map = {

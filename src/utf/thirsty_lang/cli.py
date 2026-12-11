@@ -67,6 +67,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -2119,6 +2120,7 @@ def _transpile_to_js(
     runtime_features: set[type] = set()
     call_fields: set[str] = set()
     closure_tags: dict[int, str] = {}
+    nominal_initializations: list[tuple[int, str]] = []
     if modules and modules[0].annotation_leaves is not None:
         for index, module in enumerate(modules):
             closure_tags.update(_js_nominal_tags(module.program, index))
@@ -2147,6 +2149,7 @@ def _transpile_to_js(
                     index,
                     call_fields,
                     closure_tags,
+                    nominal_initializations,
                     callables=callables,
                     payload_enums=payload_enums,
                 )
@@ -2165,10 +2168,14 @@ def _transpile_to_js(
             0,
             call_fields,
             closure_tags,
+            nominal_initializations,
             callables=callables,
             payload_enums=payload_enums,
         )
     )
+    if TypeTest in runtime_features:
+        for line, tag in reversed(nominal_initializations):
+            lines.insert(line, f"__typeTestNominals.add({json.dumps(tag)});")
     if policy is not None:
         mode = ast.header.mode if ast.header else None
         lines[prelude_index] = host_prelude(
@@ -2188,6 +2195,7 @@ def _transpile_to_js(
             tscgb=TSCGB_MODULE in imported_paths,
             binary=BINARY_MODULE in imported_paths,
             enum_matches=MatchStmt in runtime_features,
+            type_tests=TypeTest in runtime_features,
             payload_enums=payload_enums or EnumValue in runtime_features,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
@@ -2253,6 +2261,7 @@ def _emit_js_module(
     index,
     call_fields,
     closure_tags,
+    nominal_initializations,
     *,
     callables=False,
     payload_enums=False,
@@ -2309,6 +2318,7 @@ def _emit_js_module(
                 GeneratorExpr,
                 GovernedFunctionDecl,
                 GuardExpr,
+                TypeTest,
                 IfStmt,
                 ImportStmt,
                 InterfaceDecl,
@@ -2346,7 +2356,7 @@ def _emit_js_module(
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
-        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt)):
+        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt, TypeTest)):
             runtime_features.add(type(node))
         if isinstance(node, MatchStmt) and node.bindings:
             runtime_features.add(EnumValue)
@@ -2454,7 +2464,7 @@ def _emit_js_module(
     if source_leaves is not None:
         resolved = source_leaves
         alias_annotations = modules[index].alias_annotations
-    elif nominal_tags or type_aliases:
+    elif nominal_tags or type_aliases or TypeTest in runtime_features:
         from utf.thirsty_lang.checker import Checker
 
         if Checker(
@@ -2556,6 +2566,7 @@ def _emit_js_module(
                 for item in (stmt.name, nominal_tags[id(stmt)], entries, loc)
             )
             lines.append(f"const {_js_name(stmt.name)} = {definition}({args});")
+            nominal_initializations.append((len(lines), nominal_tags[id(stmt)]))
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
             index = local_imports[id(stmt)]
             path = json.dumps(modules[index].path)
@@ -2990,6 +3001,12 @@ def _js_expression_value(
         return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
     elif guarded and isinstance(expr, CascadeCall):
         return emit(expr.expr)
+    elif guarded and isinstance(expr, TypeTest):
+        contract = contract_for(expr, expr.annotation, field=True)
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return (
+            f"__typeTest({emit(expr.value)}, {json.dumps(contract)}, {json.dumps(loc)})"
+        )
     elif guarded and isinstance(expr, GuardExpr):
         return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):

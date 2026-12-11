@@ -87,6 +87,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -118,6 +119,7 @@ from utf.thirsty_lang.mutable_contracts import (
     MutableContracts,
     checked_removal,
     checked_setitem,
+    matches_runtime_type,
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
@@ -136,6 +138,7 @@ from utf.thirsty_lang.stdout_audit import (
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
+    TYPE_TEST_TARGETS,
     AnyType,
     BytesType,
     DecimalType,
@@ -3465,6 +3468,12 @@ class Interpreter:
             ) in (Interpreter._builtin_print, Interpreter._builtin_pour):
                 return self._bind_callable(value)
             return value
+        elif isinstance(expr, TypeTest):
+            value = self._evaluate(expr.value)
+            target = self._container_type(expr.annotation, self.env, check_scalars=True)
+            if not isinstance(target, TYPE_TEST_TARGETS):
+                raise TypeError(f"Unsupported runtime type test: {expr.annotation}")
+            return matches_runtime_type(value, target)
         elif isinstance(expr, BinaryOp):
             return self._evaluate_binary(expr)
         elif isinstance(expr, UnaryOp):

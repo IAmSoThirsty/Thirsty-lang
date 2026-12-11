@@ -79,6 +79,12 @@ class BinaryOp(Expr):
 
 
 @dataclass
+class TypeTest(Expr):
+    value: Expr
+    annotation: str
+
+
+@dataclass
 class UnaryOp(Expr):
     operand: Expr
     op: TokenType  # NOT or MINUS

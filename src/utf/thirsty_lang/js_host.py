@@ -409,6 +409,23 @@ function __combine(operator, left, right, loc) {
 """
 
 
+_TYPE_TEST_RUNTIME = (
+    """
+const __typeTestNominals = new Set();
+function __typeTest(value, expected, loc) {
+  if (!Array.isArray(expected)) return __matches(value, expected);
+  const tag = expected[1];
+  if (tag !== """
+    + json.dumps(RANGE_TAG)
+    + """ && !__typeTestNominals.has(tag)) {
+    throw new TypeError(loc + ': nominal type has not been initialized');
+  }
+  return __nominalValues.get(value)?.tag === tag;
+}
+"""
+)
+
+
 def host_prelude(
     policy: str,
     *,
@@ -427,6 +444,7 @@ def host_prelude(
     tscgb: bool = False,
     binary: bool = False,
     enum_matches: bool = False,
+    type_tests: bool = False,
     payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
@@ -457,6 +475,7 @@ def host_prelude(
                 else ""
             ),
         )
+        .replace("/*__TYPE_TEST_RUNTIME__*/", _TYPE_TEST_RUNTIME if type_tests else "")
         .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
         .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
         .replace(
@@ -1026,7 +1045,7 @@ function __matches(value, type) {
     default: throw new TypeError('Unknown collection contract');
   }
 }
-/*__CALLABLE_RUNTIME__*/function __contractName(contract) {
+/*__TYPE_TEST_RUNTIME__*//*__CALLABLE_RUNTIME__*/function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
 /*__CALLABLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
