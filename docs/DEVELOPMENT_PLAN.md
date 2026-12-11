@@ -739,7 +739,9 @@ under live authority. OS worker isolation remains open.
 4. **Resource effects and bounded evaluation.** Shadow sampling now has real AST
    budgets. Extend CPU/memory/output/network/time budgets to the runtime, ensure
    cancellation reaches blocking adapters, and use OS isolation for hostile code.
-   AST estimates and host threads are not a process sandbox.
+   Native repetition and concatenation now share a pre-allocation sequence
+   result limit on both hosts. AST estimates and host threads are not a
+   process sandbox.
 5. **Typed data provenance and units.** Add validated data types, units, schema
    versions, and explicit conversions useful in ordinary applications. Reject
    implicit narrowing, ambiguous encodings, and invalid numeric values at trust

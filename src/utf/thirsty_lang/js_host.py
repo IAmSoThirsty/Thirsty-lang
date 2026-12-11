@@ -398,6 +398,7 @@ function __combine(operator, left, right, loc) {
     return merged;
   }
   if (Array.isArray(left) && Array.isArray(right)) {
+    __checkSequenceConcatenation(left.length, right.length);
     const concatenated = [];
     for (const operand of [left, right]) {
       for (const value of operand) {
@@ -1252,7 +1253,7 @@ function __dict(entries, loc) {
   }
   return result;
 }
-const __sequenceLimit = 1000000;
+const __sequenceLimit = __repeatSequenceLimit;
 function __copySequence(values, loc, transform = value => value) {
   const result = [];
   for (const value of values) {
@@ -1296,6 +1297,7 @@ function __immutableBinary(op, a, b, left, right) {
   }
   if (!left || !right || left.kind !== right.kind) throw new TypeError('Expected matching sequence kinds');
   if (op === '+') {
+    __checkSequenceConcatenation(left.items.length, right.items.length);
     const joined = function* () { yield* left.items; yield* right.items; };
     return __immutable(left.kind, __copySequence(joined(), 'sequence concatenation'));
   }

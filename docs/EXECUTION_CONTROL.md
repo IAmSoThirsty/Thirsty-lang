@@ -102,6 +102,27 @@ adapter. The Node launcher meters verified artifacts at the read boundary
 without changing their signed JavaScript bytes. Shield modules reject the
 ordinary input budget option.
 
+## Sequence result limits
+
+Native sequence repetition and concatenation share a ceiling of 1,000,000
+result units per operation on the reference and Node hosts. One unit means
+one UTF-16 code unit for String, one slot for a reservoir or tuple, and
+one byte for Bytes. A supplementary Unicode character uses two UTF-16 units
+even though `length` reports one code point.
+
+The `+` operator checks the combined size before allocating a result.
+`combine` applies the same check when joining two reservoirs. A failed check
+raises a recoverable error and leaves the inputs intact. An accepted result
+retains the existing shallow element identity. Numeric addition and
+dictionary merge use their existing arithmetic and traversal rules.
+
+These bounds apply to the named operations. A run can retain multiple
+results, and the hosts do not use this ceiling as a process memory quota.
+Rebuild ordinary governed JavaScript artifacts with the compiler used by the
+launcher. Deliver rebuilt signed artifacts through the configured signing and
+approval workflow. The existing shield compiler output retains its versioned
+format.
+
 ## Host API and default limits
 
 The reference interpreter accepts one additional keyword-only option:

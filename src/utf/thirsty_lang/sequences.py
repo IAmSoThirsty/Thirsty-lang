@@ -23,9 +23,16 @@ from utf.thirsty_lang.mutable_contracts import checked_setitem
 
 SequenceValue: TypeAlias = list[object] | str | tuple[object, ...] | bytes
 
-MAX_REPEATED_SEQUENCE_UNITS = 1_000_000
+MAX_SEQUENCE_RESULT_UNITS = 1_000_000
+MAX_REPEATED_SEQUENCE_UNITS = MAX_SEQUENCE_RESULT_UNITS
 
-__all__ = ["get_index", "set_index", "get_slice", "repeat_sequence"]
+__all__ = [
+    "get_index",
+    "set_index",
+    "get_slice",
+    "repeat_sequence",
+    "check_sequence_concatenation",
+]
 
 
 def _sequence(obj: object) -> SequenceValue:
@@ -112,6 +119,21 @@ def get_slice(
     return sequence[slice(first, last, stride)]
 
 
+def _sequence_units(sequence: SequenceValue, limit: int) -> int:
+    units = len(sequence)
+    if units <= limit and isinstance(sequence, str) and not sequence.isascii():
+        units += sum(ord(character) > 0xFFFF for character in sequence)
+    return units
+
+
+def check_sequence_concatenation(left: SequenceValue, right: SequenceValue) -> None:
+    """Check the combined result size before allocating a new native sequence."""
+    limit = MAX_SEQUENCE_RESULT_UNITS
+    remaining = limit - _sequence_units(left, limit - len(right))
+    if _sequence_units(right, remaining) > remaining:
+        raise ValueError("Sequence concatenation resource limit exceeded")
+
+
 def repeat_sequence(value: object, count: object) -> SequenceValue:
     """Repeat an exact native sequence within the portable allocation limit."""
     sequence = _sequence(value)
@@ -122,10 +144,7 @@ def repeat_sequence(value: object, count: object) -> SequenceValue:
     if count <= 0 or not sequence:
         return sequence[:0]
 
-    units = len(sequence)
-    limit = MAX_REPEATED_SEQUENCE_UNITS // count
-    if units <= limit and isinstance(sequence, str) and not sequence.isascii():
-        units += sum(ord(character) > 0xFFFF for character in sequence)
-    if units > limit:
+    limit = MAX_SEQUENCE_RESULT_UNITS // count
+    if _sequence_units(sequence, limit) > limit:
         raise ValueError("Sequence repeat resource limit exceeded")
     return sequence * count

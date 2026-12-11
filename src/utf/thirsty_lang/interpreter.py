@@ -125,7 +125,13 @@ from utf.thirsty_lang.mutable_contracts import (
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
-from utf.thirsty_lang.sequences import get_index, get_slice, repeat_sequence, set_index
+from utf.thirsty_lang.sequences import (
+    check_sequence_concatenation,
+    get_index,
+    get_slice,
+    repeat_sequence,
+    set_index,
+)
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     check_source_text,
@@ -3844,6 +3850,11 @@ class Interpreter:
         elif op == TokenType.GE:
             return left >= right
         elif op == TokenType.PLUS:
+            kind = type(left)
+            if kind is type(right) and (
+                kind is str or kind is list or kind is tuple or kind is bytes
+            ):
+                check_sequence_concatenation(left, right)
             return left + right
         elif op == TokenType.MINUS:
             return left - right
@@ -4064,6 +4075,8 @@ class Interpreter:
                     merged[key] = value
             return merged
         if isinstance(left, list) and isinstance(right, list):
+            if type(left) is list and type(right) is list:
+                check_sequence_concatenation(left, right)
             concatenated = []
             for reservoir in (left, right):
                 for value in reservoir:

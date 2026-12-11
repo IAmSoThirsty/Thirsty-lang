@@ -118,7 +118,7 @@ from utf.thirsty_lang.invocation_instructions import (
     PipelineInstruction,
 )
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
-from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
+from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS
 from utf.thirsty_lang.shield_profile import (
     ShieldBody,
     checked_body,
@@ -2844,9 +2844,9 @@ def _emit_js_exports(ast, lines):
     lines.append(f"return __sourceNamespace([{entries}]);")
 
 
-_JS_PRIMITIVES = (
+_JS_PRIMITIVES_TEMPLATE = (
     """'use strict';
-const __repeatSequenceLimit = /*__REPEAT_SEQUENCE_LIMIT__*/;
+const __repeatSequenceLimit = /*__SEQUENCE_RESULT_LIMIT__*/;
 const __repeatIndexMax = /*__REPEAT_INDEX_MAX__*/;
 const __immutableSequences = new WeakMap();
 const __nominalValues = new WeakMap();
@@ -2950,7 +2950,7 @@ function __neg(v) {
   if (!['number', 'bigint'].includes(typeof v)) throw new Error('Numeric operand required');
   return -v;
 }
-function __binary(op, a, b) {
+/*__CONCAT_HELPER__*/function __binary(op, a, b) {
   const boolA = typeof a === 'boolean', boolB = typeof b === 'boolean';
   if (op === '==' || op === '!=') {
     if (a === null || b === null) return op === '==' ? a === b : a !== b;
@@ -2961,8 +2961,8 @@ function __binary(op, a, b) {
   if (__decimalValues.has(a) || __decimalValues.has(b)) return __decimalBinary(op, a, b);
   const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
   if (left || right) return __immutableBinary(op, a, b, left, right);
-  if (op === '+' && typeof a === 'string' && typeof b === 'string') return a + b;
-  if (op === '+' && Array.isArray(a) && Array.isArray(b)) return a.concat(b);
+  if (op === '+' && typeof a === 'string' && typeof b === 'string') /*__CONCAT_BEFORE__*/return a + b;/*__CONCAT_AFTER__*/
+  if (op === '+' && Array.isArray(a) && Array.isArray(b)) /*__CONCAT_BEFORE__*/return a.concat(b);/*__CONCAT_AFTER__*/
   if (op === '*' && (typeof a === 'string' || Array.isArray(a))) {
     if (typeof b !== 'bigint') throw new Error('Sequence repeat count must be Int');
     if (b < -__repeatIndexMax - 1n || b > __repeatIndexMax) {
@@ -3020,10 +3020,36 @@ function __binary(op, a, b) {
   }
   throw new Error('Unsupported operator');
 }
-""".replace("/*__REPEAT_SEQUENCE_LIMIT__*/", str(MAX_REPEATED_SEQUENCE_UNITS)).replace(
-        "/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n"
-    )
+""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n")
     + DECIMAL_RUNTIME
+)
+
+_JS_PRIMITIVES = (
+    _JS_PRIMITIVES_TEMPLATE.replace(
+        "/*__SEQUENCE_RESULT_LIMIT__*/", str(MAX_SEQUENCE_RESULT_UNITS)
+    )
+    .replace(
+        "/*__CONCAT_HELPER__*/",
+        """function __checkSequenceConcatenation(left, right) {
+  if (left + right > __repeatSequenceLimit) {
+    throw new RangeError('Sequence concatenation resource limit exceeded');
+  }
+}
+""",
+    )
+    .replace(
+        "/*__CONCAT_BEFORE__*/",
+        "{\n    __checkSequenceConcatenation(a.length, b.length);\n    ",
+    )
+    .replace("/*__CONCAT_AFTER__*/", "\n  }")
+)
+
+# The shield v1 compiler must reproduce its previously signed artifact bytes.
+_JS_SHIELD_PRIMITIVES = (
+    _JS_PRIMITIVES_TEMPLATE.replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
+    .replace("/*__CONCAT_HELPER__*/", "")
+    .replace("/*__CONCAT_BEFORE__*/", "")
+    .replace("/*__CONCAT_AFTER__*/", "")
 )
 
 
@@ -3039,7 +3065,7 @@ def _shield_javascript(
     digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
-        _JS_PRIMITIVES,
+        _JS_SHIELD_PRIMITIVES,
         shield_channel(
             release=bool(body.releases),
             report=bool(body.reports),
