@@ -23,16 +23,25 @@ from utf.thirsty_lang.control_flow_instructions import (
     YieldInstruction,
 )
 from utf.thirsty_lang.effect_instructions import ImportModule, ReadStdin, WriteStdout
+from utf.thirsty_lang.expression_instructions import (
+    BinaryInstruction,
+    CombineInstruction,
+    GuardExpressionInstruction,
+    TypeTestInstruction,
+    UnaryInstruction,
+)
 from utf.thirsty_lang.invocation_instructions import (
     CallInstruction,
     PipelineInstruction,
 )
 from utf.thirsty_lang.js_modules import check_source_types, compile_source_closure
+from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     AnyType,
     BoolType,
     ConstructorType,
     EnumType,
+    FountainType,
     FunctionType,
     IntType,
     ModuleType,
@@ -620,6 +629,157 @@ def test_governed_write_uses_recorded_value(monkeypatch):
     line, column = value.span[:2]
     assert f"(__step('{line}:{column}'), 9n)" in generated
     assert f"(__step('{line}:{column}'), 2n)" not in generated
+
+
+_EXPRESSIONS = """fountain Cell {}
+drink sample = new Cell()
+drink number = -4 + 2
+drink parts = [1] ^ [2]
+drink gated = thirst (sample is Cell) quench true
+drink condition = true and (not false)
+"""
+
+
+def _make_expression_ir():
+    program, errors, source = cli._parse_source(_EXPRESSIONS)
+    assert not errors, errors
+    return check_module_ir(program), source
+
+
+def test_checked_expression_facts_retain_operators_and_resolved_types():
+    module, _ = _make_expression_ir()
+    fountain, _, number, parts, gated, condition = module.program.stmts
+    assert isinstance(module.expression_instructions, MappingProxyType)
+    binary = module.expression_instruction(number.init_expr, BinaryInstruction)
+    assert binary.operator is TokenType.PLUS
+    assert binary.left is number.init_expr.left
+    assert binary.right is number.init_expr.right
+    assert isinstance(binary.left_type, IntType)
+    assert isinstance(binary.right_type, IntType)
+    assert isinstance(binary.result_type, IntType)
+    unary = module.expression_instruction(binary.left, UnaryInstruction)
+    assert unary.operator is TokenType.MINUS
+    assert unary.operand.value == 4
+    assert isinstance(unary.operand_type, IntType)
+    assert isinstance(unary.result_type, IntType)
+    combine = module.expression_instruction(parts.init_expr, CombineInstruction)
+    assert combine.operator == "^"
+    for descriptor in (combine.left_type, combine.right_type, combine.result_type):
+        assert isinstance(descriptor, ReservoirType)
+        assert isinstance(descriptor.inner_type, IntType)
+    guard = module.expression_instruction(gated.init_expr, GuardExpressionInstruction)
+    assert guard.condition is gated.init_expr.condition
+    assert guard.value is gated.init_expr.expr
+    assert isinstance(guard.condition_type, BoolType)
+    assert isinstance(guard.value_type, BoolType)
+    assert isinstance(guard.result_type, BoolType)
+    test = module.expression_instruction(guard.value, TypeTestInstruction)
+    assert test.annotation == "Cell"
+    assert isinstance(test.value_type, FountainType)
+    assert isinstance(test.target_type, FountainType)
+    assert test.value_type.declaration_id is test.target_type.declaration_id is fountain
+    lazy = module.expression_instruction(condition.init_expr, BinaryInstruction)
+    assert lazy.operator is TokenType.AND
+    assert isinstance(lazy.result_type, BoolType)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        BinaryInstruction,
+        UnaryInstruction,
+        CombineInstruction,
+        GuardExpressionInstruction,
+        TypeTestInstruction,
+    ],
+)
+def test_governed_node_rejects_missing_checked_expression(monkeypatch, kind):
+    module, source = _make_expression_ir()
+    records = dict(module.expression_instructions)
+    key = next(key for key, fact in records.items() if isinstance(fact, kind))
+    del records[key]
+    changed = replace(module, expression_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+
+
+def test_governed_expression_uses_checked_operator_operands_and_target(monkeypatch):
+    module, source = _make_expression_ir()
+    _, _, number, parts, gated, _ = module.program.stmts
+    records = dict(module.expression_instructions)
+    binary = module.expression_instruction(number.init_expr, BinaryInstruction)
+    unary = module.expression_instruction(binary.left, UnaryInstruction)
+    combine = module.expression_instruction(parts.init_expr, CombineInstruction)
+    guard = module.expression_instruction(gated.init_expr, GuardExpressionInstruction)
+    test = module.expression_instruction(guard.value, TypeTestInstruction)
+    records[id(number.init_expr)] = replace(
+        binary, operator=TokenType.STAR, right=replace(binary.right, value=23)
+    )
+    records[id(binary.left)] = replace(unary, operand=replace(unary.operand, value=8))
+    records[id(parts.init_expr)] = replace(combine, operator="||")
+    records[id(gated.init_expr)] = replace(
+        guard, condition=replace(guard.condition, value=False)
+    )
+    records[id(guard.value)] = replace(test, target_type=IntType())
+    changed = replace(module, expression_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+
+    generated = cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+    assert '__binary("*",' in generated and '__binary("+",' not in generated
+    assert ", 23n)" in generated and ", 2n)" in generated  # The reservoir still uses 2.
+    assert ", 8n)" in generated and ", 4n)" not in generated
+    assert '__combine("||",' in generated and '__combine("^",' not in generated
+    line, column = guard.condition.span[:2]
+    assert f"__truth((__step('{line}:{column}'), false)) ?" in generated
+    assert '), "Int",' in generated
+    assert "__fountainReady_" not in generated
+
+
+def test_checked_expressions_keep_lazy_and_eager_evaluation_on_both_hosts(tmp_path):
+    source = """drink mut trace: String = ""
+glass mark(label: String, outcome: Bool) -> Bool {
+    trace = trace + label
+    return outcome
+}
+fountain Cell {}
+pour (mark("A", false) and mark("skipped", true))
+pour (mark("B", true) or mark("skipped", false))
+pour (mark("C", false) || mark("D", true))
+pour (thirst mark("skipped", true) quench mark("E", false))
+pour (thirst (not mark("G", false)) quench mark("F", true))
+pour new Cell() is Cell
+pour -3 + 2
+pour trace
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source),
+        output="False\nTrue\nTrue\nNone\nTrue\nTrue\n-1\nABCDEFG\n",
+    )
+
+
+def test_runtime_only_type_test_keeps_the_resolved_type_of_an_erasing_alias(tmp_path):
+    source = """type Ignore[T] = Int
+glass gate() requires true or (glass() {
+    return 1 is Ignore[Later]
+})() { return 1 }
+pour gate()
+drink Later = 0
+"""
+    program, errors, _ = cli._parse_source(source)
+    assert not errors
+    checked = check_module_ir(program)
+    test = next(
+        fact
+        for fact in checked.expression_instructions.values()
+        if isinstance(fact, TypeTestInstruction)
+    )
+    assert test.annotation == "Ignore[Later]"
+    assert isinstance(test.target_type, IntType)
+    run_both(tmp_path, *compile_program(tmp_path, source), output="1\n")
 
 
 def test_checked_writes_preserve_order_and_alias_guards_on_both_hosts(tmp_path):

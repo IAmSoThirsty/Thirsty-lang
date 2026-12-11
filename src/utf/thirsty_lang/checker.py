@@ -115,6 +115,14 @@ from utf.thirsty_lang.effect_instructions import (
     WriteStdout,
 )
 from utf.thirsty_lang.execution import resolve_execution_mode
+from utf.thirsty_lang.expression_instructions import (
+    BinaryInstruction,
+    CombineInstruction,
+    ExpressionInstruction,
+    GuardExpressionInstruction,
+    TypeTestInstruction,
+    UnaryInstruction,
+)
 from utf.thirsty_lang.flow_facts import (
     GuardFacts,
     TypeGuard,
@@ -304,6 +312,7 @@ class Checker:
         invocation_instructions: dict[int, InvocationInstruction] | None = None,
         control_flow_instructions: dict[int, ControlFlowInstruction] | None = None,
         write_instructions: dict[int, WriteInstruction] | None = None,
+        expression_instructions: dict[int, ExpressionInstruction] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
@@ -314,6 +323,7 @@ class Checker:
         self._invocation_instructions = invocation_instructions
         self._control_flow_instructions = control_flow_instructions
         self._write_instructions = write_instructions
+        self._expression_instructions = expression_instructions
         self._collecting_predicate_facts = False
         self._type_aliases: dict[str, TypeAlias] = {}
         self._type_guards: dict[int, TypeGuard] = {}
@@ -386,6 +396,8 @@ class Checker:
             self._control_flow_instructions.clear()
         if self._write_instructions is not None:
             self._write_instructions.clear()
+        if self._expression_instructions is not None:
+            self._expression_instructions.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -1159,6 +1171,7 @@ class Checker:
                 or self._callable_effects is not None
                 or self._invocation_instructions is not None
                 or self._write_instructions is not None
+                or self._expression_instructions is not None
             ):
                 self._collect_governed_predicate_facts(stmt, ret_type)
             # The exit contract binds result in this environment after the body.
@@ -2743,10 +2756,23 @@ class Checker:
                 else descriptor
             )
         elif isinstance(expr, TypeTest):
-            self._check_expr(expr.value)
+            tested_type = self._check_expr(expr.value)
             before = len(self.errors)
             target = self._resolve_type(expr.annotation, expr)
-            if len(self.errors) != before:
+            diagnosed = len(self.errors) != before
+            if self._expression_instructions is not None:
+                resolved_target = target if not diagnosed else None
+                if diagnosed and self._resolved_annotations is not None:
+                    # A type alias can erase a diagnosed argument and still
+                    # yield a descriptor needed by runtime-only predicates.
+                    resolved_target = self._resolved_annotations.get(
+                        (id(expr), expr.annotation)
+                    )
+                if resolved_target is not None:
+                    self._expression_instructions[id(expr)] = TypeTestInstruction(
+                        expr.value, tested_type, expr.annotation, resolved_target
+                    )
+            if diagnosed:
                 return ErrorType()
             if not isinstance(target, TYPE_TEST_TARGETS):
                 self.errors.append(
@@ -2773,30 +2799,42 @@ class Checker:
             if expr.op in (TokenType.AND, TokenType.OR):
                 yes, no = self._guard_facts(expr.left)
                 with self._under_guard(yes if expr.op == TokenType.AND else no):
-                    return unify(left_type, self._check_expr(expr.right))
-            right_type = self._check_expr(expr.right)
-            return _join_types(
-                [
-                    self._check_binary_types(expr, left, right)
-                    for left in _alternatives(left_type)
-                    for right in _alternatives(right_type)
-                ]
-            )
+                    right_type = self._check_expr(expr.right)
+                binary_result = unify(left_type, right_type)
+            else:
+                right_type = self._check_expr(expr.right)
+                binary_result = _join_types(
+                    [
+                        self._check_binary_types(expr, left, right)
+                        for left in _alternatives(left_type)
+                        for right in _alternatives(right_type)
+                    ]
+                )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = BinaryInstruction(
+                    expr.op, expr.left, expr.right, left_type, right_type, binary_result
+                )
+            return binary_result
         elif isinstance(expr, LambdaExpr):
             return self._check_lambda(expr)
         elif isinstance(expr, UnaryOp):
             operand_type = self._check_expr(expr.operand)
+            unary_result = operand_type
             if expr.op == TokenType.NOT:
-                return BoolType()
-            if expr.op == TokenType.MINUS and not all(
+                unary_result = BoolType()
+            elif expr.op == TokenType.MINUS and not all(
                 isinstance(item, (IntType, FloatType, DecimalType, AnyType, ErrorType))
                 for item in _alternatives(operand_type)
             ):
                 self._unsupported(
                     expr, "Arithmetic negation requires Int, Float, or Decimal"
                 )
-                return ErrorType()
-            return operand_type
+                unary_result = ErrorType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = UnaryInstruction(
+                    expr.op, expr.operand, operand_type, unary_result
+                )
+            return unary_result
         elif isinstance(expr, CallExpr):
             # E053: a governed function may not be called from core mode.
             if (
@@ -2817,13 +2855,19 @@ class Checker:
         elif isinstance(expr, (PipeExpr, PipelineExpr)):
             return self._check_pipeline_invocation(expr)
         elif isinstance(expr, GuardExpr):
-            self._check_condition(expr.condition)
+            condition_type = self._check_condition(expr.condition)
             yes, _ = self._guard_facts(expr.condition)
             with self._isolated_assignments(), self._under_guard(yes):
                 value_type = self._check_expr(expr.expr)
             if isinstance(expr.condition, BoolLiteral):
-                return value_type if expr.condition.value else VoidType()
-            return unify(value_type, VoidType())
+                guard_result = value_type if expr.condition.value else VoidType()
+            else:
+                guard_result = unify(value_type, VoidType())
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = GuardExpressionInstruction(
+                    expr.condition, condition_type, expr.expr, value_type, guard_result
+                )
+            return guard_result
         elif isinstance(expr, FloodExpr):
             return _join_types(
                 [
@@ -2974,9 +3018,10 @@ class Checker:
             # A bool combined with a known non-bool is a malformed predicate:
             # reject it statically so it fails closed rather than coercing at
             # runtime. (review F3)
-            if (l_bool and not r_bool and not r_any) or (
+            mixed_boolean = (l_bool and not r_bool and not r_any) or (
                 r_bool and not l_bool and not l_any
-            ):
+            )
+            if mixed_boolean:
                 self.errors.append(
                     make_error(
                         "E022",
@@ -2986,17 +3031,23 @@ class Checker:
                         found=type_to_string(rt if l_bool else lt),
                     )
                 )
-                return BoolType()
-            if l_bool and r_bool:
-                return BoolType()
+            combine_result: Type
+            if mixed_boolean or (l_bool and r_bool):
+                combine_result = BoolType()
             # The outer collection is fresh, while its element values may alias.
-            if isinstance(lt, ReservoirType) and isinstance(rt, ReservoirType):
-                return ReservoirType(unify(lt.inner_type, rt.inner_type))
-            if isinstance(lt, DictType) and isinstance(rt, DictType):
-                return DictType(
+            elif isinstance(lt, ReservoirType) and isinstance(rt, ReservoirType):
+                combine_result = ReservoirType(unify(lt.inner_type, rt.inner_type))
+            elif isinstance(lt, DictType) and isinstance(rt, DictType):
+                combine_result = DictType(
                     unify(lt.key_type, rt.key_type), unify(lt.value_type, rt.value_type)
                 )
-            return AnyType()
+            else:
+                combine_result = AnyType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = CombineInstruction(
+                    expr.op, expr.left, expr.right, lt, rt, combine_result
+                )
+            return combine_result
         self._unsupported(expr, f"unsupported expression: {type(expr).__name__}")
         return ErrorType()
 

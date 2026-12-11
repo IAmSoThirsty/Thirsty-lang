@@ -10,6 +10,7 @@ from utf.thirsty_lang.checker import Checker
 from utf.thirsty_lang.control_flow_instructions import ControlFlowInstruction
 from utf.thirsty_lang.effect_bounds import EffectBound
 from utf.thirsty_lang.effect_instructions import EffectInstruction
+from utf.thirsty_lang.expression_instructions import ExpressionInstruction
 from utf.thirsty_lang.invocation_instructions import InvocationInstruction
 from utf.thirsty_lang.typesys import ModuleType, Type
 from utf.thirsty_lang.write_instructions import WriteInstruction
@@ -18,6 +19,7 @@ InstructionT = TypeVar("InstructionT", bound=EffectInstruction)
 InvocationT = TypeVar("InvocationT", bound=InvocationInstruction)
 ControlFlowT = TypeVar("ControlFlowT", bound=ControlFlowInstruction)
 WriteT = TypeVar("WriteT", bound=WriteInstruction)
+ExpressionT = TypeVar("ExpressionT", bound=ExpressionInstruction)
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,7 @@ class CheckedModuleIR:
     invocation_instructions: Mapping[int, InvocationInstruction]
     control_flow_instructions: Mapping[int, ControlFlowInstruction]
     write_instructions: Mapping[int, WriteInstruction]
+    expression_instructions: Mapping[int, ExpressionInstruction]
 
     def resolve_annotation(self, node: Stmt | Expr, spelling: str) -> Type:
         try:
@@ -60,6 +63,17 @@ class CheckedModuleIR:
         self, node: Expr, kind: type[InvocationT]
     ) -> InvocationT:
         instruction = self.invocation_instructions.get(id(node))
+        if not isinstance(instruction, kind):
+            raise ValueError(
+                f"Missing checked {kind.__name__} instruction at "
+                f"{node.span[0]}:{node.span[1]}"
+            )
+        return instruction
+
+    def expression_instruction(
+        self, node: Expr, kind: type[ExpressionT]
+    ) -> ExpressionT:
+        instruction = self.expression_instructions.get(id(node))
         if not isinstance(instruction, kind):
             raise ValueError(
                 f"Missing checked {kind.__name__} instruction at "
@@ -101,6 +115,7 @@ def check_module_ir(
     invocation_instructions: dict[int, InvocationInstruction] = {}
     control_flow_instructions: dict[int, ControlFlowInstruction] = {}
     write_instructions: dict[int, WriteInstruction] = {}
+    expression_instructions: dict[int, ExpressionInstruction] = {}
     checker = Checker(
         source_imports=source_imports,
         resolved_annotations=annotations,
@@ -109,6 +124,7 @@ def check_module_ir(
         invocation_instructions=invocation_instructions,
         control_flow_instructions=control_flow_instructions,
         write_instructions=write_instructions,
+        expression_instructions=expression_instructions,
     )
     diagnostics = checker.check_all(program)
     if diagnostics:
@@ -126,4 +142,5 @@ def check_module_ir(
         MappingProxyType(invocation_instructions),
         MappingProxyType(control_flow_instructions),
         MappingProxyType(write_instructions),
+        MappingProxyType(expression_instructions),
     )

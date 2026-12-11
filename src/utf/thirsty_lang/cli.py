@@ -95,6 +95,14 @@ from utf.thirsty_lang.control_flow_instructions import (
 )
 from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
+from utf.thirsty_lang.expression_instructions import (
+    BinaryInstruction,
+    CombineInstruction,
+    ExpressionInstruction,
+    GuardExpressionInstruction,
+    TypeTestInstruction,
+    UnaryInstruction,
+)
 from utf.thirsty_lang.invocation_instructions import (
     CallInstruction,
     PipelineInstruction,
@@ -2341,10 +2349,12 @@ def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[
             tags[id(node)] = _js_fountain_tag(node, index)
         if checked is not None and isinstance(node, TypeTest):
             # This walk also sees recovery handlers that lowering may omit.
-            # Actual predicate emission still requires a resolved annotation.
-            target = checked.annotations.get((id(node), node.annotation))
-            if isinstance(target, FountainType):
-                tested_fountains.add(id(target.declaration_id))
+            # Actual predicate emission still requires a checked instruction.
+            instruction = checked.expression_instructions.get(id(node))
+            if isinstance(instruction, TypeTestInstruction) and isinstance(
+                instruction.target_type, FountainType
+            ):
+                tested_fountains.add(id(instruction.target_type.declaration_id))
         if id(node) in visited:
             continue
         visited.add(id(node))
@@ -2399,7 +2409,13 @@ def _emit_js_module(
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import BytesType, FountainType, TupleType, UnfoldType
+    from utf.thirsty_lang.typesys import (
+        BytesType,
+        FountainType,
+        TupleType,
+        Type,
+        UnfoldType,
+    )
 
     modeled_nodes = {
         Program,
@@ -2627,7 +2643,6 @@ def _emit_js_module(
         instruction_type=None,
         use_payload_enums=False,
         use_module_index=False,
-        type_test=False,
         use_fountain_readiness=False,
     ):
         if use_fountain_readiness:
@@ -2644,13 +2659,20 @@ def _emit_js_module(
         if instruction_type is not None:
             assert checked is not None
             if isinstance(stmt, Expr):
+                if issubclass(instruction_type, ExpressionInstruction):
+                    return checked.expression_instruction(stmt, instruction_type)
                 return checked.invocation_instruction(stmt, instruction_type)
             if issubclass(instruction_type, ControlFlowInstruction):
                 return checked.control_flow_instruction(stmt, instruction_type)
             if issubclass(instruction_type, WriteInstruction):
                 return checked.write_instruction(stmt, instruction_type)
             return checked.effect_instruction(stmt, instruction_type)
-        if isinstance(stmt, DeclareVariable):
+        descriptor: Type | None
+        if isinstance(stmt, TypeTestInstruction):
+            annotation = stmt.annotation
+            descriptor = stmt.target_type
+            field = True
+        elif isinstance(stmt, DeclareVariable):
             annotation = stmt.annotation
             descriptor = stmt.binding_type if annotation is not None else None
             field = stmt.initializer is None and annotation is not None
@@ -2677,7 +2699,7 @@ def _emit_js_module(
                 if part[0] == "Tuple":
                     runtime_features.add(TupleType)
                 pending.extend(part[1:])
-        if type_test:
+        if isinstance(stmt, TypeTestInstruction):
             readiness = None
             if isinstance(descriptor, FountainType):
                 declaration = descriptor.declaration_id
@@ -3179,27 +3201,32 @@ def _js_expression_value(
         loc = f"{expr.span[0]}:{expr.span[1]}"
         return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
     elif guarded and isinstance(expr, CombineExpr):
-        if expr.op not in {"^", "||"}:
+        instruction = contract_for(expr, None, instruction_type=CombineInstruction)
+        if instruction.operator not in {"^", "||"}:
             raise ValueError("Invalid combine operator")
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
+        return (
+            f"__combine({json.dumps(instruction.operator)}, "
+            f"{emit(instruction.left)}, {emit(instruction.right)}, '{loc}')"
+        )
     elif guarded and isinstance(expr, CascadeCall):
         return emit(expr.expr)
     elif guarded and isinstance(expr, TypeTest):
-        contract, readiness = contract_for(
-            expr, expr.annotation, field=True, type_test=True
-        )
+        instruction = contract_for(expr, None, instruction_type=TypeTestInstruction)
+        contract, readiness = contract_for(instruction, None)
         loc = f"{expr.span[0]}:{expr.span[1]}"
+        value = emit(instruction.value)
         if readiness is not None:
             return (
-                f"__fountainTypeTest({emit(expr.value)}, {json.dumps(contract)}, "
+                f"__fountainTypeTest({value}, {json.dumps(contract)}, "
                 f"{json.dumps(loc)}, () => {readiness})"
             )
-        return (
-            f"__typeTest({emit(expr.value)}, {json.dumps(contract)}, {json.dumps(loc)})"
-        )
+        return f"__typeTest({value}, {json.dumps(contract)}, {json.dumps(loc)})"
     elif guarded and isinstance(expr, GuardExpr):
-        return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
+        instruction = contract_for(
+            expr, None, instruction_type=GuardExpressionInstruction
+        )
+        return f"(__truth({emit(instruction.condition)}) ? {emit(instruction.value)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
         loc = f"{expr.span[0]}:{expr.span[1]}"
         instruction = contract_for(expr, None, instruction_type=PipelineInstruction)
@@ -3211,6 +3238,13 @@ def _js_expression_value(
             f"({emit(instruction.value)}, {emit(instruction.stage)})"
         )
     elif isinstance(expr, BinaryOp):
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=BinaryInstruction)
+            operator = instruction.operator
+            left_operand, right_operand = instruction.left, instruction.right
+        else:
+            operator = expr.op
+            left_operand, right_operand = expr.left, expr.right
         op_map = {
             TokenType.PLUS: "+",
             TokenType.MINUS: "-",
@@ -3226,23 +3260,28 @@ def _js_expression_value(
             TokenType.AND: "&&",
             TokenType.OR: "||",
         }
-        if expr.op not in op_map:
-            raise ValueError(f"JS target does not support operator {expr.op.name}")
-        left, right = emit(expr.left), emit(expr.right)
-        if expr.op in {TokenType.AND, TokenType.OR}:
+        if operator not in op_map:
+            raise ValueError(f"JS target does not support operator {operator.name}")
+        left, right = emit(left_operand), emit(right_operand)
+        if operator in {TokenType.AND, TokenType.OR}:
             choice = (
                 f"__truth(v) ? {right} : v"
-                if expr.op is TokenType.AND
+                if operator is TokenType.AND
                 else f"__truth(v) ? v : {right}"
             )
             return f"((v) => {choice})({left})"
-        return f"__binary({json.dumps(op_map[expr.op])}, {left}, {right})"
+        return f"__binary({json.dumps(op_map[operator])}, {left}, {right})"
     elif isinstance(expr, UnaryOp):
-        if expr.op == TokenType.MINUS:
-            return f"__neg({emit(expr.operand)})"
-        if expr.op == TokenType.NOT:
-            return f"(!__truth({emit(expr.operand)}))"
-        raise ValueError(f"JS target does not support unary operator {expr.op.name}")
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=UnaryInstruction)
+            operator, operand = instruction.operator, instruction.operand
+        else:
+            operator, operand = expr.op, expr.operand
+        if operator == TokenType.MINUS:
+            return f"__neg({emit(operand)})"
+        if operator == TokenType.NOT:
+            return f"(!__truth({emit(operand)}))"
+        raise ValueError(f"JS target does not support unary operator {operator.name}")
     elif isinstance(expr, (CallExpr, NewExpr)):
         if guarded:
             instruction = contract_for(expr, None, instruction_type=CallInstruction)
