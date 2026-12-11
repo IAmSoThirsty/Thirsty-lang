@@ -119,12 +119,18 @@ from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
     ComprehensionClauseInstruction,
+    CondenseInstruction,
     DictComprehensionInstruction,
+    DictLiteralEntry,
+    DictLiteralInstruction,
     ExpressionInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
+    QuenchedLiteralInstruction,
     ReservoirComprehensionInstruction,
+    ReservoirLiteralInstruction,
+    ResultLiteralInstruction,
     SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
@@ -2740,21 +2746,32 @@ class Checker:
         elif isinstance(expr, ErrorLiteral):
             return ErrorType()
         elif isinstance(expr, QuenchedLiteral):
-            if expr.value is not None:
-                self._check_expr(expr.value)
+            optional_value_type = (
+                self._check_expr(expr.value) if expr.value is not None else None
+            )
             inner = (
                 self._resolve_type(expr.type_param, expr)
                 if expr.type_param
                 else AnyType()
             )
-            return QuenchedType(inner)
+            quenched_type = QuenchedType(inner)
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = QuenchedLiteralInstruction(
+                    expr.type_param, expr.value, optional_value_type, quenched_type
+                )
+            return quenched_type
         elif isinstance(expr, ResultLiteral):
             payload_type = self._check_expr(expr.value)
-            return (
+            result_literal_type = (
                 ResultType(payload_type, AnyType())
                 if expr.is_ok
                 else ResultType(AnyType(), payload_type)
             )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = ResultLiteralInstruction(
+                    expr.is_ok, expr.value, result_literal_type
+                )
+            return result_literal_type
         elif isinstance(expr, AssignStmt):
             self.errors.append(
                 Diagnostic(
@@ -2931,21 +2948,32 @@ class Checker:
             self._check_expr(expr.target)
             return VoidType()
         elif isinstance(expr, CondenseExpr):
+            condense_target_type = self._check_expr(expr.target)
             outcomes: list[Type] = []
-            for item in _alternatives(self._check_expr(expr.target)):
+            for item in _alternatives(condense_target_type):
                 if isinstance(item, QuenchedType):
                     outcomes.append(unify(item.inner_type, VoidType()))
                 elif isinstance(item, DictType):
                     outcomes.append(unify(item.value_type, VoidType()))
                 else:
                     outcomes.append(item if isinstance(item, AnyType) else VoidType())
-            return _join_types(outcomes)
+            condensed_type = _join_types(outcomes)
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = CondenseInstruction(
+                    expr.target, condense_target_type, condensed_type
+                )
+            return condensed_type
         elif isinstance(expr, ArrayLiteral):
             element_types = [self._check_expr(element) for element in expr.elements]
             elem = element_types[0] if element_types else AnyType()
             for element_type in element_types[1:]:
                 elem = unify(elem, element_type)
-            return ReservoirType(elem)
+            reservoir_literal_type = ReservoirType(elem)
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = ReservoirLiteralInstruction(
+                    tuple(expr.elements), tuple(element_types), reservoir_literal_type
+                )
+            return reservoir_literal_type
         elif isinstance(expr, (ReservoirComprehension, DictComprehension)):
             return self._check_comprehension(expr)
         elif isinstance(expr, DictLiteral):
@@ -2971,7 +2999,18 @@ class Checker:
                 key_type = unify(key_type, next_type)
             for next_type in value_types[1:]:
                 value_type = unify(value_type, next_type)
-            return DictType(key_type, value_type)
+            dict_literal_type = DictType(key_type, value_type)
+            if self._expression_instructions is not None:
+                entries = tuple(
+                    DictLiteralEntry(key, value, checked_key_type, checked_value_type)
+                    for (key, value), checked_key_type, checked_value_type in zip(
+                        expr.items, key_types, value_types, strict=True
+                    )
+                )
+                self._expression_instructions[id(expr)] = DictLiteralInstruction(
+                    entries, dict_literal_type
+                )
+            return dict_literal_type
         elif isinstance(expr, MemberAccess):
             object_type = self._check_expr(expr.obj)
             binding = (

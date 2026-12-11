@@ -26,11 +26,16 @@ from utf.thirsty_lang.effect_instructions import ImportModule, ReadStdin, WriteS
 from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
+    CondenseInstruction,
     DictComprehensionInstruction,
+    DictLiteralInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
+    QuenchedLiteralInstruction,
     ReservoirComprehensionInstruction,
+    ReservoirLiteralInstruction,
+    ResultLiteralInstruction,
     SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
@@ -51,7 +56,9 @@ from utf.thirsty_lang.typesys import (
     FunctionType,
     IntType,
     ModuleType,
+    QuenchedType,
     ReservoirType,
+    ResultType,
     StringType,
     StructType,
     VoidType,
@@ -1004,4 +1011,174 @@ pour trace
         tmp_path,
         *compile_program(tmp_path, source),
         output="12\n4\n[3, 5]\n[4]\n1\nMRIRLHTRFFPFV\n",
+    )
+
+
+_CONSTRUCTION_EXPRESSIONS = """drink items: Reservoir[Int] = [2, 3]
+drink mapping: Dict[String, Int] = {"value": 5}
+drink success: Result[Int, String] = result ok(7)
+drink missing: Quenched[Int] = quenched()
+drink explicit_none: Quenched[Int] = quenched(none)
+drink present: Quenched[Int] = quenched(9)
+drink extracted = condense present
+"""
+
+
+def _make_construction_ir():
+    program, errors, source = cli._parse_source(_CONSTRUCTION_EXPRESSIONS)
+    assert not errors, errors
+    return check_module_ir(program), source
+
+
+def test_construction_expression_records_intrinsic_types_and_operands():
+    module, _ = _make_construction_ir()
+    items, mapping, success, missing, explicit_none, present, extracted = (
+        module.program.stmts
+    )
+    reservoir = module.expression_instruction(
+        items.init_expr, ReservoirLiteralInstruction
+    )
+    assert reservoir.elements == tuple(items.init_expr.elements)
+    assert all(isinstance(item, IntType) for item in reservoir.element_types)
+    assert isinstance(reservoir.result_type.inner_type, IntType)
+    dictionary = module.expression_instruction(
+        mapping.init_expr, DictLiteralInstruction
+    )
+    (entry,) = dictionary.entries
+    assert (entry.key, entry.value) == mapping.init_expr.items[0]
+    assert isinstance(entry.key_type, StringType)
+    assert isinstance(entry.value_type, IntType)
+    assert isinstance(dictionary.result_type.key_type, StringType)
+    assert isinstance(dictionary.result_type.value_type, IntType)
+    result = module.expression_instruction(success.init_expr, ResultLiteralInstruction)
+    assert result.is_ok and result.value is success.init_expr.value
+    assert isinstance(result.result_type, ResultType)
+    assert isinstance(result.result_type.ok_type, IntType)
+    empty = module.expression_instruction(missing.init_expr, QuenchedLiteralInstruction)
+    assert empty.value is empty.value_type is None
+    nil = module.expression_instruction(
+        explicit_none.init_expr, QuenchedLiteralInstruction
+    )
+    assert nil.value is explicit_none.init_expr.value
+    assert isinstance(nil.value_type, VoidType)
+    optional = module.expression_instruction(
+        present.init_expr, QuenchedLiteralInstruction
+    )
+    assert optional.type_tag == present.init_expr.type_param
+    assert optional.value is present.init_expr.value
+    assert isinstance(optional.value_type, IntType)
+    assert isinstance(optional.result_type.inner_type, AnyType)
+    condense = module.expression_instruction(extracted.init_expr, CondenseInstruction)
+    assert condense.target is extracted.init_expr.target
+    assert isinstance(condense.target_type, QuenchedType)
+    assert isinstance(condense.target_type.inner_type, IntType)
+    assert not isinstance(condense.result_type, IntType)
+
+
+@pytest.mark.parametrize(
+    "kind",
+    [
+        ReservoirLiteralInstruction,
+        DictLiteralInstruction,
+        ResultLiteralInstruction,
+        QuenchedLiteralInstruction,
+        CondenseInstruction,
+    ],
+)
+@pytest.mark.parametrize("wrong_kind", [False, True], ids=["missing", "wrong-kind"])
+def test_construction_expression_requires_a_matching_checked_record(
+    monkeypatch, kind, wrong_kind
+):
+    module, source = _make_construction_ir()
+    records = dict(module.expression_instructions)
+    key = next(key for key, fact in records.items() if isinstance(fact, kind))
+    if wrong_kind:
+        records[key] = next(
+            fact for fact in records.values() if not isinstance(fact, kind)
+        )
+    else:
+        del records[key]
+    changed = replace(module, expression_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+
+
+def test_construction_expression_emission_uses_checked_operands(monkeypatch):
+    module, source = _make_construction_ir()
+    items, mapping, success, _, _, present, extracted = module.program.stmts
+    reservoir = module.expression_instruction(
+        items.init_expr, ReservoirLiteralInstruction
+    )
+    dictionary = module.expression_instruction(
+        mapping.init_expr, DictLiteralInstruction
+    )
+    result = module.expression_instruction(success.init_expr, ResultLiteralInstruction)
+    optional = module.expression_instruction(
+        present.init_expr, QuenchedLiteralInstruction
+    )
+    condensation = module.expression_instruction(
+        extracted.init_expr, CondenseInstruction
+    )
+    (entry,) = dictionary.entries
+    first, second = reservoir.elements
+    records = dict(module.expression_instructions)
+    records.update(
+        {
+            id(items.init_expr): replace(
+                reservoir, elements=(replace(first, value=71), second)
+            ),
+            id(mapping.init_expr): replace(
+                dictionary,
+                entries=(replace(entry, value=replace(entry.value, value=73)),),
+            ),
+            id(success.init_expr): replace(
+                result, is_ok=False, value=replace(result.value, value=75)
+            ),
+            id(present.init_expr): replace(optional, type_tag="checked-tag"),
+            id(extracted.init_expr): replace(
+                condensation, target=replace(first, value=79)
+            ),
+        }
+    )
+    changed = replace(module, expression_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+    artifact = cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+    assert ", 71n)" in artifact
+    assert ", 73n)" in artifact
+    assert "__makeResult(false," in artifact and ", 75n)" in artifact
+    assert """['type', "checked-tag"]""" in artifact
+    line, column = first.span[:2]
+    assert f"__condense((__step('{line}:{column}'), 79n))" in artifact
+
+
+def test_construction_evaluation_keeps_order_and_skips_unadmitted_values(tmp_path):
+    source = """drink mut trace: String = ""
+glass mark(label: String, value: Int) -> Int {
+    trace = trace + label
+    return value
+}
+glass key(label: String) -> String { trace = trace + label; return "key" }
+drink items = [mark("A", 3), mark("B", 4)]
+drink mapping = {key("C"): mark("D", 5)}
+spillage {
+    drink duplicate = {key("E"): mark("F", 6), key("G"): mark("skipped", 7)}
+} error { trace = trace + "H" }
+drink good = result ok(mark("I", 8))
+drink bad = result err(mark("J", 9))
+drink optional = quenched(mark("K", 10))
+pour items[1]
+pour mapping["key"]
+pour good.unwrap()
+pour bad.unwrap_error()
+pour condense optional
+pour condense {"value": mark("L", 11)}
+pour trace
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source),
+        output="4\n5\n8\n9\n10\n11\nABCDEFGHIJKL\n",
     )

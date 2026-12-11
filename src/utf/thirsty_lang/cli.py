@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import traceback
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
@@ -97,12 +98,17 @@ from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
+    CondenseInstruction,
     DictComprehensionInstruction,
+    DictLiteralInstruction,
     ExpressionInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
+    QuenchedLiteralInstruction,
     ReservoirComprehensionInstruction,
+    ReservoirLiteralInstruction,
+    ResultLiteralInstruction,
     SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
@@ -3113,7 +3119,13 @@ def _js_expression_value(
             raise ValueError("JS target rejects the reserved error identifier")
         return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
-        return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
+        elements: Iterable[Expr] = expr.elements
+        if guarded:
+            instruction = contract_for(
+                expr, None, instruction_type=ReservoirLiteralInstruction
+            )
+            elements = instruction.elements
+        return "[" + ", ".join(emit(element) for element in elements) + "]"
     elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
         instruction = contract_for(
             expr,
@@ -3185,19 +3197,30 @@ def _js_expression_value(
         lines.extend(["  return __lambda;", "})()"])
         return "\n".join(lines)
     elif guarded and isinstance(expr, ResultLiteral):
-        variant = "true" if expr.is_ok else "false"
-        return f"__makeResult({variant}, {emit(expr.value)})"
-    elif guarded and isinstance(expr, QuenchedLiteral):
-        payload = "null" if expr.value is None else emit(expr.value)
-        return (
-            f"new Map([['type', {json.dumps(expr.type_param)}], ['value', {payload}]])"
+        instruction = contract_for(
+            expr, None, instruction_type=ResultLiteralInstruction
         )
+        variant = "true" if instruction.is_ok else "false"
+        return f"__makeResult({variant}, {emit(instruction.value)})"
+    elif guarded and isinstance(expr, QuenchedLiteral):
+        instruction = contract_for(
+            expr, None, instruction_type=QuenchedLiteralInstruction
+        )
+        payload = "null" if instruction.value is None else emit(instruction.value)
+        return f"new Map([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
     elif guarded and isinstance(expr, CondenseExpr):
-        return f"__condense({emit(expr.target)})"
+        instruction = contract_for(expr, None, instruction_type=CondenseInstruction)
+        return f"__condense({emit(instruction.target)})"
     elif isinstance(expr, DictLiteral):
         loc = f"{expr.span[0]}:{expr.span[1]}"
+        items: Iterable[tuple[Expr, Expr]] = expr.items
+        if guarded:
+            instruction = contract_for(
+                expr, None, instruction_type=DictLiteralInstruction
+            )
+            items = ((entry.key, entry.value) for entry in instruction.entries)
         entries = ", ".join(
-            f"[() => {emit(key)}, () => {emit(value)}]" for key, value in expr.items
+            f"[() => {emit(key)}, () => {emit(value)}]" for key, value in items
         )
         return f"__dict([{entries}], '{loc}')"
     elif isinstance(expr, SliceExpr) and guarded:
