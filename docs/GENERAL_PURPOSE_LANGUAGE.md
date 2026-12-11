@@ -921,6 +921,34 @@ increment above. Iterator and generator syntax and complete static collection
 typing remain language milestones. Local development supports reservoir
 comprehensions, including filters and nested construction.
 
+## Reservoir operations
+
+Both the reference and governed Node hosts can import `thirst::reservoir`.
+The import needs an allowing TARL decision.
+
+| API | Behavior |
+|---|---|
+| `size(reservoir)` | Return the current element count |
+| `get(reservoir, index)` | Read a zero-based Int index. A negative or out-of-range index returns `none` |
+| `push(reservoir, value)` | Append in place and return the new length |
+| `flood(reservoir, value)` | Append in place and return the same reservoir |
+| `pop(reservoir)` | Remove and return the last element, or return `none` when empty |
+
+The builtin `push` and namespace `push` and `flood` share the same
+1,000,000-element ceiling. Typed aliases enforce the element contract before
+an append. An unsuccessful append preserves the reservoir and its aliases.
+A successful pop makes one slot available again.
+
+~~~thirsty
+import "thirst::reservoir" as r
+drink queue: Reservoir[Int] = [3]
+drink same = r.flood(queue, 5)
+pour r.pop(same)
+pour r.get(queue, 0)
+~~~
+
+This prints `5` and `3` when policy admits the import and stdout writes.
+
 ## Reservoir comprehensions
 
 On the reference and governed Node hosts, a comprehension builds a fresh

@@ -365,8 +365,9 @@ class MutableContracts:
 
 
 def checked_removal(target: Any, mutation: Callable[[], Any]) -> Any:
-    registry = _ACTIVE.get()
-    return mutation() if registry is None else registry.remove(target, mutation)
+    with _GRAPH_LOCK:
+        registry = _ACTIVE.get()
+        return mutation() if registry is None else registry.remove(target, mutation)
 
 
 def checked_unfold_item(producer: UnfoldValue, item: object) -> None:
@@ -383,6 +384,15 @@ def checked_write(
         mutation()
     else:
         registry.write(target, key, value, mutation)
+
+
+def checked_append(target: list[Any], value: Any, *, max_items: int) -> int:
+    """Check capacity and the writable contract in the same mutation scope."""
+    with _GRAPH_LOCK:
+        if list.__len__(target) >= max_items:
+            raise ValueError("Sequence resource limit exceeded")
+        checked_write(target, None, value, lambda: target.append(value))
+        return len(target)
 
 
 def checked_setitem(target: Any, key: Any, value: Any) -> None:

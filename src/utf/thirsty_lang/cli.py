@@ -118,7 +118,7 @@ from utf.thirsty_lang.invocation_instructions import (
     PipelineInstruction,
 )
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
-from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS
+from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS, RESERVOIR_MODULE
 from utf.thirsty_lang.shield_profile import (
     ShieldBody,
     checked_body,
@@ -2294,6 +2294,7 @@ def _transpile_to_js(
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
+            reservoirs=RESERVOIR_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
             binary=BINARY_MODULE in imported_paths,
             enum_matches=MatchStmt in runtime_features,

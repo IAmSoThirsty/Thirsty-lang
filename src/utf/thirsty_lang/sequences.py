@@ -23,6 +23,8 @@ from utf.thirsty_lang.mutable_contracts import checked_setitem
 
 SequenceValue: TypeAlias = list[object] | str | tuple[object, ...] | bytes
 
+RESERVOIR_MODULE = "thirst::reservoir"
+
 MAX_SEQUENCE_RESULT_UNITS = 1_000_000
 MAX_REPEATED_SEQUENCE_UNITS = MAX_SEQUENCE_RESULT_UNITS
 

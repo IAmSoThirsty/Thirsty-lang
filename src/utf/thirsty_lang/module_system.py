@@ -25,11 +25,12 @@ from utf.thirsty_lang import (
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
+    checked_append,
     checked_removal,
     checked_setitem,
-    checked_write,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
+from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS, RESERVOIR_MODULE
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     SourceImportLimitError,
@@ -179,7 +180,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
             "verify_hmac",
         }
     ),
-    "thirst::reservoir": frozenset({"size", "push", "pop", "get", "flood"}),
+    RESERVOIR_MODULE: frozenset({"size", "push", "pop", "get", "flood"}),
     "thirst::fs": frozenset(),
     "thirst::path": frozenset({"join", "dirname", "basename", "ext"}),
     "thirst::json": frozenset({"parse", "parse_checked", "stringify", "get", "set"}),
@@ -1652,7 +1653,7 @@ STDLIB_MODULES = {
     },
     "thirst::time": _make_time_module,
     "thirst::crypto": _make_crypto_module,
-    "thirst::reservoir": _make_reservoir_module,
+    RESERVOIR_MODULE: _make_reservoir_module,
     "thirst::fs": _make_fs_module,
     FILE_CHUNKS_MODULE: lambda: {"read": read_chunk},
     "thirst::path": _make_path_module,
@@ -1683,14 +1684,13 @@ STDLIB_MODULES = {
 def _list_push(values: list, value: object) -> int:
     if not isinstance(values, list):
         raise TypeError("push requires a list")
-    checked_write(values, None, value, lambda: values.append(value))
-    return len(values)
+    return checked_append(values, value, max_items=MAX_SEQUENCE_RESULT_UNITS)
 
 
 def _list_pop(values: list) -> object:
     if not isinstance(values, list):
         raise TypeError("pop requires a list")
-    return values.pop() if values else None
+    return checked_removal(values, lambda: values.pop() if values else None)
 
 
 def _list_flood(values: list, value: object) -> list:

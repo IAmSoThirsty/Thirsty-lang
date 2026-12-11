@@ -38,6 +38,7 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_ITERATION,
     RANGE_RUNTIME,
     RANGE_TAG,
+    RESERVOIR_RUNTIME,
 )
 from utf.thirsty_lang.js_tscgb import TSCGB_RUNTIME
 from utf.thirsty_lang.js_unfold import (
@@ -459,6 +460,7 @@ def host_prelude(
     tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
+    reservoirs: bool = False,
     tscgb: bool = False,
     binary: bool = False,
     enum_matches: bool = False,
@@ -650,6 +652,7 @@ def host_prelude(
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")
+        + (RESERVOIR_RUNTIME if reservoirs else "")
         + (TSCGB_RUNTIME if tscgb else "")
         + (BINARY_RUNTIME if binary else "")
         + (_ENUM_MATCH_RUNTIME if enum_matches else "")

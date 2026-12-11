@@ -116,6 +116,11 @@ raises a recoverable error and leaves the inputs intact. An accepted result
 retains the existing shallow element identity. Numeric addition and
 dictionary merge use their existing arithmetic and traversal rules.
 
+Builtin `push` and the `thirst::reservoir` append operations also enforce the
+one-million-element ceiling on an existing reservoir. The capacity check and
+the typed write happen within the same mutation scope. A successful `pop`
+releases one slot for future growth.
+
 These bounds apply to the named operations. A run can retain multiple
 results, and the hosts do not use this ceiling as a process memory quota.
 Rebuild ordinary governed JavaScript artifacts with the compiler used by the
