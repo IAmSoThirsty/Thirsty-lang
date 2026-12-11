@@ -2668,8 +2668,16 @@ the body's final statement when control reaches the end. For example,
 `glass(amount: Int) { amount + 1 }` produces an `Int` when called. A branch
 that can return `none` contributes `Void`. A cleanup that always returns
 supplies the result and supersedes returns from the protected body. A result
-that depends on an untyped argument or an unresolved recursive call can still
+that depends on an unknown argument or an unresolved recursive call can still
 be `Any`.
+
+Calling a lambda expression immediately gives the checker the types of its
+actual arguments. For example, `(glass(amount) { return amount })(42)` has
+result type `Int`. Named arguments supply the type of their matching parameter.
+An omitted parameter uses the type of its default, which can read earlier
+parameters. The same rule applies in a direct pipeline stage or in a cascaded
+call. A lambda stored before invocation keeps gradual typing for parameters
+without annotations. Explicit parameter annotations still apply.
 
 Use a declared result when a lambda must satisfy a runtime `Callable`
 contract with a concrete result type. The inferred result is used to check

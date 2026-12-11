@@ -482,8 +482,11 @@ internally as
 every possible signature; this is not overload selection. Nominal declaration
 identity is retained. Source `Callable` annotations provide declared function
 contracts. An unannotated lambda result is inferred from reachable explicit
-returns and implicit completion. Parameters without annotations, explicit
-`Any`, and imported dynamic callables retain gradual typing.
+returns and implicit completion. When the lambda expression is called
+immediately, the checker also uses the supplied arguments and omitted defaults
+to infer its parameter types. This applies to a direct pipeline stage as well.
+Explicit `Any` and unannotated parameters of stored callables retain gradual
+typing. Only annotations establish runtime callable contracts.
 
 Runtime calls require the exact positional argument count for functions,
 lambdas, morphs, governed functions, methods, and fountain initializers.

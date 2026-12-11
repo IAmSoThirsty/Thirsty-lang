@@ -389,3 +389,55 @@ drink again: Any = bounce(false)
 pour again(true)
 """
     run_both(tmp_path, *compile_program(tmp_path, source), output="7\n")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "(glass(amount) { return amount })(42)",
+        "(glass(left, right = left) { return right })(left: 42)",
+        '(glass(label, amount) { return amount })(amount: 42, label: "x")',
+        "42 |> (glass(amount) { return amount })",
+        "cascade (glass(amount) { return amount })(42)",
+        "(glass(amount = 42) { return amount })()",
+    ],
+)
+def test_direct_lambda_arguments_determine_the_checked_result(call):
+    assert check(f"drink result: Int = {call}") == []
+    diagnostics = check(f"drink result: String = {call}")
+    assert [item.code for item in diagnostics] == ["E021"]
+
+
+def test_direct_lambda_keeps_explicit_types_and_dynamic_arguments():
+    assert [
+        item.code
+        for item in check(
+            'drink result = (glass(amount: Int) { return amount })("wrong")'
+        )
+    ] == ["E021"]
+    assert (
+        check(
+            "drink arg: Any = 42\n"
+            "drink result: String = (glass(amount) { return amount })(arg)"
+        )
+        == []
+    )
+    assert (
+        check('drink result: Int = (glass(amount = "default") { return amount })(2)')
+        == []
+    )
+
+
+def test_inferred_direct_lambda_runs_on_both_hosts(tmp_path):
+    source = """drink ordered: String = (glass(amount, label) {
+    return label
+})(label: "water", amount: 7)
+drink copied: Int = (glass(left, right = left) { return right })(left: 7)
+drink piped: Int = 2 |> (glass(value) { return value + 1 })
+drink awaited: Int = cascade (glass(amount) { return amount })(4)
+pour ordered
+pour copied
+pour piped
+pour awaited
+"""
+    run_both(tmp_path, *compile_program(tmp_path, source), output="water\n7\n3\n4\n")

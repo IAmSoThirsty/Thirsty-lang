@@ -498,7 +498,9 @@ captures, typed arguments, and inherited effect restrictions.
 share the portable calling path and check their declared scalar and
 collection types on entry and return. The checker infers unannotated lambda
 results from reachable explicit returns and implicit completion, including
-branch, recovery, and cleanup outcomes.
+branch, recovery, and cleanup outcomes. A direct call to a lambda expression
+also infers parameters from its checked positional and named arguments and
+omitted defaults. This applies to direct pipeline stages and cascaded calls.
 
 [Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
 through Quenched[T] and condense. Reference and governed Node enforce the same
@@ -803,7 +805,7 @@ the caller's control.
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
 | Filtering and projection required temporary loops or standard-library callbacks | Reservoir and dictionary comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
-| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Parameter inference, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
+| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Inference for stored callables, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |

@@ -1065,7 +1065,11 @@ class Checker:
             )
 
     def _check_lambda(
-        self, expr: LambdaExpr, binding: dict | None = None
+        self,
+        expr: LambdaExpr,
+        binding: dict | None = None,
+        *,
+        supplied_types: tuple[Type | None, ...] | None = None,
     ) -> FunctionType:
         param_types = [
             (
@@ -1109,13 +1113,20 @@ class Checker:
         self._generator_item_type = None
         self.enter_scope(deferred=True)
         try:
-            for index, ((name, _), parameter_type) in enumerate(
-                zip(expr.params, param_types, strict=True)
-            ):
+            for index, (name, annotation) in enumerate(expr.params):
+                parameter_type = param_types[index]
+                default_type = None
                 if index >= first_default:
-                    self._check_parameter_default(
+                    default_type = self._check_parameter_default(
                         expr.defaults[index - first_default], parameter_type
                     )
+                if supplied_types is not None and annotation is None:
+                    inferred = supplied_types[index]
+                    if inferred is None:
+                        inferred = default_type
+                    if inferred is not None:
+                        parameter_type = inferred
+                        param_types[index] = inferred
                 if not self.scope.declare(
                     name, {"type": parameter_type, "is_mut": False, "kind": "param"}
                 ):
@@ -1279,7 +1290,7 @@ class Checker:
             self.errors = previous_errors
             self._collecting_predicate_facts = previous_capture
 
-    def _check_parameter_default(self, default: Expr, expected: Type) -> None:
+    def _check_parameter_default(self, default: Expr, expected: Type) -> Type:
         actual = self._check_expr(default)
         if not self._is_expr_assignable(default, actual, expected):
             self.errors.append(
@@ -1290,6 +1301,8 @@ class Checker:
                     expected=type_to_string(expected),
                 )
             )
+
+        return actual
 
     def _is_expr_assignable(self, expr: Expr, actual: Type, expected: Type) -> bool:
         """Contextual construction may widen fresh values, never shared children."""
@@ -2406,9 +2419,32 @@ class Checker:
             )
         return result
 
+    def _check_invoked_lambda(
+        self, callee: LambdaExpr, arg_types: list[Type], names: tuple[str, ...] = ()
+    ) -> FunctionType:
+        if isinstance(callee, GeneratorExpr) or all(
+            annotation is not None for _, annotation in callee.params
+        ):
+            return self._check_lambda(callee)
+        parameters = tuple(name for name, _ in callee.params)
+        required = len(parameters) - len(callee.defaults)
+        try:
+            slots = argument_order(parameters, len(arg_types), names, required)
+        except TypeError:
+            # The shared invocation checker reports arity and argument names.
+            return self._check_lambda(callee)
+        supplied_types = tuple(
+            arg_types[source] if source is not None else None for source in slots
+        )
+        return self._check_lambda(callee, supplied_types=supplied_types)
+
     def _check_pipeline_invocation(self, expr: PipeExpr | PipelineExpr) -> Type:
         value_type = self._check_expr(expr.left)
-        stage_type = self._check_expr(expr.right)
+        stage_type = (
+            self._check_invoked_lambda(expr.right, [value_type])
+            if isinstance(expr.right, LambdaExpr)
+            else self._check_expr(expr.right)
+        )
         if isinstance(stage_type, AnyType):
             stage_type = self._fountain_constructor_reference(expr.right) or stage_type
         return_input = isinstance(expr, PipeExpr)
@@ -2988,12 +3024,19 @@ class Checker:
                 self.errors.append(
                     make_error("E053", span=expr.span, name=expr.callee.name)
                 )
-            callee_type = self._check_expr(expr.callee)
-            if isinstance(callee_type, AnyType):
-                callee_type = (
-                    self._fountain_constructor_reference(expr.callee) or callee_type
+            callee_type: Type
+            if isinstance(expr.callee, LambdaExpr):
+                arg_types = [self._check_expr(arg) for arg in expr.args]
+                callee_type = self._check_invoked_lambda(
+                    expr.callee, arg_types, expr.arg_names
                 )
-            arg_types = [self._check_expr(arg) for arg in expr.args]
+            else:
+                callee_type = self._check_expr(expr.callee)
+                if isinstance(callee_type, AnyType):
+                    callee_type = (
+                        self._fountain_constructor_reference(expr.callee) or callee_type
+                    )
+                arg_types = [self._check_expr(arg) for arg in expr.args]
             return self._check_invocation(expr, expr.callee, callee_type, arg_types)
         elif isinstance(expr, (PipeExpr, PipelineExpr)):
             return self._check_pipeline_invocation(expr)
