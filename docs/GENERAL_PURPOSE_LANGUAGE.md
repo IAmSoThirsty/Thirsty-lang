@@ -2663,6 +2663,18 @@ defining bindings, strict mode, and the active effect limits. Primitive annotati
 as `Int` and `int`. A visible nominal type in the defining scope takes
 priority when it has the same name.
 
+For an unannotated result, the checker uses reachable explicit returns and
+the body's final statement when control reaches the end. For example,
+`glass(amount: Int) { amount + 1 }` produces an `Int` when called. A branch
+that can return `none` contributes `Void`. A cleanup that always returns
+supplies the result and supersedes returns from the protected body. A result
+that depends on an untyped argument or an unresolved recursive call can still
+be `Any`.
+
+Use a declared result when a lambda must satisfy a runtime `Callable`
+contract with a concrete result type. The inferred result is used to check
+source expressions and calls.
+
 A lambda assigned directly to a variable can recurse through that binding.
 In a compound initializer, a closure that reads the binding being installed
 receives `E013` because it could run on either side of initialization.

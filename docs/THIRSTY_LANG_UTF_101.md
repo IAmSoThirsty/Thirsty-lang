@@ -480,8 +480,10 @@ known functions or struct/enum constructors retains each possible signature
 internally as
 `FunctionUnionType`, displayed as `CallableChoice[...]`. A call must satisfy
 every possible signature; this is not overload selection. Nominal declaration
-identity is retained. Explicit `Any`, lambda inference, and imported dynamic
-callables remain gradual; there is no new source function-type annotation.
+identity is retained. Source `Callable` annotations provide declared function
+contracts. An unannotated lambda result is inferred from reachable explicit
+returns and implicit completion. Parameters without annotations, explicit
+`Any`, and imported dynamic callables retain gradual typing.
 
 Runtime calls require the exact positional argument count for functions,
 lambdas, morphs, governed functions, methods, and fountain initializers.

@@ -5,6 +5,7 @@ Lexical scoping, type checking, governance validation, and error reporting.
 
 from collections.abc import Iterable
 from contextlib import contextmanager
+from dataclasses import replace
 from enum import Enum
 from typing import cast
 
@@ -150,6 +151,7 @@ from utf.thirsty_lang.invocation_instructions import (
     PipelineInstruction,
 )
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
+from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
     MAX_POSITIONAL_TUPLE_ITEMS,
@@ -381,6 +383,7 @@ class Checker:
         self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
+        self._lambda_values: dict[int, Type] | None = None
         self._generator_item_type: Type | None = None
         self._effect_bound: EffectBound | None = None
         self._requested_mode = mode
@@ -795,9 +798,9 @@ class Checker:
                 self._check_effect(stmt, "import", stmt.module_path)
             self._check_import_stmt(stmt)
         elif isinstance(stmt, ExprStmt):
-            self._check_expr(stmt.expr)
+            self._record_lambda_value(stmt, self._check_expr(stmt.expr))
         elif isinstance(stmt, CascadeCall):
-            self._check_expr(stmt)
+            self._record_lambda_value(stmt, self._check_expr(stmt))
         elif isinstance(stmt, SecurityBlock):
             reason = (
                 "stdout shield must be the only top-level statement in an explicitly governed module"
@@ -1098,6 +1101,11 @@ class Checker:
         previous_return = self.current_function_return_type
         previous_item = self._generator_item_type
         previous_bound = self._effect_bound
+        previous_values = self._lambda_values
+        values: dict[int, Type] | None = (
+            {} if not generator and expr.return_type is None else None
+        )
+        self._lambda_values = values
         self._generator_item_type = None
         self.enter_scope(deferred=True)
         try:
@@ -1112,7 +1120,9 @@ class Checker:
                     name, {"type": parameter_type, "is_mut": False, "kind": "param"}
                 ):
                     self.errors.append(make_error("E010", span=expr.span, name=name))
-            self.current_function_return_type = VoidType() if generator else return_type
+            self.current_function_return_type = (
+                VoidType() if generator else return_type if values is None else None
+            )
             self._generator_item_type = item_type
             self._effect_bound = intersect_effects(previous_bound, bound)
             self._check_block(expr.body)
@@ -1120,7 +1130,14 @@ class Checker:
             self.current_function_return_type = previous_return
             self._generator_item_type = previous_item
             self._effect_bound = previous_bound
+            self._lambda_values = previous_values
             self.exit_scope()
+        if values is not None:
+            # Recursive calls saw the provisional signature. Returning the
+            # lambda itself must not make that signature self-referential.
+            return replace(
+                signature, return_type=infer_lambda_result(expr.body, values)
+            )
         return signature
 
     def _check_generator_item_type(
@@ -1908,9 +1925,14 @@ class Checker:
             with self._under_guard(facts or {}):
                 return self._check_stmt(stmt)
 
+    def _record_lambda_value(self, stmt: Stmt | Expr, actual: Type) -> None:
+        if self._lambda_values is not None:
+            self._lambda_values[id(stmt)] = actual
+
     def _check_return_stmt(self, stmt: ReturnStmt) -> None:
         value = stmt.value
         actual = self._check_expr(value) if value is not None else VoidType()
+        self._record_lambda_value(stmt, actual)
         expected = self.current_function_return_type
         if self._control_flow_instructions is not None:
             self._control_flow_instructions[id(stmt)] = ReturnInstruction(
@@ -1938,6 +1960,7 @@ class Checker:
         instructions = self._write_instructions if record else None
         destination: WriteDestination | None = None
         actual = self._check_expr(stmt.value)
+        self._record_lambda_value(stmt, actual)
         expected: Type = AnyType()
         expected_types: list[Type] | None = None
         assignment = None
