@@ -375,8 +375,8 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
 
     elif isinstance(node, InterfaceDecl):
         method_lines = []
-        for name, params, return_type in node.methods:
-            parameters = ", ".join(f"{n}: {t}" if t else n for n, t in params)
+        for name, method_params, return_type in node.methods:
+            parameters = ", ".join(f"{n}: {t}" if t else n for n, t in method_params)
             result_type = f" -> {return_type}" if return_type else ""
             method_lines.append(f"{name}({parameters}){result_type}")
         return f"{prefix}interface {node.name} {{ {'; '.join(method_lines)} }}"
@@ -592,14 +592,15 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         return f"{callee}({_format_arguments(node.args, node.arg_names)})"
 
     elif isinstance(node, (PipeExpr, PipelineExpr, CombineExpr)):
+        left_operand, right_operand = node.left, node.right
         if isinstance(node, PipeExpr):
             operator, op_prec = "|", 2
         elif isinstance(node, PipelineExpr):
             operator, op_prec = "->", 8
         else:
             operator, op_prec = ("^" if node.op == "^" else "||"), 8
-        left = format_expr(node.left, op_prec)
-        right = format_expr(node.right, op_prec + 1)
+        left = format_expr(left_operand, op_prec)
+        right = format_expr(right_operand, op_prec + 1)
         result = f"{left} {operator} {right}"
         return f"({result})" if precedence > op_prec else result
 

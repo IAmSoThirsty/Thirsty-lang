@@ -11,7 +11,7 @@ import traceback
 from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang import __version__
@@ -2663,12 +2663,12 @@ def _emit_js_module(
         if instruction_type is not None:
             assert checked is not None
             if isinstance(stmt, Expr):
-                if issubclass(instruction_type, ExpressionInstruction):
+                if issubclass(instruction_type, get_args(ExpressionInstruction)):
                     return checked.expression_instruction(stmt, instruction_type)
                 return checked.invocation_instruction(stmt, instruction_type)
-            if issubclass(instruction_type, ControlFlowInstruction):
+            if issubclass(instruction_type, get_args(ControlFlowInstruction)):
                 return checked.control_flow_instruction(stmt, instruction_type)
-            if issubclass(instruction_type, WriteInstruction):
+            if issubclass(instruction_type, get_args(WriteInstruction)):
                 return checked.write_instruction(stmt, instruction_type)
             return checked.effect_instruction(stmt, instruction_type)
         descriptor: Type | None

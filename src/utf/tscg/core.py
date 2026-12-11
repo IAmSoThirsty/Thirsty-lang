@@ -193,13 +193,14 @@ def canonical_form(node: TSCGNode) -> str:
             return f"${value.symbol_name}"
         if isinstance(value, PipelineExpr):
             precedence, op = 1, "->"
+            left, right_operand = value.left, value.right
         elif isinstance(value, CombineExpr) and value.op in {"^", "||"}:
             precedence, op = 2, value.op
+            left, right_operand = value.left, value.right
         else:
             raise ValueError(f"Unsupported TSCG node: {type(value).__name__}")
         text = (
-            f"{render(value.left, precedence)} {op} "
-            f"{render(value.right, precedence, True)}"
+            f"{render(left, precedence)} {op} {render(right_operand, precedence, True)}"
         )
         if precedence < parent or (right and precedence == parent):
             return f"({text})"

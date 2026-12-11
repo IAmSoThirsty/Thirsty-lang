@@ -826,6 +826,9 @@ def _serve(
             stdout.write(output)
             stdout.flush()
         return 0
+    # An exit callback can suppress a failure before the broker returns a status.
+    print("Governed Node broker exited without a result", file=stderr)
+    return 1
 
 
 def main() -> int:

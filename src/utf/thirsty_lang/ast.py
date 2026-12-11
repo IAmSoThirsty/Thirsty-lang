@@ -522,7 +522,7 @@ class StructDecl(Stmt):
 @dataclass
 class InterfaceDecl(Stmt):
     name: str
-    methods: list  # list of method signatures
+    methods: list[tuple[str, list[tuple[str, str | None]], str | None]]
 
 
 @dataclass

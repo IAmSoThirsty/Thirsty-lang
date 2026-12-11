@@ -588,7 +588,8 @@ def _make_http_module() -> dict:
             if data is None:
                 encoded = b""
             else:
-                encoded = _make_json_module()["stringify"](data).encode("utf-8")
+                stringify: Callable[[object], str] = _make_json_module()["stringify"]
+                encoded = stringify(data).encode("utf-8")
                 if len(encoded) > 1024 * 1024:
                     raise ValueError("HTTP request body exceeds the 1 MiB limit")
             headers["Content-Type"] = "application/json; charset=utf-8"

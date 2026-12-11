@@ -822,7 +822,7 @@ def _require_boolean(value: Any, operation: str) -> bool:
     return value
 
 
-def _require_numeric(value: Any, operation: str) -> int | float:
+def _require_numeric(value: object, operation: str) -> int | float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ConditionTypeError(
             f"{operation} expected number, got {type(value).__name__}"

@@ -6,7 +6,7 @@ governance enforcement, tail-call optimization, and async support.
 
 import os
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -1178,6 +1178,7 @@ class Interpreter:
         subject = self._evaluate(stmt.subject)
         constructor = self._evaluate(stmt.constructor)
         layout = self._enum_layout(constructor)
+        variants: Collection[str]
         if layout is not None:
             if type(subject) is not EnumValue or subject.layout is not layout:
                 raise TypeError("match subject must be a value of the selected enum")
