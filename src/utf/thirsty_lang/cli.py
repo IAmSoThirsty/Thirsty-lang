@@ -597,6 +597,14 @@ def main():
     package_sign.add_argument("version")
     package_sign.add_argument("--key-file", type=Path, required=True)
 
+    package_fetch = subparsers.add_parser(
+        "package-fetch", help="Acquire signed package sources from an HTTPS mirror"
+    )
+    package_fetch.add_argument("origin", help="HTTPS origin and optional path prefix")
+    package_fetch.add_argument(
+        "--ca-file", type=Path, help="Explicit CA for the package mirror"
+    )
+
     perimeter_parser = subparsers.add_parser(
         "perimeter", help="Serve a local Chimera catalog session over JSON lines"
     )
@@ -713,6 +721,8 @@ def main():
             cmd_lock(args)
         elif args.command == "package-sign":
             cmd_package_sign(args)
+        elif args.command == "package-fetch":
+            cmd_package_fetch(args)
         elif args.command == "perimeter":
             cmd_perimeter(args)
         elif args.command == "verify-binary-admission":
@@ -4640,6 +4650,14 @@ def cmd_package_sign(args):
         args.catalog, args.name, args.version, args.key_file
     )
     print(f'signature = "{signature}"')
+
+
+def cmd_package_fetch(args):
+    """Fetch source bytes for the consumer's signed package catalog."""
+    from utf.thirsty_lang.package_fetch import fetch_packages
+
+    count = fetch_packages(Path.cwd(), args.origin, args.ca_file)
+    print(f"Fetched {count} package source file{'s' if count != 1 else ''}.")
 
 
 def cmd_doctor(args):

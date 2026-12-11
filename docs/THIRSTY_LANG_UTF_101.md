@@ -679,7 +679,8 @@ it in a v3 lock. Locked programs import packages with `import "pkg::counter" as 
 Use an explicit alias and grant import on the selected file's canonical
 path. For signed catalogs, the project pins Ed25519 publisher keys by package name in its manifest.
 Lockfile v4 verifies each selected release signature and its source digest on both hosts, including
-transitive dependencies. See the general-purpose guide for the catalog and manifest format.
+transitive dependencies. Use thirsty package-fetch with an HTTPS mirror to acquire selected signed
+source bytes before refreshing the lock. See the general-purpose guide for the catalog and manifest format.
 
 The M3.5 checker distinguishes struct/enum constructors from their instances
 using `ConstructorType`. Aliases and collection selections retain that identity;

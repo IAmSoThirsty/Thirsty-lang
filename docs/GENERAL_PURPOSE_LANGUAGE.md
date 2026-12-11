@@ -1794,8 +1794,32 @@ consumer selects the path under its vendor directory. An invalid, missing,
 or unpinned publisher signature stops locking and leaves the previous lock
 in place. Locked execution verifies signatures again from the lock and
 manifest, then checks the source bytes and applies normal TARL authorization.
-Unsigned catalogs continue to use version 3. Remote acquisition, publisher
-registration, and automatic key rotation remain separate work.
+Unsigned catalogs continue to use version 3.
+
+#### Fetch signed sources from an HTTPS mirror
+
+Keep the signed catalog and publisher pins in the consumer project. The
+mirror serves package source paths relative to the catalog's directory. For
+a catalog at vendor/catalog.toml with a release source
+counter/1.2.0/main.thirsty, the command below fetches that source from
+https://packages.example.com/thirsty/counter/1.2.0/main.thirsty.
+
+~~~sh
+thirsty package-fetch https://packages.example.com/thirsty
+thirsty lock
+~~~
+
+The consumer selects the HTTPS mirror explicitly. A private mirror can use
+an explicit CA file through the --ca-file option. The fetch command verifies
+the selected publishers before contacting the mirror, then checks all
+downloaded source digests before publishing any file. A response that fails
+validation stops before publication. Existing source files must match the
+signed digest. Each newly published file is atomic, and a retry can reuse
+previously verified files after a storage failure.
+
+Lock creation and locked execution continue to work offline after the fetch.
+Distribution of catalog metadata, publisher registration, and automatic key
+rotation remain separate work.
 
 ### Portable SQLite snapshot queries
 

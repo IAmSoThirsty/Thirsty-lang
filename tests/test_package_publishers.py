@@ -29,6 +29,10 @@ def add_signature(description, field):
 
 @pytest.fixture
 def published_packages(tmp_path):
+    return signed_package_project(tmp_path)
+
+
+def signed_package_project(tmp_path):
     alpha, alpha_path = release(
         tmp_path,
         "alpha",
