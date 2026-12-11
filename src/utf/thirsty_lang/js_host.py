@@ -50,6 +50,7 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_RUNTIME,
     UNFOLD_TAG,
 )
+from utf.thirsty_lang.mutable_contracts import MAX_DICTIONARY_ENTRIES
 from utf.thirsty_lang.package_manager import content_integrity, runtime_integrity
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -393,6 +394,7 @@ function __combine(operator, left, right, loc) {
     for (const operand of [left, right]) {
       for (const [key, value] of operand) {
         __step(loc);
+        __checkDictionaryEntry(merged, key);
         merged.set(key, value);
       }
     }
@@ -1249,11 +1251,17 @@ function __stringKey(key, loc) {
 function __condense(value) {
   return value instanceof Map ? value.get('value') ?? null : null;
 }
+function __checkDictionaryEntry(target, key) {
+  if (target.size >= __dictionaryEntryLimit && !target.has(key)) {
+    throw new RangeError('Dictionary entry limit exceeded');
+  }
+}
 function __dict(entries, loc) {
   const result = new Map();
   for (const [evaluateKey, evaluateValue] of entries) {
     const key = __stringKey(evaluateKey(), loc);
     if (result.has(key)) throw new Error(loc + ': duplicate dictionary key: ' + JSON.stringify(key));
+    __checkDictionaryEntry(result, key);
     result.set(key, evaluateValue());
   }
   return result;
@@ -1424,8 +1432,10 @@ function __set(value, target, index, loc) {
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
   const slot = dictionary ? __stringKey(index, loc) : __position(index, target.length, loc);
   const assign = () => {
-    if (dictionary) target.set(slot, value);
-    else target[slot] = value;
+    if (dictionary) {
+      __checkDictionaryEntry(target, slot);
+      target.set(slot, value);
+    } else target[slot] = value;
   };
   const contract = __contracts.get(target);
   if (contract?.[0] === 'Quenched') {
@@ -1472,6 +1482,7 @@ _NODE_HOST = (
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
     f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"
+    f"const __dictionaryEntryLimit = {MAX_DICTIONARY_ENTRIES};\n"
     f"const __sequenceIndexMax = {sys.maxsize}n;\n"
     f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
 )

@@ -119,6 +119,7 @@ from utf.thirsty_lang.module_system import (
 )
 from utf.thirsty_lang.mutable_contracts import (
     MutableContracts,
+    check_dictionary_entry,
     checked_removal,
     checked_setitem,
     matches_runtime_type,
@@ -1347,6 +1348,7 @@ class Interpreter:
         key = self._evaluate(key_expr)
         if key in result:
             raise ValueError(f"duplicate dictionary key: {key!r}")
+        check_dictionary_entry(result, key)
         result[key] = self._evaluate(value_expr)
 
     def _execute_times(self, stmt: TimesStmt) -> object:
@@ -4072,10 +4074,11 @@ class Interpreter:
                 return left or right
         # Charge each visited element before copying it into a fresh container.
         if isinstance(left, dict) and isinstance(right, dict):
-            merged = {}
+            merged: dict[Any, Any] = {}
             for operand in (left, right):
                 for key, value in operand.items():
                     self._execution_domain.checkpoint(step=True)
+                    check_dictionary_entry(merged, key)
                     merged[key] = value
             return merged
         if isinstance(left, list) and isinstance(right, list):

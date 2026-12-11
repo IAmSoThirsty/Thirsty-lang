@@ -7,7 +7,7 @@ import json
 import os
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -25,6 +25,8 @@ from utf.thirsty_lang import (
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
+    check_dictionary_entry,
+    check_dictionary_size,
     checked_append,
     checked_removal,
     checked_setitem,
@@ -990,7 +992,7 @@ def _make_collections_module() -> dict:
         return list(builtins.zip(*(sequence(value) for value in values), strict=False))
 
     def make_dict(pairs=()) -> dict:
-        result = {}
+        result: dict[Any, Any] = {}
         for pair in sequence(pairs):
             if not isinstance(pair, (list, tuple)) or len(pair) != 2:
                 raise ValueError("Dictionary entries must be key/value pairs")
@@ -998,6 +1000,7 @@ def _make_collections_module() -> dict:
             _hashable_guest(key)
             if key in result:
                 raise ValueError(f"Duplicate dictionary key: {key!r}")
+            check_dictionary_entry(result, key)
             result[key] = value
         return result
 
@@ -1014,20 +1017,27 @@ def _make_collections_module() -> dict:
         _hashable_guest(key)
         return key in mapping(value)
 
+    def copy_dictionary(source: dict) -> dict:
+        check_dictionary_size(source)
+        return dict(source)
+
     def with_item(value, key, item) -> dict:
         _hashable_guest(key)
-        result = dict(mapping(value))
+        source = mapping(value)
+        check_dictionary_entry(source, key)
+        result = copy_dictionary(source)
         result[key] = item
         return result
 
     def merge(left, right, overwrite: bool = False) -> dict:
         if type(overwrite) is not bool:
             raise TypeError("overwrite must be a Bool")
-        result = dict(mapping(left))
+        result = copy_dictionary(mapping(left))
         for key, value in mapping(right).items():
             _hashable_guest(key)
             if not overwrite and key in result:
                 raise ValueError(f"Duplicate dictionary key: {key!r}")
+            check_dictionary_entry(result, key)
             result[key] = value
         return result
 
@@ -1092,6 +1102,7 @@ def _make_collections_module() -> dict:
         for item in sequence(value):
             key = fn(item)
             _hashable_guest(key)
+            check_dictionary_entry(groups, key)
             groups.setdefault(key, []).append(item)
         return groups
 
@@ -1476,10 +1487,11 @@ def _make_sqlite_module() -> dict:
 
 
 def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict:
-    result = {}
+    result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError(f"Duplicate key: {key}")
+        check_dictionary_entry(result, key)
         result[key] = value
     return result
 
@@ -1534,7 +1546,7 @@ def _make_yaml_module() -> dict:
                 parse_constant=reject_constant,
                 parse_float=finite_float,
             )
-        result = {}
+        result: dict[str, Any] = {}
         for line in s.splitlines():
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
@@ -1545,6 +1557,7 @@ def _make_yaml_module() -> dict:
                 raise ValueError("Unsupported YAML key; use JSON for complex keys")
             if key in result:
                 raise ValueError(f"Duplicate key: {key}")
+            check_dictionary_entry(result, key)
             result[key] = scalar(value.strip())
         return result
 
@@ -1633,7 +1646,24 @@ def _make_toml_module() -> dict:
     """thirst::toml — Standard TOML parsing and strict serialization."""
     import tomllib
 
-    return {"parse": tomllib.loads, "dump": dump_toml}
+    def parse(s: str, *, parse_float: Callable[[str], Any] = float) -> dict:
+        result = tomllib.loads(s, parse_float=parse_float)
+        # Visit nested tables and arrays without copying the decoded tree.
+        pending: list[Iterator[object]] = [iter((result,))]
+        while pending:
+            try:
+                value = next(pending[-1])
+            except StopIteration:
+                pending.pop()
+                continue
+            if type(value) is dict:
+                check_dictionary_size(value)
+                pending.append(iter(value.values()))
+            elif type(value) is list:
+                pending.append(iter(value))
+        return result
+
+    return {"parse": parse, "dump": dump_toml}
 
 
 # ============================================================

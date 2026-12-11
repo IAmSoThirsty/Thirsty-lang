@@ -916,7 +916,9 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 
 Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
-Collections are not globally resource-bounded. Slicing was added in the M3.1
+Native dictionaries have a [1,000,000-key ceiling](EXECUTION_CONTROL.md#dictionary-capacity).
+Replacing a key at capacity preserves its position. Adding another key
+raises a recoverable error. Slicing was added in the M3.1
 increment above. Iterator and generator syntax and complete static collection
 typing remain language milestones. Local development supports reservoir
 comprehensions, including filters and nested construction.

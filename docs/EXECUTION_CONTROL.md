@@ -113,8 +113,8 @@ even though `length` reports one code point.
 The `+` operator checks the combined size before allocating a result.
 `combine` applies the same check when joining two reservoirs. A failed check
 raises a recoverable error and leaves the inputs intact. An accepted result
-retains the existing shallow element identity. Numeric addition and
-dictionary merge use their existing arithmetic and traversal rules.
+retains the existing shallow element identity. Numeric addition uses its
+existing arithmetic rules.
 
 Builtin `push` and the `thirst::reservoir` append operations also enforce the
 one-million-element ceiling on an existing reservoir. The capacity check and
@@ -127,6 +127,29 @@ Rebuild ordinary governed JavaScript artifacts with the compiler used by the
 launcher. Deliver rebuilt signed artifacts through the configured signing and
 approval workflow. The existing shield compiler output retains its versioned
 format.
+
+## Dictionary capacity
+
+A native guest dictionary can hold up to 1,000,000 distinct keys. At
+capacity, replacing an existing key still works. Adding a key through
+subscript or member assignment or `thirst::json.set` raises a recoverable
+error before the dictionary or any writable contract is changed. These
+assignments preserve their existing value and target evaluation order.
+
+The ceiling also applies to dictionary literals and comprehensions,
+dictionary `combine`, and the collection library's dictionary construction
+and grouping. Reference collection copies and merges obey the same ceiling.
+Where a dictionary builder rejects duplicate keys, that rule still applies.
+A failed builder leaves any destination assignment unperformed.
+
+Reference JSON and YAML decoders check each mapping as it is built.
+The TOML adapter validates every decoded table, including tables nested
+inside arrays, before returning the document. The TOML parse itself runs
+before that validation.
+
+Ordinary governed JavaScript artifacts require a rebuild with the compiler
+used by the launcher. Re-sign rebuilt artifacts where signatures are used.
+The shield artifact format is unchanged.
 
 ## Comprehension entry limits
 

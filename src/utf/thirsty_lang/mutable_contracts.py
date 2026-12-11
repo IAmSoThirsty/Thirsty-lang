@@ -53,6 +53,7 @@ _ACTIVE: ContextVar["MutableContracts | None"] = ContextVar(
 _MAX_DEPTH = 64
 _MAX_VISITS = 100_000
 _MAX_RETAINED = 65_536
+MAX_DICTIONARY_ENTRIES = 1_000_000
 
 
 def _refine(old: Type, new: Type) -> Type:
@@ -395,8 +396,23 @@ def checked_append(target: list[Any], value: Any, *, max_items: int) -> int:
         return len(target)
 
 
+def check_dictionary_entry(target: dict[Any, Any], key: Any) -> None:
+    """Allow replacement without reserving capacity for a new entry."""
+    if len(target) >= MAX_DICTIONARY_ENTRIES and key not in target:
+        raise ValueError("Dictionary entry limit exceeded")
+
+
+def check_dictionary_size(target: dict[Any, Any]) -> None:
+    """Reject an oversized decoded or copied dictionary before exposing it."""
+    if len(target) > MAX_DICTIONARY_ENTRIES:
+        raise ValueError("Dictionary entry limit exceeded")
+
+
 def checked_setitem(target: Any, key: Any, value: Any) -> None:
     def assign():
+        if type(target) is dict:
+            check_dictionary_entry(target, key)
         target[key] = value
 
-    checked_write(target, key, value, assign)
+    with _GRAPH_LOCK:
+        checked_write(target, key, value, assign)

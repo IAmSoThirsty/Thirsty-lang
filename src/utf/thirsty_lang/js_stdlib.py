@@ -349,6 +349,7 @@ function __collections() {
         if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
         const key = __stringKey(pair[0], 'dict');
         if (result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
+        __checkDictionaryEntry(result, key);
         result.set(key, pair[1]);
       }
       return result;
@@ -371,7 +372,10 @@ function __collections() {
       const result = new Map();
       __transform(fn, values, (key, value) => {
         __stringKey(key, 'group_by');
-        if (!result.has(key)) result.set(key, []);
+        if (!result.has(key)) {
+          __checkDictionaryEntry(result, key);
+          result.set(key, []);
+        }
         result.get(key).push(value);
       });
       return result;
