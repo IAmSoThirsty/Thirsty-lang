@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlProof
+from utf.thirsty_lang import dns_tools
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -1771,6 +1772,12 @@ class Interpreter:
                     from utf.thirsty_lang.js_input import file_path_string
 
                     target_detail = file_path_string(target_detail)
+                if module_path == dns_tools.MODULE:
+                    if not 1 <= len(args) <= 2:
+                        raise TypeError("DNS lookup expects a name and an optional timeout")
+                    target_detail = dns_tools.canonical_name(target_detail)
+                    if len(args) == 2:
+                        dns_tools.checked_timeout(args[1])
                 target = f"{module_path}.{__name}"
                 if target_detail != "":
                     target = f"{target}:{target_detail}"
@@ -1904,6 +1911,8 @@ class Interpreter:
                             )
                         return __fn(fixed_name, *args[1:])
                 self._gate_capability(__action, target, path=path)
+                if module_path == dns_tools.MODULE:
+                    return __fn(*args, checkpoint=self._execution_domain.checkpoint)
                 if module_path in {"thirst::log", "thirst::test"}:
                     return __fn(
                         *args,

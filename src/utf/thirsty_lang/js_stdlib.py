@@ -10,6 +10,7 @@ from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
 from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
+from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
 from utf.thirsty_lang.js_input import (
     FILE_CHUNK_BYTES_PER_STEP,
@@ -42,6 +43,7 @@ NODE_MODULES = (
     TIME_MODULE,
     TIMEZONE_MODULE,
     URL_MODULE,
+    DNS_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,
     CASING_MODULE,

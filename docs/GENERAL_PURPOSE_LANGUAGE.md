@@ -1738,6 +1738,38 @@ A send receipt does not establish delivery, authorization, or successful
 processing by the peer. Loopback tests exercise OS behavior; public network
 services were not contacted to establish these results.
 
+## Governed DNS address lookup
+
+Import `thirst::dns` to resolve a DNS name through the host system resolver on
+the reference interpreter and governed Node. `lookup(name[, timeout_ms])`
+returns a `Reservoir[String]` of unique numeric addresses in deterministic
+order, with IPv4 first. The timeout defaults to 5,000 milliseconds and accepts
+an Int from 1 through 15,000 milliseconds.
+
+The resolver and the policy use the same lowercase, absolute name with a
+trailing dot. Numeric hosts, Unicode spellings, URL authorities, and scoped
+addresses are rejected. The host resolver can use operating-system name sources
+such as the hosts file. At most 64 addresses are returned.
+
+```thirsty
+module lookup: governed
+import "thirst::dns" as dns
+drink addresses: Reservoir[String] = dns.lookup("localhost")
+pour addresses[0]
+```
+
+```tarl
+when action == "import" and target == "thirst::dns" => ALLOW
+when action == "network" and target == "thirst::dns.lookup:localhost." => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+A function that declares an effect bound must include the same exact lookup
+target. A failed lookup raises a recoverable error. A run stop interrupts and
+reaps the owned resolver process. Address discovery grants no permission to
+connect. A connection or HTTP request still needs its own authorization.
+
 ## Serialization, SQL, crypto, and locks
 
 - `fs.read_file(path[, max_bytes])` optionally bounds the bytes read before

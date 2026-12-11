@@ -105,6 +105,7 @@ from utf.thirsty_lang.control_flow_instructions import (
     YieldInstruction,
 )
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
+from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
     checked_effects,
@@ -2078,6 +2079,15 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == DNS_MODULE:
+            descriptor = ModuleType(
+                DNS_MODULE,
+                {
+                    "lookup": FunctionType(
+                        [StringType(), IntType()], ReservoirType(StringType()), required=1
+                    ),
+                },
+            )
         elif stmt.module_path == URL_MODULE:
             descriptor = ModuleType(
                 URL_MODULE,

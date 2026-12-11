@@ -32,6 +32,7 @@ from utf.tarl.verifier import positive_context_authority_admissible
 from utf.thirsty_lang import (
     casing_tools,
     csv_codec,
+    dns_tools,
     grapheme_tools,
     timezone_tools,
     url_tools,
@@ -187,6 +188,7 @@ _PRIVATE_OPS = (
     *_FILE_WRITES,
     "governed-call",
     "validate-governed-context",
+    dns_tools.LOOKUP_OP,
 )
 
 
@@ -388,6 +390,8 @@ def _serve(
                     keys.add("offset")
             elif op == "read-env":
                 keys.add("fallback")
+            elif op == dns_tools.LOOKUP_OP:
+                keys.add("timeout")
             elif op == "write-file":
                 keys.add("text")
             elif op == "write-bytes":
@@ -495,6 +499,15 @@ def _serve(
                 action, target = "read", path_read_target(op, pathname_args[0])
             else:
                 action, target = "import", PATH_MODULE
+        elif op == dns_tools.LOOKUP_OP:
+            try:
+                dns_name = dns_tools.canonical_name(request["value"])
+                dns_timeout = dns_tools.checked_timeout(request["timeout"])
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = dns_tools.MODULE
+            action, target = "network", dns_tools.TARGET_PREFIX + dns_name
         elif op in _DATA_IMPORTS:
             action, target = "import", _DATA_IMPORTS[op]
         elif op in CLOCK_TARGETS:
@@ -767,6 +780,19 @@ def _serve(
                 output = json.dumps(result, ensure_ascii=True).encode("ascii")
             except (TypeError, ValueError) as error:
                 print(f"Casing operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == dns_tools.LOOKUP_OP:
+            try:
+                output = json_value_reply(
+                    dns_tools.lookup(dns_name, dns_timeout, checkpoint=snapshot_checkpoint)
+                )
+            except _SnapshotDeadline:
+                return 124
+            except TimeoutError:
+                print("DNS lookup timed out", file=stderr)
+                return GUEST_OPERATION_FAILED
+            except (OSError, ValueError):
+                print("DNS lookup failed", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _URL_OPERATIONS:
             try:
