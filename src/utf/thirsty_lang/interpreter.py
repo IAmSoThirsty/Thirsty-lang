@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
@@ -134,7 +134,7 @@ from utf.thirsty_lang.sequences import (
     repeat_sequence,
     set_index,
 )
-from utf.thirsty_lang.source_diagnostics import record_location
+from utf.thirsty_lang.source_diagnostics import guest_source_name, record_location
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     check_source_text,
@@ -458,6 +458,10 @@ class FountainInstance:
             raise NameError(f"Undefined field: '{name}'")
 
 
+if TYPE_CHECKING:
+    from utf.thirsty_lang.source_debugger import SourceDebugger
+
+
 class Interpreter:
     """Tree-walking interpreter with TCO, governance, and async support."""
 
@@ -468,6 +472,7 @@ class Interpreter:
         *,
         allow_ungoverned: bool = False,
         execution_limits: ExecutionLimits | None = None,
+        debugger: "SourceDebugger | None" = None,
     ):
         semantic, governed = resolve_execution_mode(allow_ungoverned=allow_ungoverned)
         self._allow_ungoverned = allow_ungoverned
@@ -479,6 +484,7 @@ class Interpreter:
         self.env = Environment()
         self.opt_level = opt_level
         self.debug_mode = debug_mode
+        self._debugger = debugger
         self.tco_enabled = opt_level >= 1
         self.mode = semantic
         self._execution_domain = ExecutionDomain(execution_limits)
@@ -801,6 +807,8 @@ class Interpreter:
 
     def interpret_shield(self, source: str, run, *, mode: str | None = None):
         """Run the exact source/site bound to a host-owned ShieldRun."""
+        if self._debugger is not None:
+            raise ValueError("The source debugger requires a non-shield module")
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
         from utf.thirsty_lang.shield import ShieldDenied
@@ -919,7 +927,7 @@ class Interpreter:
         try:
             for stmt in statements:
                 if isinstance(stmt, TypeAliasDecl):
-                    self._execution_domain.checkpoint(step=True)
+                    self._checkpoint_statement(stmt)
                     try:
                         alias = compile_type_alias(
                             stmt.name,
@@ -981,9 +989,19 @@ class Interpreter:
         finally:
             _PURE_EXECUTION.reset(pure_token)
 
+    def _checkpoint_statement(self, stmt: Stmt) -> None:
+        """Charge a guest statement and honor a host debugger before its effect."""
+        self._execution_domain.checkpoint(step=True)
+        debugger = self._debugger
+        if debugger is not None and not isinstance(stmt, BlockStmt) and stmt.span:
+            source = guest_source_name(self._diagnostic_paths)
+            if not debugger.before_statement(source, stmt.span[0], stmt.span[1]):
+                self._execution_domain.cancel()
+            self._execution_domain.checkpoint()
+
     def _execute_impl(self, stmt: Stmt) -> object:
         """Execute a statement. Returns a value for expressions or None."""
-        self._execution_domain.checkpoint(step=True)
+        self._checkpoint_statement(stmt)
         try:
             return self._execute_node(stmt)
         finally:
@@ -2021,7 +2039,10 @@ class Interpreter:
             )
 
         child = Interpreter(
-            self.opt_level, self.debug_mode, allow_ungoverned=self._allow_ungoverned
+            self.opt_level,
+            self.debug_mode,
+            allow_ungoverned=self._allow_ungoverned,
+            debugger=self._debugger,
         )
         child._execution_domain.close()
         child._execution_domain = self._execution_domain

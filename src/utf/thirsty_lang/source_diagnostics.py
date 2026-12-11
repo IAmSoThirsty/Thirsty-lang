@@ -15,6 +15,19 @@ _DIAGNOSTIC_CALL = "\n" + JS_LOCATION_REPORT
 _DIAGNOSTIC_START = "\n// Thirsty-Lang runtime source map\n"
 
 
+def guest_source_name(sources: tuple[Path, ...]) -> str:
+    """Name a guest source relative to the entry module without exposing its root."""
+    if not sources:
+        return "<source>"
+    current = sources[-1]
+    root = sources[0].parent
+    return (
+        current.relative_to(root).as_posix()
+        if current.is_relative_to(root)
+        else current.name
+    )
+
+
 def record_location(
     error: Exception,
     token: object,
@@ -30,16 +43,7 @@ def record_location(
     previous = previous if type(previous) is tuple and len(previous) == 2 else None
     if previous is not None and previous[0] is token:
         return
-    label = "<source>"
-    if sources:
-        current = sources[-1]
-        root = sources[0].parent
-        label = (
-            current.relative_to(root).as_posix()
-            if current.is_relative_to(root)
-            else current.name
-        )
-    note = f"at {json.dumps(label)}:{span[0]}:{span[1]}"
+    note = f"at {json.dumps(guest_source_name(sources))}:{span[0]}:{span[1]}"
     attributes[_LOCATION] = (token, note)
     if debug:
         notes = attributes.setdefault("__notes__", [])

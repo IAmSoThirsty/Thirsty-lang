@@ -778,7 +778,10 @@ the caller's control.
 [Runtime error locations](GENERAL_PURPOSE_LANGUAGE.md#guest-source-locations-for-runtime-errors)
 report the failing guest line and column on both ordinary hosts, including
 calls into local dependencies. This covers fault localization in M3.
-Interactive breakpoints and stepping remain open.
+The [reference source debugger](GENERAL_PURPOSE_LANGUAGE.md#reference-source-debugger)
+can set breakpoints in the entry module or local dependencies, step between
+guest statements, and cancel a paused run. Governed Node debugger support
+remains open.
 
 | Issue | Classification | Next concrete work |
 |---|---|---|

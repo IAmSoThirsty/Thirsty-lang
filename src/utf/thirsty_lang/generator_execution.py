@@ -64,7 +64,7 @@ def generator_body(
             at(env, host._execute, node)
             return
 
-        host._execution_domain.checkpoint(step=True)
+        host._checkpoint_statement(node)
         if isinstance(node, YieldStmt):
             yield at(env, host._evaluate, node.value)
         elif isinstance(node, BlockStmt):

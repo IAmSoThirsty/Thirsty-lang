@@ -245,6 +245,15 @@ def main():
         "--trace", action="store_true", help="Enable execution tracing"
     )
     run_parser.add_argument(
+        "--debug", action="store_true", help="Pause at guest statements in the operator console"
+    )
+    run_parser.add_argument(
+        "--debug-commands",
+        type=Path,
+        metavar="FILE",
+        help="Run the source debugger with commands from a UTF-8 file",
+    )
+    run_parser.add_argument(
         "--release",
         action="store_true",
         help="Suppress verbose error output, show user-friendly messages",
@@ -993,6 +1002,8 @@ def _cmd_run(args, resources):
         )
         sys.exit(2)
     report_supervisor = _shield_report_supervisor(args, generation)
+    debug_commands = getattr(args, "debug_commands", None)
+    debug_requested = bool(getattr(args, "debug", False) or debug_commands)
     execution_limits = _execution_limits(args)
     security_options = (
         "locked",
@@ -1091,6 +1102,7 @@ result
                 )
                 or args.thirst_level is not None
                 or unsafe_core
+                or debug_requested
             ):
                 print(
                     "Error: restricted runs of .thirstofgods must use the Thirsty-Lang entry point after explicit conversion",
@@ -1133,6 +1145,8 @@ result
 
     shield = module_shield(ast)
     if shield is not None:
+        if debug_requested:
+            raise ValueError("The source debugger requires a non-shield module")
         for name in (
             "max_stdout_bytes",
             "max_stdin_bytes",
@@ -1149,11 +1163,24 @@ result
         )
         sys.exit(2)
 
+    debugger = None
+    if debug_requested:
+        from utf.thirsty_lang.source_debugger import (
+            SourceDebugger,
+            open_console,
+            read_commands,
+        )
+
+        commands = resources.enter_context(
+            read_commands(debug_commands) if debug_commands is not None else open_console()
+        )
+        debugger = SourceDebugger(commands, sys.stderr, interactive=debug_commands is None)
     interpreter = Interpreter(
         opt_level=args.opt,
         debug_mode=args.trace,
         allow_ungoverned=unsafe_core,
         execution_limits=execution_limits,
+        debugger=debugger,
     )
     resources.callback(interpreter.close)
     path_roots = getattr(args, "path_guard_root", None)

@@ -2243,6 +2243,33 @@ runner uses the locations in the verified compiler output. Older verified
 JavaScript artifacts remain executable with their original diagnostics.
 Rebuild them to include guest locations.
 
+### Reference source debugger
+
+```text
+thirsty run report.thirsty --policy report.tarl --authority operator --debug
+```
+
+The reference debugger pauses before the first executable statement. Type
+`step` to run that statement and pause at the next one, including inside a
+called function. Type `continue` to run to the next breakpoint or completion.
+
+- `break 12` sets a breakpoint in the source currently paused.
+- `break library/report.thirsty:12` sets a breakpoint in a local dependency.
+  Use dependency paths relative to the entry source directory.
+- `breaks` lists breakpoints, and `clear` takes the same location as `break`.
+- `where` prints the current source location.
+- `quit` stops the run. End of input at a pause stops it as well.
+
+The debugger reads the controlling console and prints its messages on standard
+error. Redirected program input remains available to `sip`.
+Use `--debug-commands FILE` to load a UTF-8 command script before the run.
+Each command occupies one line. Blank lines and lines starting with `#`
+are ignored.
+
+Stepping uses normal statement dispatch. Policy decisions and execution
+limits still apply. Time spent paused counts toward the run's deadline,
+which is checked before the next statement runs.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to
