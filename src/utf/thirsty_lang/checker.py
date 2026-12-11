@@ -153,7 +153,7 @@ from utf.thirsty_lang.invocation_instructions import (
     InvocationInstruction,
     PipelineInstruction,
 )
-from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE
 from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
@@ -2172,6 +2172,16 @@ class Checker:
                         [BytesType(), StringType(), BoolType()],
                         IntType(),
                         effects=frozenset(),
+                    ),
+                },
+            )
+        elif stmt.module_path == FILE_LINES_MODULE:
+            descriptor = ModuleType(
+                FILE_LINES_MODULE,
+                {
+                    "read": FunctionType(
+                        [StringType(), IntType(), IntType()],
+                        UnfoldType(StringType()), required=1,
                     ),
                 },
             )

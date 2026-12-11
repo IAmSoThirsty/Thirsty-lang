@@ -17,13 +17,18 @@ from utf.thirsty_lang.source_limits import SourceImportBudget
 INPUT_LIMIT = 1_048_576
 DIRECTORY_ENTRY_LIMIT = 4096
 FILE_CHUNKS_MODULE = "thirst::file_chunks"
+FILE_LINES_MODULE = "thirst::file_lines"
 READ_FILE_CHUNK = "read-file-chunk"
+READ_FILE_LINE_CHUNK = "read-file-line-chunk"
+CHECK_FILE_LINES = "check-file-lines"
 FILE_CHUNK_MAX_OFFSET = (1 << 63) - 1
 FILE_CHUNK_BYTES_PER_STEP = 256
 READ_TARGETS = {
     "read-file": ("thirst::fs", "thirst::fs.read_file:"),
     "read-bytes": ("thirst::fs", "thirst::fs.read_bytes:"),
     READ_FILE_CHUNK: (FILE_CHUNKS_MODULE, f"{FILE_CHUNKS_MODULE}.read:"),
+    READ_FILE_LINE_CHUNK: (FILE_LINES_MODULE, f"{FILE_LINES_MODULE}.read:"),
+    CHECK_FILE_LINES: (FILE_LINES_MODULE, f"{FILE_LINES_MODULE}.read:"),
     "file-exists": ("thirst::fs", "thirst::fs.exists:"),
     "list-directory": ("thirst::fs", "thirst::fs.list_dir:"),
     "read-env": ("thirst::env", "thirst::env.get:"),
@@ -541,7 +546,20 @@ def read_chunk(
     parts = file_parts(path)
     offset = file_chunk_offset(offset)
     limit = file_chunk_limit(max_bytes)
-    root = Path.cwd()
+    return governed_file_chunk(
+        parts, offset, limit, root=Path.cwd(), authorize_path=authorize_path
+    )
+
+
+def governed_file_chunk(
+    parts: tuple[str, ...],
+    offset: int,
+    limit: int,
+    *,
+    root: Path,
+    authorize_path: Callable[[str], None] | None = None,
+) -> bytes:
+    """Read an authorized window under a fixed root using the active budgets."""
     if authorize_path is not None:
         authorize_path(str(root.joinpath(*parts)))
     checkpoint_execution()

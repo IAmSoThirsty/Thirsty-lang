@@ -3596,6 +3596,37 @@ fs.write_bytes_atomic("report.tscgb", report)
 pour frames.decode(fs.read_bytes("report.tscgb"))
 ```
 
+### Governed UTF-8 file lines
+
+`thirst::file_lines.read(path[, chunk_bytes[, max_line_bytes]])` returns a
+replayable `Unfold[String]` over a portable relative file path. Construction
+validates the arguments. File reads begin on the first pull, and each
+traversal starts at offset zero. Use a stable file for a consistent traversal.
+
+The default chunk is 16 KiB. Set a chunk size from 1 through 65,536 bytes.
+The default line limit is 1 MiB and accepts 1 through 1,048,576 bytes. The
+limit counts encoded bytes before the LF delimiter, including any CR byte.
+LF separates lines, CRLF loses the CR, and a final unterminated line is
+returned as written. Blank lines are preserved. Malformed UTF-8 and overlong
+lines raise recoverable errors.
+
+```thirsty
+module incoming: governed
+import "thirst::file_lines" as files
+drink lines: Unfold[String] = files.read("incoming.txt", 4096, 65536)
+for line in lines {
+    pour line
+    break
+}
+```
+
+TARL governs `import` on `thirst::file_lines`, `read` on
+`thirst::file_lines.read:incoming.txt`, and `write` on `stdout`. Each
+positioned read and each pull from a buffered chunk uses the same exact read
+target under the creator's and the current consumer's restrictions. Bytes
+read into the chunk count against the run's file-input allowance. Leaving
+the loop early prevents further reads.
+
 ### Positioned binary file reads
 
 `thirst::file_chunks.read(path, offset, max_bytes)` returns immutable

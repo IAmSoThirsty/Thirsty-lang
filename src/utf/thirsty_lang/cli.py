@@ -2224,7 +2224,11 @@ def _transpile_to_js(
     from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
     from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
     from utf.thirsty_lang.js_host import host_prelude
-    from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, READ_TARGETS
+    from utf.thirsty_lang.js_input import (
+        FILE_CHUNKS_MODULE,
+        FILE_LINES_MODULE,
+        READ_TARGETS,
+    )
     from utf.thirsty_lang.js_path import PATH_MODULE
     from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
@@ -2395,6 +2399,7 @@ def _transpile_to_js(
             positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
+            file_lines=FILE_LINES_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             reservoirs=RESERVOIR_MODULE in imported_paths,
@@ -2404,7 +2409,7 @@ def _transpile_to_js(
             type_tests=TypeTest in runtime_features,
             fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
-            unfolds=UNFOLD_MODULE in imported_paths
+            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths)
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
@@ -4758,7 +4763,7 @@ def _emit_manifest(
                 *({"action": "import", "target": target} for target in sorted(targets)),
                 *(
                     {"action": "read", "target_prefix": prefix}
-                    for module, prefix in READ_TARGETS.values()
+                    for module, prefix in dict.fromkeys(READ_TARGETS.values())
                     if module in modules
                 ),
                 *(

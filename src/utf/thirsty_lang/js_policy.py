@@ -66,7 +66,9 @@ from utf.thirsty_lang.js_crypto import COMPUTE as CRYPTO_COMPUTE
 from utf.thirsty_lang.js_crypto import ENTROPY_OPS, RANDOM_BYTES, UUID4, crypto_response
 from utf.thirsty_lang.js_governed import MAX_CALL_FIELDS, decode_governed_snapshot
 from utf.thirsty_lang.js_input import (
+    CHECK_FILE_LINES,
     READ_FILE_CHUNK,
+    READ_FILE_LINE_CHUNK,
     READ_TARGETS,
     canonical_exists,
     decode_file_chunk_offset,
@@ -174,6 +176,8 @@ _DATA_IMPORTS = {
     **dict.fromkeys(_CSV_OPERATIONS, csv_codec.MODULE),
     **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
 }
+_CHUNK_READS = {READ_FILE_CHUNK, READ_FILE_LINE_CHUNK}
+_FILE_READS = {"read-file", "read-bytes", *_CHUNK_READS}
 _FILE_WRITES = {
     "write-file": WRITE_TARGET_PREFIX,
     "write-bytes": WRITE_BYTES_TARGET_PREFIX,
@@ -387,9 +391,9 @@ def _serve(
                 keys.add("source_integrity")
         elif private_json and op not in CLOCK_TARGETS and op != UUID4:
             keys.add("value")
-            if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
+            if op in _FILE_READS:
                 keys.add("limit")
-                if op == READ_FILE_CHUNK:
+                if op in _CHUNK_READS:
                     keys.add("offset")
             elif op == "read-env":
                 keys.add("fallback")
@@ -551,18 +555,18 @@ def _serve(
         elif op in READ_TARGETS:
             operation_module, prefix = READ_TARGETS[op]
             action = "read"
-            if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
+            if op in _FILE_READS or op == CHECK_FILE_LINES:
                 try:
                     parts = file_parts(request["value"])
                 except ValueError:
-                    if op != READ_FILE_CHUNK:
+                    if op not in _CHUNK_READS and op != CHECK_FILE_LINES:
                         raise
                     print("Invalid file chunk path", file=stderr)
                     return GUEST_OPERATION_FAILED
-                if op == READ_FILE_CHUNK:
+                if op in _CHUNK_READS:
                     offset = decode_file_chunk_offset(request["offset"])
                     limit = file_chunk_limit(request["limit"])
-                else:
+                elif op != CHECK_FILE_LINES:
                     limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
                 try:
@@ -881,14 +885,14 @@ def _serve(
         elif op in READ_TARGETS:
             try:
                 data: str | bool | list[str]
-                if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
+                if op in _FILE_READS:
                     if budget_path is None and "THIRSTY_JS_PYTHON" in os.environ:
                         raise NodeFileInputBudgetError("Node file input budget unavailable")
                     payload_reader = (
                         partial(read_node_file_input, budget_path)
                         if budget_path is not None else None
                     )
-                    if op == READ_FILE_CHUNK:
+                    if op in _CHUNK_READS:
                         raw_payload = read_file_chunk(
                             parts, offset, limit, root=input_root, payload_reader=payload_reader
                         )
@@ -900,6 +904,8 @@ def _serve(
                         text_input(raw_payload.decode("utf-8"))
                         if op == "read-file" else raw_payload.hex()
                     )
+                elif op == CHECK_FILE_LINES:
+                    data = True
                 elif op == "read-env":
                     data = text_input(os.environ.get(env_key, fallback))
                 elif op == "file-exists":

@@ -20,6 +20,7 @@ from utf.thirsty_lang.execution import (
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
 from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
 from utf.thirsty_lang.js_csv import CSV_RUNTIME
+from utf.thirsty_lang.js_file_lines import FILE_LINES_RUNTIME
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
     GENERATOR_ITERATION,
@@ -512,6 +513,7 @@ def host_prelude(
     interfaces: bool = False,
     bytes_contracts: bool = False,
     file_chunks: bool = False,
+    file_lines: bool = False,
     tuple_contracts: bool = False,
     positional_tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
@@ -579,6 +581,12 @@ def host_prelude(
         .replace(
             "/*__CHUNK_HEX__*/", " || op === 'read-file-chunk'" if file_chunks else ""
         )
+        .replace(
+            "/*__LINE_REPLY__*/",
+            "op === 'read-file-line-chunk' || op === 'check-file-lines' || " if file_lines else "",
+        )
+        .replace("/*__LINE_HEX__*/", " || op === 'read-file-line-chunk'" if file_lines else "")
+        .replace("/*__LINE_CHECK__*/", " || op === 'check-file-lines'" if file_lines else "")
         .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
         .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
         .replace("/*__CASING_REPLY__*/", js_casing.REPLY_OPS if casing else "")
@@ -714,6 +722,7 @@ def host_prelude(
             ),
         )
         + (FILE_CHUNK_RUNTIME if file_chunks else "")
+        + (FILE_LINES_RUNTIME if file_lines else "")
         + (CSV_RUNTIME if csv else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (js_casing.RUNTIME if casing else "")
@@ -1117,7 +1126,7 @@ function __broker(op, fields = {}) {
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
-    /*__CHUNK_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
+    /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
     op === 'remove-entry' || op === 'governed-call' || op === 'validate-governed-context' ||
     op === 'clock-now' || op === 'clock-epoch-ms' ||
@@ -1159,7 +1168,7 @@ function __brokerResult(op, reply, result) {
         return value;
       }
 /*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
-      if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
+      if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
       }
@@ -1175,7 +1184,7 @@ function __brokerResult(op, reply, result) {
         }
         return value;
       }
-      if (op === 'read-bytes'/*__CHUNK_HEX__*/) {
+      if (op === 'read-bytes'/*__CHUNK_HEX__*//*__LINE_HEX__*/) {
         if (typeof value !== 'string' || value.length % 2 !== 0 ||
             value.length > 2 * __inputLimit || /[^0-9a-f]/.test(value)) {
           throw new Error('Invalid binary file reply');
