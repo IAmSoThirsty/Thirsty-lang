@@ -389,7 +389,18 @@ def _make_fs_module() -> dict:
         *,
         confined_path: str | None = None,
         before_write: Callable[[], None] | None = None,
+        reserve_bytes: Callable[[int], None] | None = None,
     ) -> int:
+        if reserve_bytes is not None:
+            if not isinstance(data, str):
+                raise TypeError("File output requires text")
+            # Legacy writes preserve the host's encoding and newline handling.
+            # Size the canonical UTF-8 text with a bounded intermediate buffer.
+            size = sum(
+                len(data[start : start + 65_536].encode("utf-8"))
+                for start in range(0, len(data), 65_536)
+            )
+            reserve_bytes(size)
         if confined_path is not None:
             return write_canonical_file(confined_path, data, before_write=before_write)
         with open(path, "w") as f:

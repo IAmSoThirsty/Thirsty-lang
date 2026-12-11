@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal, cast
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang.execution import FILE_OUTPUT_LIMIT_ERROR, ExecutionLimits
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
 from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
 from utf.thirsty_lang.js_csv import CSV_RUNTIME
@@ -51,6 +51,11 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_TAG,
 )
 from utf.thirsty_lang.mutable_contracts import MAX_DICTIONARY_ENTRIES
+from utf.thirsty_lang.node_file_output import (
+    BUDGET_ENV,
+    FILE_OUTPUT_STOP_STATUS,
+    file_output_budget,
+)
 from utf.thirsty_lang.package_manager import content_integrity, runtime_integrity
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -780,17 +785,22 @@ def launch_verified(
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
     if context_schema is not None:
         env["THIRSTY_JS_CONTEXT_SCHEMA_HASH"] = context_schema.fingerprint()
-    if uses_stdin(expected):
-        return launch_with_stdin(
-            node,
-            code,
-            env,
-            limits.timeout_seconds,
-            max_stdin_bytes=limits.max_stdin_bytes,
-        )
-    return run_with_deadline(
-        [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
-    )
+    try:
+        with file_output_budget(limits.max_file_output_bytes) as budget:
+            env[BUDGET_ENV] = str(budget)
+            if uses_stdin(expected):
+                return launch_with_stdin(
+                    node,
+                    code,
+                    env,
+                    limits.timeout_seconds,
+                    max_stdin_bytes=limits.max_stdin_bytes,
+                )
+            return run_with_deadline(
+                [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
+            )
+    except sqlite3.Error as error:
+        raise ValueError("Node file output budget unavailable") from error
 
 
 def _verified_node(
@@ -820,8 +830,13 @@ def _verified_node(
         from utf.thirsty_lang.js_governed import previous_governed_projections
         from utf.thirsty_lang.source_diagnostics import previous_location_projection
 
-        untraced = previous_location_projection(expected)
-        projections = (untraced, *previous_governed_projections(untraced))
+        preceding = expected.replace(_FILE_OUTPUT_STOP_BRANCH, "", 1)
+        projections: list[str] = []
+        for rendered in (expected, preceding):
+            untraced = previous_location_projection(rendered)
+            projections.extend(
+                (rendered, untraced, *previous_governed_projections(untraced))
+            )
         if not previous_projection or not any(
             actual == previous.encode("utf-8") for previous in projections
         ):
@@ -856,6 +871,7 @@ def _verified_node(
         "THIRSTY_JS_MAX_STDOUT_BYTES",
         "THIRSTY_JS_MAX_COMPREHENSION_ENTRIES",
         "THIRSTY_JS_LAUNCH_BINDING",
+        BUDGET_ENV,
     }
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected
@@ -976,6 +992,12 @@ def _launch_shield(
         runtime.shutdown()
 
 
+# Share an existing generated line so preceding source-location maps still match.
+_FILE_OUTPUT_STOP_BRANCH = (
+    f" if (result.status === {FILE_OUTPUT_STOP_STATUS}) "
+    f"__stop({json.dumps(FILE_OUTPUT_LIMIT_ERROR)});"
+)
+
 _NODE_HOST = r"""
 const {spawnSync: __invoke} = require('node:child_process');
 const __python = process.env.THIRSTY_JS_PYTHON;
@@ -1069,7 +1091,7 @@ function __broker(op, fields = {}) {
 }
 function __brokerResult(op, reply, result) {
   if (result.error) __failTerminal('Governance broker unavailable');
-  if (result.status === 124) __stop('Node deadline exceeded');
+  if (result.status === 124) __stop('Node deadline exceeded');/*__FILE_OUTPUT_STOP__*/
   const message = result.stderr?.toString('utf8').trim();
   if (result.status === 2) __failTerminal(message || 'Governance denied', 2);
   if (result.status === __guestOperationFailed && reply && result.stdout?.length === 0) {
@@ -1526,5 +1548,6 @@ _NODE_HOST = (
     f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"
     f"const __dictionaryEntryLimit = {MAX_DICTIONARY_ENTRIES};\n"
     f"const __sequenceIndexMax = {sys.maxsize}n;\n"
-    f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
+    f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n"
+    + _NODE_HOST.replace("/*__FILE_OUTPUT_STOP__*/", _FILE_OUTPUT_STOP_BRANCH)
 )

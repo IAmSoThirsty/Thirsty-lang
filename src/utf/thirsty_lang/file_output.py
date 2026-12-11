@@ -268,6 +268,7 @@ def write_file_atomic(
     before_publish: Callable[[], None] | None = None,
     authorize_path: Callable[[str], None] | None = None,
     publication: PublicationBoundary | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
 ) -> int:
     """Publish staged UTF-8 and report its character count."""
     return _write_atomic(
@@ -278,6 +279,7 @@ def write_file_atomic(
         before_publish=before_publish,
         authorize_path=authorize_path,
         publication=publication,
+        reserve_bytes=reserve_bytes,
     )
 
 
@@ -290,6 +292,7 @@ def write_bytes_atomic(
     before_publish: Callable[[], None] | None = None,
     authorize_path: Callable[[str], None] | None = None,
     publication: PublicationBoundary | None = None,
+    reserve_bytes: Callable[[int], None] | None = None,
 ) -> int:
     """Publish bounded native Bytes with optional create-only semantics."""
     return _write_atomic(
@@ -301,6 +304,7 @@ def write_bytes_atomic(
         before_publish=before_publish,
         authorize_path=authorize_path,
         publication=publication,
+        reserve_bytes=reserve_bytes,
     )
 
 
@@ -313,6 +317,7 @@ def _write_atomic(
     before_publish: Callable[[], None] | None,
     authorize_path: Callable[[str], None] | None,
     publication: PublicationBoundary | None,
+    reserve_bytes: Callable[[int], None] | None,
     replace_existing: bool = True,
 ) -> int:
     parts = output_parts(path)
@@ -327,6 +332,8 @@ def _write_atomic(
         text = js_input.text_input(data)
         payload = text.encode("utf-8")
         count = len(text)
+    if reserve_bytes is not None:
+        reserve_bytes(len(payload))
     with _parent(root, parts[:-1]) as (directory, dir_fd):
         target = directory / parts[-1]
         exists = _existing_file(target, expected, dir_fd)

@@ -87,6 +87,13 @@ from utf.thirsty_lang.js_stdlib import (
     json_response,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
+from utf.thirsty_lang.node_file_output import (
+    BUDGET_ENV,
+    FILE_OUTPUT_STOP_STATUS,
+    NodeFileOutputBudgetError,
+    NodeFileOutputBudgetExceeded,
+    reserve_file_output,
+)
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
 from utf.thirsty_lang.stdout_audit import (
@@ -484,12 +491,11 @@ def _serve(
                 else:
                     limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
-                if op in {"read-bytes", READ_FILE_CHUNK}:
-                    try:
-                        input_root = Path.cwd()
-                    except OSError:
-                        print("Governed Node input read failed", file=stderr)
-                        return GUEST_OPERATION_FAILED
+                try:
+                    input_root = Path.cwd()
+                except OSError:
+                    print("Governed Node input read failed", file=stderr)
+                    return GUEST_OPERATION_FAILED
             elif op == "read-env":
                 env_key = environment_key(request["value"])
                 fallback = text_input(request["fallback"])
@@ -544,6 +550,21 @@ def _serve(
             file=stderr,
         )
         return 2
+
+    budget_value = os.environ.get(BUDGET_ENV)
+    budget_path = Path(budget_value) if budget_value is not None else None
+    if budget_path is not None and (
+        op in _FILE_WRITES or (op in READ_TARGETS and op != "read-env")
+    ):
+        # These adapters already require exact filesystem names and reject
+        # linked traversal. Protect the ledger, its journals and its directory.
+        requested = Path.cwd().joinpath(*parts)
+        private = budget_path.parent
+        if requested.is_relative_to(private) or (
+            op == "remove-entry" and private.is_relative_to(requested)
+        ):
+            print("Governance denied: host file output budget storage", file=stderr)
+            return 2
 
     with ExitStack() as resources:
         audit_db = os.environ.get("THIRSTY_JS_AUDIT_DB")
@@ -722,7 +743,7 @@ def _serve(
             try:
                 data: str | bool | list[str]
                 if op == "read-file":
-                    data = text_input(read_file(parts, limit))
+                    data = text_input(read_file(parts, limit, root=input_root))
                 elif op == "read-bytes":
                     data = read_file_bytes(parts, limit, root=input_root).hex()
                 elif op == READ_FILE_CHUNK:
@@ -750,6 +771,17 @@ def _serve(
             try:
                 if op in {"write-file", "write-bytes"}:
 
+                    def reserve_bytes(size: int) -> None:
+                        if budget_path is None:
+                            if "THIRSTY_JS_PYTHON" in os.environ:
+                                raise NodeFileOutputBudgetError(
+                                    "Node file output budget unavailable"
+                                )
+                            return
+                        before_mutation()
+                        reserve_file_output(budget_path, size)
+                        before_mutation()
+
                     @contextmanager
                     def publish_output(destination: str):
                         with PublicationDispatch(destination=destination) as dispatch:
@@ -769,6 +801,7 @@ def _serve(
                             file_text,
                             before_publish=before_mutation,
                             publication=publish_output,
+                            reserve_bytes=reserve_bytes,
                         )
                     else:
                         count = write_bytes_atomic(
@@ -777,6 +810,7 @@ def _serve(
                             root=workdir,
                             before_publish=before_mutation,
                             publication=publish_output,
+                            reserve_bytes=reserve_bytes,
                         )
                     output = str(count).encode("ascii")
                 elif op == "make-directory":
@@ -791,6 +825,12 @@ def _serve(
                     output = json.dumps(removed).encode("ascii")
             except _OutputDeadline:
                 return 124
+            except NodeFileOutputBudgetExceeded as error:
+                print(str(error), file=stderr)
+                return FILE_OUTPUT_STOP_STATUS
+            except NodeFileOutputBudgetError as error:
+                print(str(error), file=stderr)
+                return 1
             except (CapabilityDenied, PublicationIntentDenied):
                 print(f"Governance denied: {operation}", file=stderr)
                 return 2

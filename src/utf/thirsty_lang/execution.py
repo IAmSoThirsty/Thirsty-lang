@@ -17,6 +17,9 @@ class ExecutionError(RuntimeError):
     """Host execution control failure, outside guest exception handling."""
 
 
+FILE_OUTPUT_LIMIT_ERROR = "file output byte limit exceeded"
+
+
 class ExecutionBusyError(ExecutionError):
     """A different execution already owns the requested interpreter state."""
 
@@ -48,13 +51,14 @@ class ExecutionLimits:
     max_stdout_bytes: int = 1_048_576
     max_stdin_bytes: int = 1_048_576
     max_comprehension_entries: int = MAX_SEQUENCE_RESULT_UNITS
+    max_file_output_bytes: int = 16_777_216
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive Int")
-        for name in ("max_stdout_bytes", "max_stdin_bytes"):
+        for name in ("max_stdout_bytes", "max_stdin_bytes", "max_file_output_bytes"):
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value < 2**63:
                 raise ValueError(f"{name} must be a nonnegative signed 64-bit Int")
@@ -86,12 +90,14 @@ class _ExecutionRun:
         self.call_depth = 0
         self.stdout_bytes = 0
         self.stdin_bytes = 0
+        self.file_output_bytes = 0
         self.source_imports = SourceImportBudget()
         self.max_comprehension_entries = MAX_SEQUENCE_RESULT_UNITS
         self.max_steps: int | None = None
         self.max_call_depth: int | None = None
         self.max_stdout_bytes: int | None = None
         self.max_stdin_bytes: int | None = None
+        self.max_file_output_bytes: int | None = None
         self.deadline: float | None = None
         self.reason: str | None = None
         self.thread_id: int | None = get_ident()
@@ -142,6 +148,12 @@ class _ExecutionRun:
                 if self.max_stdin_bytes is not None:
                     stdin_limit = min(self.max_stdin_bytes, stdin_limit)
                 self.max_stdin_bytes = stdin_limit
+                file_output_limit = limits.max_file_output_bytes
+                if self.max_file_output_bytes is not None:
+                    file_output_limit = min(
+                        self.max_file_output_bytes, file_output_limit
+                    )
+                self.max_file_output_bytes = file_output_limit
                 self.max_comprehension_entries = min(
                     self.max_comprehension_entries, limits.max_comprehension_entries
                 )
@@ -166,6 +178,11 @@ class _ExecutionRun:
                     and self.stdin_bytes > self.max_stdin_bytes
                 ):
                     self.reason = "stdin byte limit exceeded"
+                elif (
+                    self.max_file_output_bytes is not None
+                    and self.file_output_bytes > self.max_file_output_bytes
+                ):
+                    self.reason = FILE_OUTPUT_LIMIT_ERROR
             self.check()
 
     def check_stdout(self, size: int, *, reserve: bool = False) -> None:
@@ -196,6 +213,16 @@ class _ExecutionRun:
             if self.stdin_bytes > self.max_stdin_bytes:
                 self.stop("stdin byte limit exceeded")
                 self.check()
+
+    def reserve_file_output(self, size: int) -> None:
+        with _STATE_LOCK:
+            self.check()
+            assert self.max_file_output_bytes is not None
+            total = self.file_output_bytes + size
+            if total > self.max_file_output_bytes:
+                self.stop(FILE_OUTPUT_LIMIT_ERROR)
+                self.check()
+            self.file_output_bytes = total
 
     def stop(self, reason: str):
         with _STATE_LOCK:
@@ -319,6 +346,12 @@ class ExecutionDomain:
         run = _CURRENT_RUN.get()
         assert run is not None
         run.charge_stdin(size)
+
+    def reserve_file_output(self, size: int) -> None:
+        """Charge admitted file bytes before opening or staging a destination."""
+        run = _CURRENT_RUN.get()
+        assert run is not None
+        run.reserve_file_output(size)
 
     def remaining_steps(self) -> int | None:
         """Read the current logical run's unspent step allowance."""

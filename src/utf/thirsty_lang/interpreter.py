@@ -1772,14 +1772,15 @@ class Interpreter:
                     selected = self._gate_capability(
                         __action, target, path=path, freeze_path=True
                     )
-                    if selected is None:
-                        return __fn(*args)
                     if __name == "write_file":
                         return __fn(
                             *args,
                             confined_path=selected,
                             before_write=self._execution_domain.checkpoint,
+                            reserve_bytes=self._execution_domain.reserve_file_output,
                         )
+                    if selected is None:
+                        return __fn(*args)
                     return __fn(*args, confined_path=selected)
 
                 if __is_chunk or (__is_fs and __name == "read_bytes"):
@@ -1825,6 +1826,7 @@ class Interpreter:
                         *args,
                         authorize_path=authorize_output,
                         publication=publish_output,
+                        reserve_bytes=self._execution_domain.reserve_file_output,
                     )
                 if __is_fs and __name == "mkdir":
                     from utf.thirsty_lang.file_output import missing_directories
