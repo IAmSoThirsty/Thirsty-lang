@@ -78,6 +78,16 @@ from utf.thirsty_lang.ast import (
     comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
+from utf.thirsty_lang.control_flow_instructions import (
+    BranchInstruction,
+    ControlFlowInstruction,
+    CStyleForInstruction,
+    ForEachInstruction,
+    LoopTransferInstruction,
+    MatchInstruction,
+    TimesInstruction,
+    WhileInstruction,
+)
 from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.invocation_instructions import (
@@ -2556,6 +2566,8 @@ def _emit_js_module(
             assert checked is not None
             if isinstance(stmt, Expr):
                 return checked.invocation_instruction(stmt, instruction_type)
+            if issubclass(instruction_type, ControlFlowInstruction):
+                return checked.control_flow_instruction(stmt, instruction_type)
             return checked.effect_instruction(stmt, instruction_type)
         descriptor = (
             checked.resolve_annotation(stmt, annotation)
@@ -3626,9 +3638,10 @@ def _js_stmt(
         if completion is not None:
             lines.append(f"{prefix}{remember}{binding};")
     elif isinstance(stmt, LoopControlStmt) and contracts is not None:
+        instruction = contract_for(stmt, None, instruction_type=LoopTransferInstruction)
         if loop_result is not None:
             lines.append(f"{prefix}{loop_result} = null;")
-        lines.append(f"{prefix}{stmt.operation};")
+        lines.append(f"{prefix}{instruction.operation};")
     elif isinstance(stmt, ReturnStmt):
         if not in_function:
             raise ValueError("JS target rejects top-level return")
@@ -3697,49 +3710,59 @@ def _js_stmt(
             f"{prefix}{remember}__set({emit(stmt.value)}, {emit(indexed.obj)}, {emit(indexed.index)}, '{loc}');"
         )
     elif contracts is not None and isinstance(stmt, IfStmt):
-        lines.append(f"{prefix}if (__truth({emit(stmt.condition)})) {{")
-        scoped(stmt.then_block)
-        if stmt.else_block is not None:
+        instruction = contract_for(stmt, None, instruction_type=BranchInstruction)
+        lines.append(f"{prefix}if (__truth({emit(instruction.condition)})) {{")
+        scoped(instruction.then_body)
+        if instruction.else_body is not None:
             lines.append(f"{prefix}}} else {{")
-            scoped(stmt.else_block)
+            scoped(instruction.else_body)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, MatchStmt):
-        use_payload = bool(stmt.bindings) or contract_for(
-            stmt, None, use_payload_enums=True
-        )
+        instruction = contract_for(stmt, None, instruction_type=MatchInstruction)
+        use_payload = any(
+            case.bindings is not None for case in instruction.cases
+        ) or contract_for(stmt, None, use_payload_enums=True)
         lines.append(f"{prefix}{{")
         if use_payload:
             patterns = json.dumps(
                 [
                     (
-                        label,
-                        len(stmt.bindings[label]) if label in stmt.bindings else None,
+                        case.label,
+                        len(case.bindings) if case.bindings is not None else None,
                     )
-                    for label, _ in stmt.cases
+                    for case in instruction.cases
                 ]
             )
             lines.append(
                 f"{prefix}  const [__matched, __payload] = __matchPayloadEnum("
-                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {patterns}, '{loc}');"
+                f"{emit(instruction.subject)}, {emit(instruction.constructor)}, {patterns}, '{loc}');"
             )
         else:
-            labels = json.dumps([label for label, _ in stmt.cases])
+            labels = json.dumps([case.label for case in instruction.cases])
             lines.append(
                 f"{prefix}  const __matched = __matchEnum("
-                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {labels}, '{loc}');"
+                f"{emit(instruction.subject)}, {emit(instruction.constructor)}, {labels}, '{loc}');"
             )
-        for index, (label, block) in enumerate(stmt.cases):
+        for index, case in enumerate(instruction.cases):
             branch = "if" if index == 0 else "else if"
-            lines.append(f"{prefix}  {branch} (__matched === {json.dumps(label)}) {{")
-            scoped(block, level=indent + 2, payload_names=stmt.bindings.get(label, ()))
+            lines.append(
+                f"{prefix}  {branch} (__matched === {json.dumps(case.label)}) {{"
+            )
+            scoped(
+                case.body,
+                level=indent + 2,
+                payload_names=tuple(name for name, _ in case.bindings or ()),
+            )
             lines.append(f"{prefix}  }}")
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, WhileStmt):
-        lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
+        instruction = contract_for(stmt, None, instruction_type=WhileInstruction)
+        lines.append(f"{prefix}while (__truth({emit(instruction.condition)})) {{")
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, transfer_slot=completion)
+        scoped(instruction.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, CStyleForStmt):
+        instruction = contract_for(stmt, None, instruction_type=CStyleForInstruction)
         # A JS for update runs after the guest finally blocks on continue.
         # It uses the loop-header scope, including the initializer binding.
         loop_names = dict(names or {})
@@ -3753,9 +3776,9 @@ def _js_stmt(
             "in_generator": in_generator,
         }
         lines.append(f"{prefix}{{")
-        _js_stmt(stmt.initializer, lines, indent + 1, **context)
+        _js_stmt(instruction.initializer, lines, indent + 1, **context)
         condition = _js_expression(
-            stmt.condition,
+            instruction.condition,
             loop_names,
             guarded=True,
             contracts=loop_contracts,
@@ -3763,11 +3786,13 @@ def _js_stmt(
             pure=pure,
         )
         lines.append(f"{prefix}  for (; __truth({condition}); (() => {{")
-        _js_stmt(stmt.update, lines, indent + 2, completion=completion, **context)
+        _js_stmt(
+            instruction.update, lines, indent + 2, completion=completion, **context
+        )
         lines.append(f"{prefix}  }})()) {{")
         lines.append(f"{prefix}    __step('{loc}');")
         _js_stmt_body(
-            stmt.body,
+            instruction.body,
             lines,
             indent + 2,
             completion=completion,
@@ -3776,21 +3801,23 @@ def _js_stmt(
         )
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ForStmt):
+        instruction = contract_for(stmt, None, instruction_type=ForEachInstruction)
         binding = f"__loop_{stmt.span[0]}_{stmt.span[1]}"
         lines.append(
-            f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
+            f"{prefix}for (const {binding} of __iterate({emit(instruction.iterable)}, '{loc}')) {{"
         )
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, stmt.variable.name, binding, transfer_slot=completion)
+        scoped(instruction.body, instruction.binding, binding, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, TimesStmt):
+        instruction = contract_for(stmt, None, instruction_type=TimesInstruction)
         remaining = f"__remaining_{stmt.span[0]}_{stmt.span[1]}"
-        count = f"__timesCount({emit(stmt.count)}, '{loc}')"
+        count = f"__timesCount({emit(instruction.count)}, '{loc}')"
         lines.append(
             f"{prefix}for (let {remaining} = {count}; {remaining} > 0n; --{remaining}) {{"
         )
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, transfer_slot=completion)
+        scoped(instruction.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):
         lines.append(f"{prefix}{{")

@@ -3351,6 +3351,11 @@ and constructors keep their original argument order, including named
 arguments. Both pipeline operators keep their run-time fallback when the
 stage value is not callable.
 
+Governed Node also uses checked conditions, loop operands and case bindings
+for branches, loops and enum matches. The compiler preserves branch scopes,
+iteration limits and loop transfers. An effect in a selected branch still
+requires its own runtime policy decision.
+
 `thirsty check FILE` reads the entry source and its module-scope local
 dependencies as data. It uses the portable source path rules and limits
 described above and reports diagnostics with the responsible file, line and

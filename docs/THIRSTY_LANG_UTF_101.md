@@ -500,6 +500,11 @@ Both hosts support [pipes and pipelines](GENERAL_PURPOSE_LANGUAGE.md#pipes-and-p
 The right-hand callable receives one positional argument after both operands
 evaluate in order. The call retains ordinary type, effect, and policy checks.
 
+Governed Node builds use checked conditions, loop operands and enum payload
+bindings. A `continue` still runs the C-style loop update after any enclosing
+`finally` block. Effects in the selected branch or iteration still require
+runtime authorization.
+
 M3.5 rejects duplicate parameter names with E010 in functions, lambdas, morphs,
 and methods. Runtime binders raise `TypeError` before parameter binding,
 contracts, or bodies, and initializers before field defaults. A duplicate

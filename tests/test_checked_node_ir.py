@@ -7,6 +7,15 @@ import pytest
 
 from utf.thirsty_lang import checked_ir, cli, js_host
 from utf.thirsty_lang.checked_ir import check_module_ir
+from utf.thirsty_lang.control_flow_instructions import (
+    BranchInstruction,
+    CStyleForInstruction,
+    ForEachInstruction,
+    LoopTransferInstruction,
+    MatchInstruction,
+    TimesInstruction,
+    WhileInstruction,
+)
 from utf.thirsty_lang.effect_instructions import ImportModule, ReadStdin, WriteStdout
 from utf.thirsty_lang.invocation_instructions import (
     CallInstruction,
@@ -15,6 +24,9 @@ from utf.thirsty_lang.invocation_instructions import (
 from utf.thirsty_lang.js_modules import check_source_types, compile_source_closure
 from utf.thirsty_lang.typesys import (
     AnyType,
+    BoolType,
+    ConstructorType,
+    EnumType,
     FunctionType,
     IntType,
     ModuleType,
@@ -262,4 +274,119 @@ def test_unknown_constructor_in_contract_preserves_runtime_short_circuit(
         code=code,
         output=output,
         error="Governance denied" if code else None,
+    )
+
+
+_CONTROL_FLOW = """enum Outcome { Empty, Ready(quantity: Int, label: String) }
+drink mut counter = 0
+thirsty (true) { pour "then" } hydrated { pour "else" }
+refill (counter < 1) { counter = counter + 1; break }
+refill (drink i = 0; i < 2; i = i + 1) {
+    thirsty (i == 0) { continue }
+    pour i
+}
+refill (item in [3, 4]) { pour item }
+times 2 { pour counter }
+match (Outcome.Ready(5, "ready")) as Outcome {
+    case Empty { pour "empty" }
+    case Ready(quantity, label) { pour label; pour quantity }
+}
+"""
+
+
+def _make_control_flow_ir():
+    program, errors, source = cli._parse_source(_CONTROL_FLOW)
+    assert not errors
+    return check_module_ir(program), source
+
+
+def test_checked_control_flow_records_branch_types_and_bindings():
+    module, _ = _make_control_flow_ir()
+    _, _, branch, conditional, c_style, each, times, match = module.program.stmts
+    facts = module.control_flow_instruction
+    assert isinstance(module.control_flow_instructions, MappingProxyType)
+    assert isinstance(facts(branch, BranchInstruction).condition_type, BoolType)
+    assert facts(branch, BranchInstruction).else_body is branch.else_block
+    assert isinstance(facts(conditional, WhileInstruction).condition_type, BoolType)
+    assert (
+        facts(conditional.body.statements[-1], LoopTransferInstruction).operation
+        == "break"
+    )
+    assert facts(c_style, CStyleForInstruction).initializer is c_style.initializer
+    assert facts(c_style, CStyleForInstruction).update is c_style.update
+    c_style_branch = c_style.body.statements[0]
+    assert (
+        facts(
+            c_style_branch.then_block.statements[0], LoopTransferInstruction
+        ).operation
+        == "continue"
+    )
+    iteration = facts(each, ForEachInstruction)
+    assert iteration.binding == "item"
+    assert isinstance(iteration.iterable_type, ReservoirType)
+    assert isinstance(iteration.element_type, IntType)
+    assert isinstance(facts(times, TimesInstruction).count_type, IntType)
+    match_fact = facts(match, MatchInstruction)
+    assert isinstance(match_fact.subject_type, EnumType)
+    assert isinstance(match_fact.constructor_type, ConstructorType)
+    empty, ready = match_fact.cases
+    assert empty.bindings is None
+    assert ready.bindings == (("quantity", IntType()), ("label", StringType()))
+
+
+@pytest.mark.parametrize(
+    ("statement", "kind"),
+    [
+        (2, BranchInstruction),
+        (3, WhileInstruction),
+        (4, CStyleForInstruction),
+        (5, ForEachInstruction),
+        (6, TimesInstruction),
+        (7, MatchInstruction),
+        (3, LoopTransferInstruction),
+    ],
+)
+def test_node_build_rejects_missing_checked_control_flow(monkeypatch, statement, kind):
+    module, source = _make_control_flow_ir()
+    program = module.program
+    node = program.stmts[statement]
+    if kind is LoopTransferInstruction:
+        node = node.body.statements[-1]
+    facts = dict(module.control_flow_instructions)
+    del facts[id(node)]
+    missing = replace(module, control_flow_instructions=MappingProxyType(facts))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: missing)
+
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(program, source, "when true => ALLOW\n")
+
+
+def test_governed_control_flow_uses_checked_operands(monkeypatch):
+    module, source = _make_control_flow_ir()
+    program = module.program
+    branch = program.stmts[2]
+    facts = dict(module.control_flow_instructions)
+    # Only the recorded condition changes; the parsed expression stays true.
+    facts[id(branch)] = replace(
+        module.control_flow_instruction(branch, BranchInstruction),
+        condition=replace(branch.condition, value=False),
+    )
+    modified = replace(module, control_flow_instructions=MappingProxyType(facts))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: modified)
+
+    generated = cli._compile_governed_js(program, source, "when true => ALLOW\n")
+    assert "if (__truth((__step('3:10'), false))) {" in generated
+    assert "if (__truth((__step('3:10'), true))) {" not in generated
+
+
+def test_checked_control_flow_on_both_hosts(tmp_path):
+    source, artifact, policy = compile_program(
+        tmp_path,
+        _CONTROL_FLOW,
+        'when action == "write" and target == "stdout" => ALLOW\n',
+    )
+    run_both(
+        tmp_path, source, artifact, policy, output="then\n1\n3\n4\n1\n1\nready\n5\n"
     )

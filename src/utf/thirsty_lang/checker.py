@@ -85,6 +85,17 @@ from utf.thirsty_lang.ast import (
 )
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
+from utf.thirsty_lang.control_flow_instructions import (
+    BranchInstruction,
+    ControlFlowInstruction,
+    CStyleForInstruction,
+    ForEachInstruction,
+    LoopTransferInstruction,
+    MatchCase,
+    MatchInstruction,
+    TimesInstruction,
+    WhileInstruction,
+)
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
@@ -275,6 +286,7 @@ class Checker:
         callable_effects: dict[int, EffectBound | None] | None = None,
         effect_instructions: dict[int, EffectInstruction] | None = None,
         invocation_instructions: dict[int, InvocationInstruction] | None = None,
+        control_flow_instructions: dict[int, ControlFlowInstruction] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
@@ -283,6 +295,7 @@ class Checker:
         self._callable_effects = callable_effects
         self._effect_instructions = effect_instructions
         self._invocation_instructions = invocation_instructions
+        self._control_flow_instructions = control_flow_instructions
         self._type_aliases: dict[str, TypeAlias] = {}
         self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
@@ -350,6 +363,8 @@ class Checker:
             self._effect_instructions.clear()
         if self._invocation_instructions is not None:
             self._invocation_instructions.clear()
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -637,6 +652,10 @@ class Checker:
         elif isinstance(stmt, CStyleForStmt):
             self._check_cstyle_for(stmt)
         elif isinstance(stmt, LoopControlStmt):
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = LoopTransferInstruction(
+                    stmt.operation
+                )
             return None
         elif isinstance(stmt, ForStmt):
             self._check_for_stmt(stmt)
@@ -1340,15 +1359,21 @@ class Checker:
         finally:
             self.scope = previous
 
-    def _check_condition(self, condition: Expr) -> None:
+    def _check_condition(self, condition: Expr) -> Type:
         cond_type = self._check_expr(condition)
         if not isinstance(cond_type, (BoolType, AnyType)):
             self.errors.append(
                 make_error("E024", span=condition.span, found=type_to_string(cond_type))
             )
 
+        return cond_type
+
     def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
-        self._check_condition(stmt.condition)
+        condition_type = self._check_condition(stmt.condition)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = BranchInstruction(
+                stmt.condition, condition_type, stmt.then_block, stmt.else_block
+            )
         yes, no = self._guard_facts(stmt.condition)
         incoming = self._assigned.copy()
         after_then = self._check_block(stmt.then_block, yes)
@@ -1417,10 +1442,13 @@ class Checker:
         incoming = self._assigned.copy()
         normal_assignments: set[object] | None = None
         normal_facts: GuardFacts | None = None
+        cases: list[MatchCase] = []
         for label, block in stmt.cases:
+            bindings: list[tuple[str, Type]] | None = None
             self._assigned = incoming.copy()
             self._literal_shapes.clear()
             if label in stmt.bindings:
+                bindings = []
                 names = stmt.bindings[label]
                 fields = [
                     tuple(domain.payloads.get(label, {}).values()) for domain in domains
@@ -1443,6 +1471,8 @@ class Checker:
                             and all(slot < len(payload) for payload in fields)
                             else AnyType()
                         )
+                        if self._control_flow_instructions is not None:
+                            bindings.append((name, descriptor))
                         self.scope.declare(
                             name,
                             {"type": descriptor, "is_mut": False, "kind": "payload"},
@@ -1458,6 +1488,12 @@ class Checker:
                     self.exit_scope()
             else:
                 after = self._check_block(block)
+            if self._control_flow_instructions is not None:
+                cases.append(
+                    MatchCase(
+                        label, block, tuple(bindings) if bindings is not None else None
+                    )
+                )
             if after is not None:
                 if normal_assignments is None:
                     normal_assignments = self._assigned
@@ -1468,6 +1504,10 @@ class Checker:
             normal_assignments if normal_assignments is not None else incoming
         )
         self._literal_shapes.clear()
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = MatchInstruction(
+                stmt.subject, subject, stmt.constructor, constructor, tuple(cases)
+            )
         return normal_facts
 
     def _check_spillage_stmt(self, stmt: SpillageStmt) -> GuardFacts | None:
@@ -1503,8 +1543,12 @@ class Checker:
         self._assigned.update(normal)
         return {}
 
-    def _check_while_stmt(self, stmt: WhileStmt):
-        self._check_condition(stmt.condition)
+    def _check_while_stmt(self, stmt: WhileStmt) -> None:
+        condition_type = self._check_condition(stmt.condition)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = WhileInstruction(
+                stmt.condition, condition_type, stmt.body
+            )
         yes, _ = self._guard_facts(stmt.condition)
         with self._isolated_assignments():
             self._check_block(stmt.body, yes)
@@ -1513,18 +1557,34 @@ class Checker:
         self.enter_scope()
         try:
             self._check_stmt(stmt.initializer)
-            self._check_condition(stmt.condition)
+            condition_type = self._check_condition(stmt.condition)
             yes, _ = self._guard_facts(stmt.condition)
             with self._isolated_assignments():
                 self._check_block(stmt.body, yes)
             # A continue may reach the update before any assignment in the body.
             with self._isolated_assignments(), self._under_guard(yes):
                 self._check_stmt(stmt.update)
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = CStyleForInstruction(
+                    stmt.initializer,
+                    stmt.condition,
+                    condition_type,
+                    stmt.update,
+                    stmt.body,
+                )
         finally:
             self.exit_scope()
 
-    def _check_for_stmt(self, stmt: ForStmt):
-        element_type = self._check_iteration(stmt.iterable)
+    def _check_for_stmt(self, stmt: ForStmt) -> None:
+        iterable_type, element_type = self._check_iteration(stmt.iterable)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = ForEachInstruction(
+                stmt.variable.name,
+                stmt.iterable,
+                iterable_type,
+                element_type,
+                stmt.body,
+            )
         self.enter_scope()
         self.scope.declare(
             stmt.variable.name,
@@ -1534,14 +1594,15 @@ class Checker:
             self._check_block(stmt.body)
         self.exit_scope()
 
-    def _check_iteration(self, iterable: Expr) -> Type:
+    def _check_iteration(self, iterable: Expr) -> tuple[Type, Type]:
         iterable_type = self._check_expr(iterable)
-        return _join_types(
+        element_type = _join_types(
             [
                 self._iterated_type(item, iterable)
                 for item in _alternatives(iterable_type)
             ]
         )
+        return iterable_type, element_type
 
     def _check_comprehension(
         self, expr: ReservoirComprehension | DictComprehension
@@ -1557,7 +1618,7 @@ class Checker:
                 )
 
             clause = clauses[index]
-            element_type = self._check_iteration(clause.iterable)
+            _, element_type = self._check_iteration(clause.iterable)
             self.enter_scope()
             try:
                 self.scope.declare(
@@ -1596,10 +1657,13 @@ class Checker:
             )
         return element_type
 
-    def _check_times_stmt(self, stmt: TimesStmt):
-        # The count is evaluated to an int at runtime; just resolve the
-        # expression (catches unknown identifiers) and check the body.
-        self._check_expr(stmt.count)
+    def _check_times_stmt(self, stmt: TimesStmt) -> None:
+        # The runtime validates the count; the checker records its resolved type.
+        count_type = self._check_expr(stmt.count)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = TimesInstruction(
+                stmt.count, count_type, stmt.body
+            )
         with self._isolated_assignments():
             self._check_block(stmt.body)
 
