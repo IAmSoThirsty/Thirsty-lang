@@ -27,6 +27,26 @@ program receives its verified bytes only after the Job Object accepts it.
 An effect admitted before expiry may already have produced output. Shield runs use their own supervisor
 and limits. Rebuild governed artifacts with the compiler used to launch them.
 
+### Private data calls on the governed Node host
+
+The verified launcher opens one private data broker process on the first
+request that needs a structured reply. The process handles one bounded
+frame at a time. Each frame gets a fresh policy evaluation, effect-bound
+check, and audit scope. File adapters continue to use the run's shared
+input and output budget. The launcher keeps stdout on its direct
+publication path.
+
+A recoverable data error permits another request. A terminal verdict or
+deadline closes the session. A failed transport stops execution, so a
+request with an uncertain outcome is never retried automatically. At
+ordinary exit, the launcher closes the request stream and waits for the
+broker to finish. The outer process-group or Job Object deadline also
+covers an in-flight broker request and its workers.
+
+This transport changes the verified launcher. Existing artifact bytes,
+signatures, and program source locations remain usable through the same
+artifact verification rules.
+
 ## Cumulative stdout budget
 
 Both hosts give ordinary runs 1,048,576 bytes of guest stdout by default.

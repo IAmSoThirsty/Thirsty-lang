@@ -100,3 +100,26 @@ def test_node_debugger_continue_preserves_policy_denial(project):
     result = invoke_debug(compiled, policy, commands)
     assert_result(result, 2, b"")
     assert b"governance denied" in result.stderr.lower()
+
+
+def test_node_debugger_reads_file_lines_after_continue(project):
+    (project / "events.txt").write_bytes(b"a\nb\n")
+    source = write(
+        project / "entry.thirsty",
+        'import "thirst::file_lines" as files\n'
+        'for line in files.read("events.txt", 3) {\n    pour line\n}\n',
+    )
+    policy = write(
+        project / "policy.tarl",
+        'when action == "import" and target == "thirst::file_lines" => ALLOW\n'
+        'when action == "read" and target == "thirst::file_lines.read:events.txt" => ALLOW\n'
+        + WRITE
+        + DENY,
+    )
+    compiled = build(project, source, policy)
+    before = compiled.read_bytes()
+    commands = write(project / "commands.txt", "break 2\ncontinue\ncontinue\n")
+    result = invoke_debug(compiled, policy, commands)
+    assert_result(result, 0, b"a\nb\n")
+    assert b'Paused at "entry.thirsty":2:1' in result.stderr
+    assert compiled.read_bytes() == before

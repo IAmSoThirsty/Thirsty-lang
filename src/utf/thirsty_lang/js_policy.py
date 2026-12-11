@@ -62,6 +62,7 @@ from utf.thirsty_lang.file_output import (
     write_file_atomic,
 )
 from utf.thirsty_lang.governed_values import governed_call_context
+from utf.thirsty_lang.js_broker_transport import serve_session
 from utf.thirsty_lang.js_crypto import COMPUTE as CRYPTO_COMPUTE
 from utf.thirsty_lang.js_crypto import ENTROPY_OPS, RANDOM_BYTES, UUID4, crypto_response
 from utf.thirsty_lang.js_governed import MAX_CALL_FIELDS, decode_governed_snapshot
@@ -325,7 +326,12 @@ def validate_js_policy(
 
 
 def _serve(
-    stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, *, private_json: bool = False
+    stdin: BinaryIO,
+    stdout: BinaryIO,
+    stderr: TextIO,
+    *,
+    private_json: bool = False,
+    private_session: bool = False,
 ) -> int:
     deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
 
@@ -384,6 +390,8 @@ def _serve(
                 raise ValueError("expected an effect bound array")
             bound = checked_effects(request["effects"])
         if op == "write":
+            if private_session:
+                raise ValueError("stdout requires the direct publication transport")
             keys.add("text")
         elif op in ("import", "source-import"):
             keys.add("module")
@@ -1037,6 +1045,12 @@ def _serve(
 def main() -> int:
     try:
         arguments = sys.argv[1:]
+        if arguments == ["--private-session"]:
+            return serve_session(
+                sys.stdin.buffer,
+                sys.stdout.buffer,
+                partial(_serve, private_json=True, private_session=True),
+            )
         if arguments not in ([], ["--private-json"]):
             raise ValueError("unknown Node broker mode")
         return _serve(
