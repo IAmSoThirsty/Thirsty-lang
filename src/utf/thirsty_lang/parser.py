@@ -45,6 +45,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -769,6 +770,23 @@ class Parser:
         name_token = self._expect(
             TokenType.IDENTIFIER, "E901", detail="Expected class name after 'fountain'"
         )
+        declaration = ClassDecl
+        if self._check(TokenType.IDENTIFIER) and self._peek().lexeme == "implements":
+            self._advance()
+            protocol = self._expect(
+                TokenType.IDENTIFIER,
+                "E901",
+                detail="Expected Iterable after 'implements'",
+            )
+            if protocol.lexeme != "Iterable":
+                self.errors.append(
+                    make_error(
+                        "E901",
+                        span=self._span(start),
+                        detail="Unsupported fountain protocol; expected Iterable",
+                    )
+                )
+            declaration = IterableFountainDecl
         self._expect(TokenType.LBRACE, "E901", detail="Expected '{' for class body")
         fields = []
         methods = []
@@ -802,7 +820,7 @@ class Parser:
             else:
                 self._advance()
         self._expect(TokenType.RBRACE, "E901", detail="Expected '}' to close class")
-        return ClassDecl(
+        return declaration(
             name=name_token.lexeme,
             methods=methods,
             fields=fields,

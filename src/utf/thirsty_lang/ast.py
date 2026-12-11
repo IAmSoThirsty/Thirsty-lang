@@ -495,6 +495,11 @@ class ClassDecl(Stmt):
 
 
 @dataclass
+class IterableFountainDecl(ClassDecl):
+    """A fountain explicitly implementing guest iteration."""
+
+
+@dataclass
 class TypeAliasDecl(Stmt):
     name: str
     parameters: tuple[str, ...]

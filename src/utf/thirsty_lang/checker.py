@@ -44,6 +44,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -1135,6 +1136,14 @@ class Checker:
         return valid
 
     def _check_class_decl(self, stmt: ClassDecl):
+        from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+        iterator_method = None
+        if isinstance(stmt, IterableFountainDecl):
+            try:
+                iterator_method = require_iterator_method(stmt)
+            except ValueError as error:
+                self._unsupported(stmt, str(error))
         already_hoisted = (
             stmt.name in self._hoisted
             and self.scope.bindings.get(stmt.name) is not None
@@ -1190,6 +1199,12 @@ class Checker:
                 except ValueError as error:
                     self._unsupported(method, str(error))
             self._check_function_decl(method, member_scope=members)
+            if iterator_method is not None and method is iterator_method:
+                signature = members.bindings[iterator_method.name]["type"]
+                if isinstance(signature, FunctionType) and not isinstance(
+                    signature.return_type, (UnfoldType, AnyType, ErrorType)
+                ):
+                    self._unsupported(method, "Iterable.iterate must return an Unfold")
 
     def _guard_facts(self, condition: Expr) -> tuple[GuardFacts, GuardFacts]:
         return guard_facts(condition, type_guards=self._type_guards)

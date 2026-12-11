@@ -57,6 +57,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -1187,8 +1188,42 @@ class Interpreter:
         finally:
             self.env = outer
 
+    def _iteration_source(self, value: object) -> object:
+        if not isinstance(value, FountainInstance) or not isinstance(
+            value.cls_decl, IterableFountainDecl
+        ):
+            return value
+
+        from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+        method = require_iterator_method(value.cls_decl)
+        owner = value.interpreter or self
+        bound = owner._bind_fountain_method(value, method)
+
+        def prepare() -> UnfoldValue:
+            producer = owner._invoke(bound)
+            if type(producer) is not UnfoldValue:
+                raise TypeError("Iterable.iterate must return an Unfold")
+
+            def relay(_state):
+                with managed_iteration(producer) as items:
+                    # Do not delegate close through yield from. The manager
+                    # distinguishes ordinary close from terminal abandonment.
+                    for item in items:  # noqa: UP028
+                        yield item
+
+            def open_cursor(check):
+                return GeneratorCursor(relay, owner._bind_callable, check)
+
+            return UnfoldValue(owner._bind_callable(open_cursor))
+
+        # Keep the method and receiver restrictions even when it returns
+        # an Unfold constructed earlier by a less restricted caller.
+        frame = owner._execution_frame(checked_effects(method.effects))
+        return owner._bind_callable(prepare, frames=(*value.execution_frames, frame))()
+
     def _execute_for(self, stmt: ForStmt) -> object:
-        iterable = self._evaluate(stmt.iterable)
+        iterable = self._iteration_source(self._evaluate(stmt.iterable))
         result = None
         with managed_iteration(iterable) as cursor:
             for item in cursor:
@@ -1214,7 +1249,7 @@ class Interpreter:
 
         def evaluate_clause(index: int) -> None:
             clause = clauses[index]
-            iterable = self._evaluate(clause.iterable)
+            iterable = self._iteration_source(self._evaluate(clause.iterable))
             with managed_iteration(iterable) as cursor:
                 for item in cursor:
                     self._execution_domain.checkpoint(step=True)
@@ -2263,6 +2298,10 @@ class Interpreter:
         return fn
 
     def _execute_class_decl(self, stmt: ClassDecl) -> object:
+        if isinstance(stmt, IterableFountainDecl):
+            from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+            require_iterator_method(stmt)
         declaration_env = self.env
         field_names = tuple(field[0] for field in stmt.fields)
         if len(set(field_names)) != len(field_names):
@@ -3397,7 +3436,10 @@ class Interpreter:
         return (True, "allowed", proof)
 
     def _call_user_fn(
-        self, func_decl: FunctionDecl, args: list, this_obj: object = None
+        self,
+        func_decl: FunctionDecl | GovernedFunctionDecl,
+        args: list,
+        this_obj: object = None,
     ) -> object:
         params = list(func_decl.params)
         self._require_parameter_bindings(
@@ -3751,6 +3793,27 @@ class Interpreter:
             return target.get("value")
         return None
 
+    def _bind_fountain_method(
+        self, obj: FountainInstance, method: FunctionDecl | GovernedFunctionDecl
+    ):
+        owner = obj.interpreter or self
+        parameters = owner._receiver_parameters(method.params)
+        params = method.params[len(method.params) - len(parameters) :]
+        required = len(parameters) - len(method.defaults)
+        return owner._bind_callable(
+            lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
+            frames=obj.execution_frames or (owner._execution_frame(),),
+            parameters=parameters,
+            required=required,
+            signature=partial(
+                owner._callable_signature,
+                params,
+                method.return_type,
+                obj.declaration_env,
+                required,
+            ),
+        )
+
     def _evaluate_member(self, expr: MemberAccess) -> object:
         """obj.member — read a fountain field, bind a method, or index a map."""
         obj = self._evaluate_impl(expr.obj)
@@ -3794,25 +3857,7 @@ class Interpreter:
                 return obj.fields[name]
             method = obj.methods.get(name)
             if method is not None:
-                # Bound method: the instance is bound as `this`, and the call
-                # arguments map to the method's declared params.
-                owner = obj.interpreter or self
-                parameters = owner._receiver_parameters(method.params)
-                params = method.params[len(method.params) - len(parameters) :]
-                required = len(parameters) - len(method.defaults)
-                return owner._bind_callable(
-                    lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
-                    frames=obj.execution_frames or (owner._execution_frame(),),
-                    parameters=parameters,
-                    required=required,
-                    signature=partial(
-                        owner._callable_signature,
-                        params,
-                        method.return_type,
-                        obj.declaration_env,
-                        required,
-                    ),
-                )
+                return self._bind_fountain_method(obj, method)
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
         if isinstance(obj, _SourceNamespace):
             return obj.exports.get(name)

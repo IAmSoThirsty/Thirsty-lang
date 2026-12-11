@@ -45,6 +45,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -2204,6 +2205,7 @@ def _transpile_to_js(
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
             fountains=ClassDecl in runtime_features,
+            fountain_iterables=IterableFountainDecl in runtime_features,
             combines=CombineExpr in runtime_features,
             local_sources=len(modules) > 1,
             context_schema=context_schema,
@@ -2326,6 +2328,7 @@ def _emit_js_module(
                 IfStmt,
                 ImportStmt,
                 InterfaceDecl,
+                IterableFountainDecl,
                 LambdaExpr,
                 LoopControlStmt,
                 MatchStmt,
@@ -2378,6 +2381,11 @@ def _emit_js_module(
             raise ValueError(f"JS target does not support {type(node).__name__}")
         if isinstance(node, ClassDecl):
             runtime_features.add(ClassDecl)
+            if isinstance(node, IterableFountainDecl):
+                from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+                require_iterator_method(node)
+                runtime_features.update((IterableFountainDecl, GeneratorDecl))
             field_names = [field[0] for field in node.fields]
             method_names = [method.name for method in node.methods]
             if len(set(field_names + method_names)) != len(field_names) + len(
@@ -3383,6 +3391,8 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
     ]
     entries = ", ".join(json.dumps(part) for part in (stmt.name, tag, fields, loc))
     lines.append(f"{inner}const {receiver} = __newFountain({entries});")
+    if isinstance(stmt, IterableFountainDecl):
+        lines.append(f"{inner}__iterableFountains.add({receiver});")
     call_init = None
     for slot, method in enumerate(stmt.methods):
         function = f"__method_{slot}"

@@ -1205,6 +1205,42 @@ Field names must be unique within a fountain. Annotated fields check
 assignments, including when the value is dynamic. An unset field starts at `none`.
 Use a policy-bound Node build to compile fountains.
 
+## Iterating over a fountain
+
+Declare `fountain Name implements Iterable` and implement one zero-argument `iterate` method. The method
+uses `glass` to return an `Unfold`, or `glass*` to yield items. It can declare an
+effect bound. Contract clauses require a projectable result, which a lazy
+`Unfold` does not provide. Loops and both comprehension forms call the method once
+per traversal. The receiver follows the regular fountain conventions.
+
+~~~thirsty
+fountain Countdown implements Iterable {
+    drink start: Int = 3
+
+    glass* iterate(self) -> Unfold[Int] effects [] {
+        drink mut remaining = self.start
+        refill (remaining > 0) {
+            yield remaining
+            remaining = remaining - 1
+        }
+    }
+}
+
+drink countdown = new Countdown()
+pour [number for number in countdown]
+~~~
+
+With stdout allowed, both hosts print `[3, 2, 1]`. The fountain declares the protocol
+in its header. An ordinary fountain can still use `iterate` as a named method.
+
+Each traversal calls the factory under ordinary method and receiver restrictions.
+The same restrictions, the producer's defining scope, and the consumer's
+restrictions stay active during pulls and cleanup. This applies when the method
+hands back a producer that already existed. The underlying `Unfold` keeps its item
+checks and its lazy traversal behavior. A non-`Unfold` result raises a type error
+before the consumer sees an item. An ordinary exit closes entered generator
+cleanup. A terminal governance denial or execution stop abandons it.
+
 ## Exhaustive enum dispatch
 
 Use `match (value) as EnumName` to select a branch for an enum variant:

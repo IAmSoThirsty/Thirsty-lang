@@ -452,6 +452,7 @@ def host_prelude(
     typed_unfolds: bool = False,
     generators: bool = False,
     fountains: bool = False,
+    fountain_iterables: bool = False,
     combines: bool = False,
     local_sources: bool = False,
     governed_calls: frozenset[str] | None = None,
@@ -460,7 +461,9 @@ def host_prelude(
     from utf.thirsty_lang.js_fountains import (
         FOUNTAIN_DISPLAY,
         FOUNTAIN_EQUALITY,
+        FOUNTAIN_ITERATION,
         FOUNTAIN_MEMBER,
+        ITERABLE_FOUNTAIN_RUNTIME,
         fountain_runtime,
     )
     from utf.thirsty_lang.js_governed import governed_runtime
@@ -487,6 +490,10 @@ def host_prelude(
         .replace("/*__TYPE_TEST_RUNTIME__*/", _TYPE_TEST_RUNTIME if type_tests else "")
         .replace("/*__FOUNTAIN_DISPLAY__*/", FOUNTAIN_DISPLAY if fountains else "")
         .replace("/*__FOUNTAIN_EQUALITY__*/", FOUNTAIN_EQUALITY if fountains else "")
+        .replace(
+            "/*__FOUNTAIN_ITERATION__*/",
+            FOUNTAIN_ITERATION if fountain_iterables else "",
+        )
         .replace(
             "/*__CHUNK_REPLY__*/", "op === 'read-file-chunk' || " if file_chunks else ""
         )
@@ -630,6 +637,7 @@ def host_prelude(
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
         + (fountain_runtime(callables=callables) if fountains else "")
+        + (ITERABLE_FOUNTAIN_RUNTIME if fountain_iterables else "")
         + (
             governed_runtime(
                 governed_calls, payload_enums=payload_enums, fountains=fountains
@@ -1409,7 +1417,7 @@ function __step(loc) {
 /*__GENERATOR_REQUIRE_LIVE__*/  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
-/*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
+/*__FOUNTAIN_ITERATION__*//*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;

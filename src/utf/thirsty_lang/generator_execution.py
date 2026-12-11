@@ -89,7 +89,8 @@ def generator_body(
             at(header, host._execute, node.initializer)
             yield from conditional_loop(header, node.condition, node.body, node.update)
         elif isinstance(node, ForStmt):
-            with managed_iteration(at(env, host._evaluate, node.iterable)) as cursor:
+            source = host._iteration_source(at(env, host._evaluate, node.iterable))
+            with managed_iteration(source) as cursor:
                 for item in cursor:
                     nested = env.enter_scope()
                     nested.define(node.variable.name, item, is_mut=False)

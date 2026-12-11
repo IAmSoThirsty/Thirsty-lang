@@ -10,6 +10,7 @@ from utf.thirsty_lang.ast import (
     GeneratorDecl,
     GovernedFunctionDecl,
     InterfaceDecl,
+    IterableFountainDecl,
     MorphDef,
     Program,
     StructDecl,
@@ -25,6 +26,7 @@ from utf.thirsty_lang.token import Token, TokenType
 _SYMBOL_LIMIT = 2048
 _SYMBOL_KINDS = {
     ClassDecl: 5,
+    IterableFountainDecl: 5,
     EnumDecl: 10,
     FunctionDecl: 12,
     GeneratorDecl: 12,

@@ -48,3 +48,25 @@ function __fountainMethod(nominal, name, loc) {
 /*__FOUNTAIN_CALLABLE_SIGNATURE__*/  return bound;
 }
 """
+
+FOUNTAIN_ITERATION = """  if (__iterableFountains.has(value)) value = __fountainUnfold(value, loc);
+"""
+
+ITERABLE_FOUNTAIN_RUNTIME = """const __iterableFountains = new WeakSet();
+function __fountainUnfold(value, loc) {
+  const method = __fountainMethod(__nominalValues.get(value), 'iterate', loc);
+  const prepare = () => {
+    const producer = __call(method, [], loc);
+    if (__nominalValues.get(producer)?.tag !== __unfoldTag) {
+      throw new TypeError(loc + ': Iterable.iterate must return an Unfold');
+    }
+    // Keep the factory scope for pulls and close even if this Unfold
+    // originated outside the factory and receiver.
+    return __makeGenerator(function* () {
+      for (const item of __iterate(producer, loc)) yield item;
+    });
+  };
+  const mode = __moduleModes.get(method);
+  return mode ? __inMode(mode[0], mode[1], prepare, mode[2]) : prepare();
+}
+"""

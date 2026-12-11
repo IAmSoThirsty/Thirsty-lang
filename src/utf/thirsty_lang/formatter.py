@@ -39,6 +39,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -157,7 +158,8 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         def _fmt_field(spec):
             n, t = spec[0], spec[1]
             default = spec[2] if len(spec) > 2 else None
-            line = f"{INDENT * (indent + 1)}drink {n}: {t}"
+            annotation = f": {t}" if t else ""
+            line = f"{INDENT * (indent + 1)}drink {n}{annotation}"
             if default is not None:
                 line += f" = {format_expr(default)}"
             return line
@@ -165,7 +167,10 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         fields_str = "\n".join(_fmt_field(f) for f in node.fields)
         body_parts = [p for p in [fields_str, methods] if p]
         body = "\n".join(body_parts)
-        return f"{prefix}fountain {node.name} {{\n{body}\n{prefix}}}"
+        protocol = (
+            " implements Iterable" if isinstance(node, IterableFountainDecl) else ""
+        )
+        return f"{prefix}fountain {node.name}{protocol} {{\n{body}\n{prefix}}}"
 
     elif isinstance(node, IfStmt):
         cond = format_expr(node.condition, 0)

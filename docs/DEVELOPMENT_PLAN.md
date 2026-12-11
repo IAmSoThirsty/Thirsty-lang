@@ -616,8 +616,7 @@ support and deterministic replay of live inputs remain separate work.
 [Lazy integer ranges](GENERAL_PURPOSE_LANGUAGE.md#lazy-integer-ranges) add
 a replayable iterator source for loops and both comprehension forms on the
 reference and governed Node hosts. The bounds are typed and immutable, the
-import is governed, and all advances share the execution budget. Guest-
-defined iterator protocols remain open.
+import is governed, and all advances share the execution budget.
 
 [Lazy producers](GENERAL_PURPOSE_LANGUAGE.md#lazy-producers-with-thirstiter)
 let a guest supply a step function and state to loops and comprehensions on
@@ -634,7 +633,10 @@ frames on ordinary traversal exit. A terminal denial or stop prevents the
 remaining guest finalizers from running. The reference and governed Node hosts
 support fountains, including generator methods, mutable typed fields, named
 constructor arguments, detached receivers, and TARL checks over receiver fields.
-The general iterator protocol remains open.
+The [fountain iteration protocol](GENERAL_PURPOSE_LANGUAGE.md#iterating-over-a-fountain)
+lets a guest-defined fountain supply an `Unfold` to loops and comprehensions on
+both hosts. The factory and receiver restrictions cover the entire traversal,
+including a producer created outside the fountain.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause

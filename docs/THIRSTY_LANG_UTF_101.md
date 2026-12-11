@@ -668,6 +668,11 @@ the explicit receiver name or `this`. Constructors validate supplied arguments
 before field default expressions run. Assigning a value to an annotated field
 checks the annotation. An unset field still starts at `none`.
 
+Use `fountain Name implements Iterable` to make a fountain a loop or comprehension source. Its
+zero-argument `iterate` method supplies an `Unfold`, either by yielding items or by
+returning a producer. The method and receiver restrictions stay active during
+the traversal, including when the returned producer was created elsewhere.
+
 The M3.5 checker distinguishes struct/enum constructors from their instances
 using `ConstructorType`. Aliases and collection selections retain that identity;
 known aliases can also resolve nominal instance annotations. Ordinary calls and
