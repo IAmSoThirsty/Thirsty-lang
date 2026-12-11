@@ -119,13 +119,20 @@ from utf.thirsty_lang.module_system import (
 )
 from utf.thirsty_lang.mutable_contracts import (
     MutableContracts,
+    check_dictionary_entry,
     checked_removal,
     checked_setitem,
     matches_runtime_type,
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
-from utf.thirsty_lang.sequences import get_index, get_slice, repeat_sequence, set_index
+from utf.thirsty_lang.sequences import (
+    check_sequence_concatenation,
+    get_index,
+    get_slice,
+    repeat_sequence,
+    set_index,
+)
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     check_source_text,
@@ -1307,8 +1314,10 @@ class Interpreter:
         collect: Callable[[], None],
     ) -> None:
         clauses = comprehension_clauses(expr)
+        count = 0
 
         def evaluate_clause(index: int) -> None:
+            nonlocal count
             clause = clauses[index]
             iterable = self._iteration_source(self._evaluate(clause.iterable))
             with managed_iteration(iterable) as cursor:
@@ -1323,7 +1332,9 @@ class Interpreter:
                         ):
                             continue
                         if index + 1 == len(clauses):
+                            self._execution_domain.check_comprehension_entry(count)
                             collect()
+                            count += 1
                         else:
                             evaluate_clause(index + 1)
                     finally:
@@ -1337,6 +1348,7 @@ class Interpreter:
         key = self._evaluate(key_expr)
         if key in result:
             raise ValueError(f"duplicate dictionary key: {key!r}")
+        check_dictionary_entry(result, key)
         result[key] = self._evaluate(value_expr)
 
     def _execute_times(self, stmt: TimesStmt) -> object:
@@ -3844,6 +3856,11 @@ class Interpreter:
         elif op == TokenType.GE:
             return left >= right
         elif op == TokenType.PLUS:
+            kind = type(left)
+            if kind is type(right) and (
+                kind is str or kind is list or kind is tuple or kind is bytes
+            ):
+                check_sequence_concatenation(left, right)
             return left + right
         elif op == TokenType.MINUS:
             return left - right
@@ -4057,13 +4074,16 @@ class Interpreter:
                 return left or right
         # Charge each visited element before copying it into a fresh container.
         if isinstance(left, dict) and isinstance(right, dict):
-            merged = {}
+            merged: dict[Any, Any] = {}
             for operand in (left, right):
                 for key, value in operand.items():
                     self._execution_domain.checkpoint(step=True)
+                    check_dictionary_entry(merged, key)
                     merged[key] = value
             return merged
         if isinstance(left, list) and isinstance(right, list):
+            if type(left) is list and type(right) is list:
+                check_sequence_concatenation(left, right)
             concatenated = []
             for reservoir in (left, right):
                 for value in reservoir:

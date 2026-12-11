@@ -7,7 +7,7 @@ import json
 import os
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -19,17 +19,22 @@ from utf.thirsty_lang import (
     decimal_statistics,
     decimal_value,
     grapheme_tools,
+    process_lifecycle,
     text_tools,
     time_tools,
 )
+from utf.thirsty_lang.execution import checkpoint_execution
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
+    check_dictionary_entry,
+    check_dictionary_size,
+    checked_append,
     checked_removal,
     checked_setitem,
-    checked_write,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
+from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS, RESERVOIR_MODULE
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     SourceImportLimitError,
@@ -179,7 +184,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
             "verify_hmac",
         }
     ),
-    "thirst::reservoir": frozenset({"size", "push", "pop", "get", "flood"}),
+    RESERVOIR_MODULE: frozenset({"size", "push", "pop", "get", "flood"}),
     "thirst::fs": frozenset(),
     "thirst::path": frozenset({"join", "dirname", "basename", "ext"}),
     "thirst::json": frozenset({"parse", "parse_checked", "stringify", "get", "set"}),
@@ -725,9 +730,24 @@ def _make_process_module() -> dict:
             )
         command = [executable, *argv[1:]]
         deadline = time.monotonic() + timeout
+        output = bytearray()
+
+        def remaining_time() -> float:
+            checkpoint_execution()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(
+                    command[:1], timeout, output=bytes(output)
+                )
+            return remaining
+
+        windows = sys.platform == "win32"
         creation_flags = 0
         if sys.platform == "win32":
-            creation_flags = subprocess.CREATE_NO_WINDOW
+            creation_flags = (
+                subprocess.CREATE_NO_WINDOW | process_lifecycle.WINDOWS_CREATE_SUSPENDED
+            )
+        remaining_time()
         process = subprocess.Popen(
             command,
             shell=False,
@@ -736,20 +756,18 @@ def _make_process_module() -> dict:
             stderr=subprocess.STDOUT,
             bufsize=0,
             creationflags=creation_flags,
+            start_new_session=not windows,
         )
-        output = bytearray()
         pipe = process.stdout
-        if pipe is None:
-            process.kill()
-            process.wait()
-            raise RuntimeError("Process output pipe unavailable")
+        close_job = None
         try:
+            if pipe is None:
+                raise RuntimeError("Process output pipe unavailable")
+            if sys.platform == "win32":
+                close_job = process_lifecycle.assign_windows_job(process.pid)
+                process_lifecycle.resume_windows_child(process.pid, remaining_time)
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(
-                        command[:1], timeout, output=bytes(output)
-                    )
+                remaining_time()
                 eof = False
                 available = available_bytes(pipe)
                 if available:
@@ -763,29 +781,44 @@ def _make_process_module() -> dict:
                     if chunk:
                         continue
                     eof = True
-                returncode = process.poll()
-                if returncode is not None:
+                exited = (
+                    process.poll() is not None
+                    if sys.platform == "win32"
+                    else process_lifecycle.posix_child_exited(process.pid)
+                )
+                if exited:
                     # Once the launched process exits and available bytes are
                     # drained, do not wait on inherited descendant pipe handles.
                     if not eof and available_bytes(pipe):
                         continue
                     break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(
-                        command[:1], timeout, output=bytes(output)
-                    )
-                time.sleep(min(0.005, remaining))
-            if returncode:
-                raise subprocess.CalledProcessError(
-                    returncode, command[:1], output=bytes(output)
-                )
-            return output.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                time.sleep(min(0.005, remaining_time()))
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=1)
-            pipe.close()
+            try:
+                if sys.platform == "win32":
+                    job_closed = False
+                    try:
+                        if close_job is not None:
+                            close_job()
+                            job_closed = True
+                    finally:
+                        if not job_closed and process.poll() is None:
+                            process.kill()
+                else:
+                    # Signal the group before wait() can release the leader's PID.
+                    process_lifecycle.terminate_posix_group(process.pid)
+            finally:
+                try:
+                    returncode = process.wait(timeout=1)
+                finally:
+                    if pipe is not None:
+                        pipe.close()
+        checkpoint_execution()
+        if returncode:
+            raise subprocess.CalledProcessError(
+                returncode, command[:1], output=bytes(output)
+            )
+        return output.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     def exit(code: int = 0) -> None:
         if type(code) is not int:
@@ -989,7 +1022,7 @@ def _make_collections_module() -> dict:
         return list(builtins.zip(*(sequence(value) for value in values), strict=False))
 
     def make_dict(pairs=()) -> dict:
-        result = {}
+        result: dict[Any, Any] = {}
         for pair in sequence(pairs):
             if not isinstance(pair, (list, tuple)) or len(pair) != 2:
                 raise ValueError("Dictionary entries must be key/value pairs")
@@ -997,6 +1030,7 @@ def _make_collections_module() -> dict:
             _hashable_guest(key)
             if key in result:
                 raise ValueError(f"Duplicate dictionary key: {key!r}")
+            check_dictionary_entry(result, key)
             result[key] = value
         return result
 
@@ -1013,20 +1047,27 @@ def _make_collections_module() -> dict:
         _hashable_guest(key)
         return key in mapping(value)
 
+    def copy_dictionary(source: dict) -> dict:
+        check_dictionary_size(source)
+        return dict(source)
+
     def with_item(value, key, item) -> dict:
         _hashable_guest(key)
-        result = dict(mapping(value))
+        source = mapping(value)
+        check_dictionary_entry(source, key)
+        result = copy_dictionary(source)
         result[key] = item
         return result
 
     def merge(left, right, overwrite: bool = False) -> dict:
         if type(overwrite) is not bool:
             raise TypeError("overwrite must be a Bool")
-        result = dict(mapping(left))
+        result = copy_dictionary(mapping(left))
         for key, value in mapping(right).items():
             _hashable_guest(key)
             if not overwrite and key in result:
                 raise ValueError(f"Duplicate dictionary key: {key!r}")
+            check_dictionary_entry(result, key)
             result[key] = value
         return result
 
@@ -1091,6 +1132,7 @@ def _make_collections_module() -> dict:
         for item in sequence(value):
             key = fn(item)
             _hashable_guest(key)
+            check_dictionary_entry(groups, key)
             groups.setdefault(key, []).append(item)
         return groups
 
@@ -1475,10 +1517,11 @@ def _make_sqlite_module() -> dict:
 
 
 def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict:
-    result = {}
+    result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
             raise ValueError(f"Duplicate key: {key}")
+        check_dictionary_entry(result, key)
         result[key] = value
     return result
 
@@ -1533,7 +1576,7 @@ def _make_yaml_module() -> dict:
                 parse_constant=reject_constant,
                 parse_float=finite_float,
             )
-        result = {}
+        result: dict[str, Any] = {}
         for line in s.splitlines():
             if not line.strip() or line.lstrip().startswith("#"):
                 continue
@@ -1544,6 +1587,7 @@ def _make_yaml_module() -> dict:
                 raise ValueError("Unsupported YAML key; use JSON for complex keys")
             if key in result:
                 raise ValueError(f"Duplicate key: {key}")
+            check_dictionary_entry(result, key)
             result[key] = scalar(value.strip())
         return result
 
@@ -1632,7 +1676,24 @@ def _make_toml_module() -> dict:
     """thirst::toml — Standard TOML parsing and strict serialization."""
     import tomllib
 
-    return {"parse": tomllib.loads, "dump": dump_toml}
+    def parse(s: str, *, parse_float: Callable[[str], Any] = float) -> dict:
+        result = tomllib.loads(s, parse_float=parse_float)
+        # Visit nested tables and arrays without copying the decoded tree.
+        pending: list[Iterator[object]] = [iter((result,))]
+        while pending:
+            try:
+                value = next(pending[-1])
+            except StopIteration:
+                pending.pop()
+                continue
+            if type(value) is dict:
+                check_dictionary_size(value)
+                pending.append(iter(value.values()))
+            elif type(value) is list:
+                pending.append(iter(value))
+        return result
+
+    return {"parse": parse, "dump": dump_toml}
 
 
 # ============================================================
@@ -1652,7 +1713,7 @@ STDLIB_MODULES = {
     },
     "thirst::time": _make_time_module,
     "thirst::crypto": _make_crypto_module,
-    "thirst::reservoir": _make_reservoir_module,
+    RESERVOIR_MODULE: _make_reservoir_module,
     "thirst::fs": _make_fs_module,
     FILE_CHUNKS_MODULE: lambda: {"read": read_chunk},
     "thirst::path": _make_path_module,
@@ -1683,14 +1744,13 @@ STDLIB_MODULES = {
 def _list_push(values: list, value: object) -> int:
     if not isinstance(values, list):
         raise TypeError("push requires a list")
-    checked_write(values, None, value, lambda: values.append(value))
-    return len(values)
+    return checked_append(values, value, max_items=MAX_SEQUENCE_RESULT_UNITS)
 
 
 def _list_pop(values: list) -> object:
     if not isinstance(values, list):
         raise TypeError("pop requires a list")
-    return values.pop() if values else None
+    return checked_removal(values, lambda: values.pop() if values else None)
 
 
 def _list_flood(values: list, value: object) -> list:

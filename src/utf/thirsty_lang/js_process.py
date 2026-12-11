@@ -14,6 +14,11 @@ from typing import IO
 
 from utf.thirsty_lang.execution import ExecutionError
 
+if sys.platform == "win32":
+    from utf.thirsty_lang.process_lifecycle import (
+        assign_windows_job as _assign_windows_job,
+    )
+
 
 def _send_program(pipe: IO[bytes], code: bytes) -> None:
     with suppress(BrokenPipeError), pipe:
@@ -134,74 +139,3 @@ if sys.platform != "win32":
                 return True
             sleep(min(remaining, 0.01))
         return False
-
-
-if sys.platform == "win32":
-    import ctypes as c
-    from ctypes import wintypes as w
-
-    class _BasicLimits(c.Structure):
-        _fields_ = [
-            ("PerProcessUserTimeLimit", c.c_longlong),
-            ("PerJobUserTimeLimit", c.c_longlong),
-            ("LimitFlags", w.DWORD),
-            ("MinimumWorkingSetSize", c.c_size_t),
-            ("MaximumWorkingSetSize", c.c_size_t),
-            ("ActiveProcessLimit", w.DWORD),
-            ("Affinity", c.c_size_t),
-            ("PriorityClass", w.DWORD),
-            ("SchedulingClass", w.DWORD),
-        ]
-
-    class _ExtendedLimits(c.Structure):
-        _fields_ = [
-            ("BasicLimitInformation", _BasicLimits),
-            ("IoInfo", c.c_ulonglong * 6),
-            ("ProcessMemoryLimit", c.c_size_t),
-            ("JobMemoryLimit", c.c_size_t),
-            ("PeakProcessMemoryUsed", c.c_size_t),
-            ("PeakJobMemoryUsed", c.c_size_t),
-        ]
-
-    def _assign_windows_job(pid: int):
-        api = c.WinDLL("kernel32", use_last_error=True)
-        api.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
-        api.CreateJobObjectW.restype = w.HANDLE
-        api.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
-        api.SetInformationJobObject.restype = w.BOOL
-        api.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-        api.OpenProcess.restype = w.HANDLE
-        api.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
-        api.AssignProcessToJobObject.restype = w.BOOL
-        api.CloseHandle.argtypes = [w.HANDLE]
-        api.CloseHandle.restype = w.BOOL
-
-        job = api.CreateJobObjectW(None, None)
-        if not job:
-            raise c.WinError(c.get_last_error())
-        try:
-            limits = _ExtendedLimits()
-            limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
-            if not api.SetInformationJobObject(
-                job, 9, c.byref(limits), c.sizeof(limits)
-            ):
-                raise c.WinError(c.get_last_error())
-            child = api.OpenProcess(
-                0x0100 | 0x0001, False, pid
-            )  # SET_QUOTA | TERMINATE
-            if not child:
-                raise c.WinError(c.get_last_error())
-            try:
-                if not api.AssignProcessToJobObject(job, child):
-                    raise c.WinError(c.get_last_error())
-            finally:
-                api.CloseHandle(child)
-        except BaseException:
-            api.CloseHandle(job)
-            raise
-
-        def close() -> None:
-            if not api.CloseHandle(job):
-                raise c.WinError(c.get_last_error())
-
-        return close

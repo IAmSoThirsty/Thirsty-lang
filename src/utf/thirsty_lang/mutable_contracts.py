@@ -31,6 +31,7 @@ from utf.thirsty_lang.typesys import (
     GenericType,
     InterfaceType,
     IntType,
+    PositionalTupleType,
     QuenchedType,
     RangeType,
     ReservoirType,
@@ -53,6 +54,7 @@ _ACTIVE: ContextVar["MutableContracts | None"] = ContextVar(
 _MAX_DEPTH = 64
 _MAX_VISITS = 100_000
 _MAX_RETAINED = 65_536
+MAX_DICTIONARY_ENTRIES = 1_000_000
 
 
 def _refine(old: Type, new: Type) -> Type:
@@ -66,7 +68,20 @@ def _refine(old: Type, new: Type) -> Type:
     if isinstance(old, QuenchedType) and isinstance(new, QuenchedType):
         return QuenchedType(_refine(old.inner_type, new.inner_type))
     if isinstance(old, TupleType) and isinstance(new, TupleType):
-        return TupleType(_refine(old.item_type, new.item_type))
+        if type(old) is TupleType and type(new) is TupleType:
+            return TupleType(_refine(old.item_type, new.item_type))
+        if (
+            isinstance(old, PositionalTupleType)
+            and isinstance(new, PositionalTupleType)
+            and len(old.type_args) == len(new.type_args)
+        ):
+            return PositionalTupleType(
+                [
+                    _refine(a, b)
+                    for a, b in zip(old.type_args, new.type_args, strict=True)
+                ]
+            )
+        raise TypeError(f"incompatible writable contracts {old} and {new}")
     if isinstance(old, UnfoldType) and isinstance(new, UnfoldType):
         return UnfoldType(_refine(old.item_type, new.item_type))
     if isinstance(old, ResultType) and isinstance(new, ResultType):
@@ -257,7 +272,14 @@ class MutableContracts:
             if isinstance(expected, TupleType):
                 if type(value) is not tuple:
                     raise TypeError(f"typed value requires {expected}")
-                if not isinstance(expected.item_type, AnyType):
+                if isinstance(expected, PositionalTupleType):
+                    if len(value) != len(expected.type_args):
+                        raise TypeError(f"typed value requires {expected}")
+                    for member, item_type in zip(
+                        value, expected.type_args, strict=True
+                    ):
+                        visit(member, item_type, depth + 1)
+                elif not isinstance(expected.item_type, AnyType):
                     for member in value:
                         visit(member, expected.item_type, depth + 1)
                 return
@@ -365,8 +387,9 @@ class MutableContracts:
 
 
 def checked_removal(target: Any, mutation: Callable[[], Any]) -> Any:
-    registry = _ACTIVE.get()
-    return mutation() if registry is None else registry.remove(target, mutation)
+    with _GRAPH_LOCK:
+        registry = _ACTIVE.get()
+        return mutation() if registry is None else registry.remove(target, mutation)
 
 
 def checked_unfold_item(producer: UnfoldValue, item: object) -> None:
@@ -385,8 +408,32 @@ def checked_write(
         registry.write(target, key, value, mutation)
 
 
+def checked_append(target: list[Any], value: Any, *, max_items: int) -> int:
+    """Check capacity and the writable contract in the same mutation scope."""
+    with _GRAPH_LOCK:
+        if list.__len__(target) >= max_items:
+            raise ValueError("Sequence resource limit exceeded")
+        checked_write(target, None, value, lambda: target.append(value))
+        return len(target)
+
+
+def check_dictionary_entry(target: dict[Any, Any], key: Any) -> None:
+    """Allow replacement without reserving capacity for a new entry."""
+    if len(target) >= MAX_DICTIONARY_ENTRIES and key not in target:
+        raise ValueError("Dictionary entry limit exceeded")
+
+
+def check_dictionary_size(target: dict[Any, Any]) -> None:
+    """Reject an oversized decoded or copied dictionary before exposing it."""
+    if len(target) > MAX_DICTIONARY_ENTRIES:
+        raise ValueError("Dictionary entry limit exceeded")
+
+
 def checked_setitem(target: Any, key: Any, value: Any) -> None:
     def assign():
+        if type(target) is dict:
+            check_dictionary_entry(target, key)
         target[key] = value
 
-    checked_write(target, key, value, assign)
+    with _GRAPH_LOCK:
+        checked_write(target, key, value, assign)

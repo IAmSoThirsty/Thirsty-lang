@@ -21,6 +21,7 @@ from utf.thirsty_lang.js_time import TIME_RUNTIME
 from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
 from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
+from utf.thirsty_lang.sequences import RESERVOIR_MODULE
 from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
 from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
@@ -41,6 +42,7 @@ NODE_MODULES = (
     BINARY_MODULE,
     PATH_MODULE,
     RANGE_MODULE,
+    RESERVOIR_MODULE,
     UNFOLD_MODULE,
     "thirst::collections",
     "thirst::json",
@@ -347,6 +349,7 @@ function __collections() {
         if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
         const key = __stringKey(pair[0], 'dict');
         if (result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
+        __checkDictionaryEntry(result, key);
         result.set(key, pair[1]);
       }
       return result;
@@ -369,7 +372,10 @@ function __collections() {
       const result = new Map();
       __transform(fn, values, (key, value) => {
         __stringKey(key, 'group_by');
-        if (!result.has(key)) result.set(key, []);
+        if (!result.has(key)) {
+          __checkDictionaryEntry(result, key);
+          result.set(key, []);
+        }
         result.get(key).push(value);
       });
       return result;
@@ -694,6 +700,37 @@ function __importStdlib(module) {
   return __stdlib.get(module)();
 }
 """
+)
+
+
+# Register only when compiled source imports the reservoir namespace.
+RESERVOIR_RUNTIME = (
+    r"""
+function __reservoirModule() {
+  return new Map([
+    ['size', __stdlibFunction(list => {
+      if (!Array.isArray(list)) throw new TypeError('reservoir.size requires a list');
+      return BigInt(list.length);
+    }, 1)],
+    ['push', __push],
+    ['pop', __stdlibFunction(list => {
+      if (!Array.isArray(list)) throw new TypeError('pop requires a list');
+      return list.length ? list.pop() : null;
+    }, 1)],
+    ['get', __stdlibFunction((list, index) => {
+      if (!Array.isArray(list) || typeof index !== 'bigint') {
+        throw new TypeError('reservoir.get requires a list and integer index');
+      }
+      return index >= 0n && index < BigInt(list.length) ? list[Number(index)] : null;
+    }, 2)],
+    ['flood', __stdlibFunction((list, value) => {
+      __push(list, value);
+      return list;
+    }, 2)],
+  ]);
+}
+"""
+    + f"__stdlib.set({json.dumps(RESERVOIR_MODULE)}, __reservoirModule);\n"
 )
 
 

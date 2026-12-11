@@ -76,6 +76,105 @@ third record. With a limit of nine, the empty third record also fits.
 Rebuild existing Node artifacts to adopt this runtime change. Shield runs
 continue to use their signed one-use output grants and reject this flag.
 
+## Cumulative stdin budget
+
+An ordinary run starts with 1,048,576 bytes of input allowance. Use
+`--max-stdin-bytes N` with `thirsty run` or `thirsty run-js` to choose a
+nonnegative limit. Each `sip` still needs its own TARL admission. The allowance
+is shared across imported calls and, on the reference host, across joined
+interpreters and cascades for the lifetime of the run. A fresh run starts
+with a fresh allowance.
+
+For redirected byte streams, the limit counts every consumed byte, including
+LF, both bytes of CRLF, and bytes from malformed UTF-8 or oversized lines.
+A line that ends within the allowance can be returned. When a read needs
+another byte with the allowance spent, the run stops with exit status 1.
+A partial line remains unavailable to the guest, and its unread suffix stays
+in the stream. This rule also applies when checking for EOF after an
+unterminated line that consumed the last available byte. EOF itself consumes
+zero bytes. A zero-byte allowance permits no input read after admission.
+
+Reference interactive and embedded text adapters supply a complete line.
+They are checked before invocation when the allowance is zero, and the
+returned UTF-8 text plus one canonical LF is charged before the guest sees
+the result. Host-side buffering and cancellation remain properties of the
+adapter. The Node launcher meters verified artifacts at the read boundary
+without changing their signed JavaScript bytes. Shield modules reject the
+ordinary input budget option.
+
+## Sequence result limits
+
+Native sequence repetition and concatenation share a ceiling of 1,000,000
+result units per operation on the reference and Node hosts. One unit means
+one UTF-16 code unit for String, one slot for a reservoir or tuple, and
+one byte for Bytes. A supplementary Unicode character uses two UTF-16 units
+even though `length` reports one code point.
+
+The `+` operator checks the combined size before allocating a result.
+`combine` applies the same check when joining two reservoirs. A failed check
+raises a recoverable error and leaves the inputs intact. An accepted result
+retains the existing shallow element identity. Numeric addition uses its
+existing arithmetic rules.
+
+Builtin `push` and the `thirst::reservoir` append operations also enforce the
+one-million-element ceiling on an existing reservoir. The capacity check and
+the typed write happen within the same mutation scope. A successful `pop`
+releases one slot for future growth.
+
+These bounds apply to the named operations. A run can retain multiple
+results, and the hosts do not use this ceiling as a process memory quota.
+Rebuild ordinary governed JavaScript artifacts with the compiler used by the
+launcher. Deliver rebuilt signed artifacts through the configured signing and
+approval workflow. The existing shield compiler output retains its versioned
+format.
+
+## Dictionary capacity
+
+A native guest dictionary can hold up to 1,000,000 distinct keys. At
+capacity, replacing an existing key still works. Adding a key through
+subscript or member assignment or `thirst::json.set` raises a recoverable
+error before the dictionary or any writable contract is changed. These
+assignments preserve their existing value and target evaluation order.
+
+The ceiling also applies to dictionary literals and comprehensions,
+dictionary `combine`, and the collection library's dictionary construction
+and grouping. Reference collection copies and merges obey the same ceiling.
+Where a dictionary builder rejects duplicate keys, that rule still applies.
+A failed builder leaves any destination assignment unperformed.
+
+Reference JSON and YAML decoders check each mapping as it is built.
+The TOML adapter validates every decoded table, including tables nested
+inside arrays, before returning the document. The TOML parse itself runs
+before that validation.
+
+Ordinary governed JavaScript artifacts require a rebuild with the compiler
+used by the launcher. Re-sign rebuilt artifacts where signatures are used.
+The shield artifact format is unchanged.
+
+## Comprehension entry limits
+
+The reference and governed Node hosts allow up to 1,000,000 entries in each
+reservoir or dictionary comprehension. Set `--max-comprehension-entries N` to
+choose a lower ceiling for `thirsty run`, `thirsty run-js`, or `thirsty repl`.
+The value must be an integer from zero through 1,000,000. An embedded
+reference interpreter can set `ExecutionLimits(max_comprehension_entries=N)`.
+
+Each comprehension starts with an empty result and inherits the host limit.
+In the reference runtime, joined interpreter domains can tighten the limit
+for subsequent entries. Clauses still evaluate their iterables and filters
+in order, and a skipped row uses no capacity. A qualifying row beyond the
+limit raises a recoverable error before evaluating its reservoir projection
+or either dictionary projection. Within capacity, dictionary keys are
+validated and checked for duplicates before their values are evaluated.
+
+A failed comprehension leaves its destination assignment unperformed.
+Iterator cleanup follows the ordinary error path. Effects that already ran
+in earlier rows, iterables, or filters can remain visible. A zero limit
+allows empty comprehensions. Shield modules reject this ordinary limit option.
+
+Rebuild and, where used, re-sign ordinary JavaScript artifacts containing
+comprehensions with the compiler used by the launcher.
+
 ## Host API and default limits
 
 The reference interpreter accepts one additional keyword-only option:
@@ -98,6 +197,8 @@ Interpreter(
 | `timeout_seconds` | `30.0` | Exact Python `int` or `float`, positive and finite, representable by the timer calculation |
 | `max_call_depth` | `64` | Exact Python `int`, greater than zero |
 | `max_stdout_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_stdin_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through 1,000,000 |
 
 `ExecutionLimits` is an immutable dataclass. Booleans, numeric subclasses,
 nonpositive values, infinite or NaN deadlines, and unrepresentable integer
@@ -344,7 +445,8 @@ separate: retaining lexical names does not remove caller restrictions.
 ## CLI and REPL behavior
 
 `thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
-`--max-stdout-bytes`, and `--max-call-depth`. Omitted values use the defaults
+`--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`, and
+`--max-comprehension-entries`. Omitted values use the defaults
 above. Invalid values fail
 before interpreter/runtime/archive acquisition. `--unsafe-core` does not disable
 these limits.
@@ -373,6 +475,14 @@ second module header also requires a cleared session.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.
+- The reference `thirst::process.run` adapter checks logical cancellation and
+  the run deadline before spawning and while polling child output. It uses a
+  private Job Object on Windows and a new process group on POSIX. Windows starts
+  the executable suspended and resumes it only after successful job assignment.
+  POSIX observes the group leader's exit without reaping it first. Every outcome
+  terminates the owned job or signals the process group before reaping the direct
+  child. Processes outside the group and aggregate resource quotas require a
+  separate isolation boundary.
 - Foreign callbacks and blocking I/O are cooperative boundaries. Cancellation
   does not terminate arbitrary Python, interrupt every OS call, or stop work
   independently created by a host callback.

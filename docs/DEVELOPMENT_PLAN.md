@@ -434,7 +434,7 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |
 | M2: usable data/application foundation | M1; collections, dictionary literals, enums/structs, binary/text conversion, real bounded network, practical application example | End-to-end .thirsty programs, malformed data controls, capability denial before effect, cleanup on failures |
 | M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, diagnostics and debugger | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
-| M4: one complete portable execution target | M3; governed Node lowers runtime contracts, declared effect bounds, and typed instructions for console I/O, imports, calls, constructors, pipelines, branches, enum matches, loops, returns, yields, throws, recovery, variable declarations, writes, unary and binary operators, eager combinations, guarded expressions, type tests, member access, indexing, slicing and comprehension clauses and projections from checked module facts. Named fountain annotations enforce declaration identity on both hosts. Broader instruction-level typed/effect-aware IR, resource accounting, cancellation, scheduler ownership and deterministic teardown remain open. Ordinary governed Node runs have host-selected step, call-depth and elapsed-time limits. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
+| M4: one complete portable execution target | M3; governed Node lowers runtime contracts, declared effect bounds, and typed instructions for console I/O, imports, calls, constructors, pipelines, branches, enum matches, loops, returns, yields, throws, recovery, variable declarations, writes, unary and binary operators, eager combinations, guarded expressions, type tests, member access, indexing, slicing, comprehension clauses and projections, reservoir and dictionary literals, Result and quenched construction, and condense expressions from checked module facts. Named fountain annotations enforce declaration identity on both hosts. Broader instruction-level typed/effect-aware IR, resource accounting, cancellation, scheduler ownership and deterministic teardown remain open. Ordinary governed Node runs have host-selected step, call-depth and elapsed-time limits. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
 | M5: practical standard library and interoperability | M3-M4; paths and atomic I/O, decimal/statistics/date/time, async streams, TLS/DNS, serialization schemas, constrained Python/FFI adapter | Real integration fixtures; permission and error tests; defined ownership/encoding/cancellation across every foreign boundary |
 | M6: distribution and ecosystem | M4-M5; package identity, artifact signatures, resolver constraints, transitive lock graph, isolated dependency builds, language server and documentation tooling | Reproducible clean installation, offline locked operation, malicious package tests, upgrade/rollback compatibility corpus |
 | M7: sustained usefulness | M2 onward; CLI automation, report processing, small local services, database programs and package consumers | Maintained applications; published reproducible benchmarks with workload/hardware/version data; compatibility policy |
@@ -452,6 +452,12 @@ M3 also includes explicit [interface implementations](GENERAL_PURPOSE_LANGUAGE.m
 on the reference and governed Node hosts. Calls check arguments and results
 and retain caller, construction, and defining effect restrictions. The C10
 rejection describes the earlier parser-only interface form.
+
+M3 includes exact positional tuple annotations on the reference and governed
+Node hosts. Tuple length and member contracts are enforced through dynamic
+bindings and nested writable collections. Known indices retain their slot's
+type, and statically known tuple operations retain positions within the
+annotation bound.
 
 There is no invented completion date or performance claim. Each milestone is
 split into independently reviewable increments. New failures become entries in
@@ -660,7 +666,9 @@ unadmitted pipe bytes unread, including after an earlier allowed line.
 Both launchers can interrupt a blocked pipe read at the run deadline, even
 when another reader took the available input. The reference launcher bounds
 each admitted reader by the remaining step allowance and reaps it when the
-run stops.
+run stops. Both launchers can enforce a
+[cumulative stdin byte allowance](EXECUTION_CONTROL.md#cumulative-stdin-budget)
+across imported calls, without consuming any byte beyond that allowance.
 
 The reference and governed Node hosts can validate incoming JSON against an
 explicit structural schema before returning the decoded data. The same validator
@@ -737,7 +745,9 @@ under live authority. OS worker isolation remains open.
 4. **Resource effects and bounded evaluation.** Shadow sampling now has real AST
    budgets. Extend CPU/memory/output/network/time budgets to the runtime, ensure
    cancellation reaches blocking adapters, and use OS isolation for hostile code.
-   AST estimates and host threads are not a process sandbox.
+   Native repetition and concatenation now share a pre-allocation sequence
+   result limit on both hosts. AST estimates and host threads are not a
+   process sandbox.
 5. **Typed data provenance and units.** Add validated data types, units, schema
    versions, and explicit conversions useful in ordinary applications. Reject
    implicit narrowing, ambiguous encodings, and invalid numeric values at trust
@@ -791,7 +801,7 @@ the caller's control.
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
 | Filtering and projection required temporary loops or standard-library callbacks | Reservoir and dictionary comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
-| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Lambda inference, source callable annotations, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
+| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda inference, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |

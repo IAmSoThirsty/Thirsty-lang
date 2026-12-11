@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import traceback
+from collections.abc import Iterable
 from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
@@ -97,12 +98,17 @@ from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
 from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
+    CondenseInstruction,
     DictComprehensionInstruction,
+    DictLiteralInstruction,
     ExpressionInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
+    QuenchedLiteralInstruction,
     ReservoirComprehensionInstruction,
+    ReservoirLiteralInstruction,
+    ResultLiteralInstruction,
     SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
@@ -112,7 +118,7 @@ from utf.thirsty_lang.invocation_instructions import (
     PipelineInstruction,
 )
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
-from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
+from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS, RESERVOIR_MODULE
 from utf.thirsty_lang.shield_profile import (
     ShieldBody,
     checked_body,
@@ -172,6 +178,16 @@ def _add_execution_limit_options(parser, *, node=False):
         type=int,
         help="Maximum canonical UTF-8 bytes of guest stdout per run (default: 1048576)",
     )
+    parser.add_argument(
+        "--max-stdin-bytes",
+        type=int,
+        help="Maximum bytes of guest stdin per run (default: 1048576)",
+    )
+    parser.add_argument(
+        "--max-comprehension-entries",
+        type=int,
+        help=f"Maximum entries per comprehension (default: {MAX_SEQUENCE_RESULT_UNITS})",
+    )
 
 
 def _execution_limits(args):
@@ -182,6 +198,8 @@ def _execution_limits(args):
             "timeout_seconds",
             "max_call_depth",
             "max_stdout_bytes",
+            "max_stdin_bytes",
+            "max_comprehension_entries",
         )
         if (value := getattr(args, name, None)) is not None
     }
@@ -1035,6 +1053,8 @@ result
                 "timeout_seconds",
                 "max_call_depth",
                 "max_stdout_bytes",
+                "max_stdin_bytes",
+                "max_comprehension_entries",
                 "policy",
                 "context_schema",
                 "authority",
@@ -1100,8 +1120,15 @@ result
         sys.exit(1)
 
     shield = module_shield(ast)
-    if shield is not None and getattr(args, "max_stdout_bytes", None) is not None:
-        raise ValueError("--max-stdout-bytes requires a non-shield module")
+    if shield is not None:
+        for name in (
+            "max_stdout_bytes",
+            "max_stdin_bytes",
+            "max_comprehension_entries",
+        ):
+            if getattr(args, name, None) is not None:
+                option = name.replace("_", "-")
+                raise ValueError(f"--{option} requires a non-shield module")
     if run_id is not None and shield is None:
         print(
             "Governance denied: --shield-run-id requires a shield module",
@@ -1795,6 +1822,8 @@ def cmd_run_js(args):
                 "max_call_depth",
                 "timeout_seconds",
                 "max_stdout_bytes",
+                "max_stdin_bytes",
+                "max_comprehension_entries",
             )
         ):
             raise ValueError(
@@ -2134,7 +2163,12 @@ def _transpile_to_js(
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
-    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
+    from utf.thirsty_lang.typesys import (
+        BytesType,
+        PositionalTupleType,
+        TupleType,
+        UnfoldType,
+    )
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -2273,10 +2307,12 @@ def _transpile_to_js(
             interfaces=interfaces,
             crypto=CRYPTO_MODULE in imported_paths,
             tuple_contracts=TupleType in runtime_features,
+            positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
+            reservoirs=RESERVOIR_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
             binary=BINARY_MODULE in imported_paths,
             enum_matches=MatchStmt in runtime_features,
@@ -2416,6 +2452,7 @@ def _emit_js_module(
     from utf.thirsty_lang.typesys import (
         BytesType,
         FountainType,
+        PositionalTupleType,
         TupleType,
         Type,
         UnfoldType,
@@ -2702,6 +2739,8 @@ def _emit_js_module(
                     runtime_features.add(UnfoldType)
                 if part[0] == "Tuple":
                     runtime_features.add(TupleType)
+                elif part[0] == "TupleShape":
+                    runtime_features.add(PositionalTupleType)
                 pending.extend(part[1:])
         if isinstance(stmt, TypeTestInstruction):
             readiness = None
@@ -2827,9 +2866,9 @@ def _emit_js_exports(ast, lines):
     lines.append(f"return __sourceNamespace([{entries}]);")
 
 
-_JS_PRIMITIVES = (
+_JS_PRIMITIVES_TEMPLATE = (
     """'use strict';
-const __repeatSequenceLimit = /*__REPEAT_SEQUENCE_LIMIT__*/;
+const __repeatSequenceLimit = /*__SEQUENCE_RESULT_LIMIT__*/;
 const __repeatIndexMax = /*__REPEAT_INDEX_MAX__*/;
 const __immutableSequences = new WeakMap();
 const __nominalValues = new WeakMap();
@@ -2933,7 +2972,7 @@ function __neg(v) {
   if (!['number', 'bigint'].includes(typeof v)) throw new Error('Numeric operand required');
   return -v;
 }
-function __binary(op, a, b) {
+/*__CONCAT_HELPER__*/function __binary(op, a, b) {
   const boolA = typeof a === 'boolean', boolB = typeof b === 'boolean';
   if (op === '==' || op === '!=') {
     if (a === null || b === null) return op === '==' ? a === b : a !== b;
@@ -2944,8 +2983,8 @@ function __binary(op, a, b) {
   if (__decimalValues.has(a) || __decimalValues.has(b)) return __decimalBinary(op, a, b);
   const left = __immutableSequences.get(a), right = __immutableSequences.get(b);
   if (left || right) return __immutableBinary(op, a, b, left, right);
-  if (op === '+' && typeof a === 'string' && typeof b === 'string') return a + b;
-  if (op === '+' && Array.isArray(a) && Array.isArray(b)) return a.concat(b);
+  if (op === '+' && typeof a === 'string' && typeof b === 'string') /*__CONCAT_BEFORE__*/return a + b;/*__CONCAT_AFTER__*/
+  if (op === '+' && Array.isArray(a) && Array.isArray(b)) /*__CONCAT_BEFORE__*/return a.concat(b);/*__CONCAT_AFTER__*/
   if (op === '*' && (typeof a === 'string' || Array.isArray(a))) {
     if (typeof b !== 'bigint') throw new Error('Sequence repeat count must be Int');
     if (b < -__repeatIndexMax - 1n || b > __repeatIndexMax) {
@@ -3003,10 +3042,36 @@ function __binary(op, a, b) {
   }
   throw new Error('Unsupported operator');
 }
-""".replace("/*__REPEAT_SEQUENCE_LIMIT__*/", str(MAX_REPEATED_SEQUENCE_UNITS)).replace(
-        "/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n"
-    )
+""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n")
     + DECIMAL_RUNTIME
+)
+
+_JS_PRIMITIVES = (
+    _JS_PRIMITIVES_TEMPLATE.replace(
+        "/*__SEQUENCE_RESULT_LIMIT__*/", str(MAX_SEQUENCE_RESULT_UNITS)
+    )
+    .replace(
+        "/*__CONCAT_HELPER__*/",
+        """function __checkSequenceConcatenation(left, right) {
+  if (left + right > __repeatSequenceLimit) {
+    throw new RangeError('Sequence concatenation resource limit exceeded');
+  }
+}
+""",
+    )
+    .replace(
+        "/*__CONCAT_BEFORE__*/",
+        "{\n    __checkSequenceConcatenation(a.length, b.length);\n    ",
+    )
+    .replace("/*__CONCAT_AFTER__*/", "\n  }")
+)
+
+# The shield v1 compiler must reproduce its previously signed artifact bytes.
+_JS_SHIELD_PRIMITIVES = (
+    _JS_PRIMITIVES_TEMPLATE.replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
+    .replace("/*__CONCAT_HELPER__*/", "")
+    .replace("/*__CONCAT_BEFORE__*/", "")
+    .replace("/*__CONCAT_AFTER__*/", "")
 )
 
 
@@ -3022,7 +3087,7 @@ def _shield_javascript(
     digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
     lines = [
         f"// Shield stdout v1 policy SHA-256: {digest}",
-        _JS_PRIMITIVES,
+        _JS_SHIELD_PRIMITIVES,
         shield_channel(
             release=bool(body.releases),
             report=bool(body.reports),
@@ -3113,7 +3178,13 @@ def _js_expression_value(
             raise ValueError("JS target rejects the reserved error identifier")
         return (names or {}).get(expr.name, _js_name(expr.name))
     elif isinstance(expr, ArrayLiteral):
-        return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
+        elements: Iterable[Expr] = expr.elements
+        if guarded:
+            instruction = contract_for(
+                expr, None, instruction_type=ReservoirLiteralInstruction
+            )
+            elements = instruction.elements
+        return "[" + ", ".join(emit(element) for element in elements) + "]"
     elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
         instruction = contract_for(
             expr,
@@ -3158,16 +3229,29 @@ def _js_expression_value(
             )
         loop = "".join(loops)
         close = "} " * len(loops)
-        if isinstance(instruction, DictComprehensionInstruction):
+        limit = (
+            "const __limit = Number(process.env.THIRSTY_JS_MAX_COMPREHENSION_ENTRIES "
+            "?? __repeatSequenceLimit); "
+            "if (!Number.isSafeInteger(__limit) || __limit < 0 || __limit > __repeatSequenceLimit) "
+            "throw new RangeError('Invalid comprehension entry limit'); "
+        )
+        dictionary = isinstance(instruction, DictComprehensionInstruction)
+        size = "__entries" if dictionary else "__items.length"
+        guard = (
+            f"if ({size} >= __limit) "
+            "throw new RangeError('Comprehension result limit exceeded'); "
+        )
+        if dictionary:
             key = emit_iteration(instruction.key)
             value = emit_iteration(instruction.value)
             return (
-                f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
+                f"__dict((function* () {{ {limit}let __entries = 0; {loop}{{ {guard}"
+                f"__entries++; yield [() => {key}, () => {value}]; }} "
                 f"{close}}})(), '{loc}')"
             )
         return (
-            "(() => { const __items = []; "
-            f"{loop}__items.push({emit_iteration(instruction.projection)}); "
+            f"(() => {{ {limit}const __items = []; "
+            f"{loop}{{ {guard}__items.push({emit_iteration(instruction.projection)}); }} "
             f"{close}return __items; }})()"
         )
     elif guarded and isinstance(expr, LambdaExpr):
@@ -3185,19 +3269,30 @@ def _js_expression_value(
         lines.extend(["  return __lambda;", "})()"])
         return "\n".join(lines)
     elif guarded and isinstance(expr, ResultLiteral):
-        variant = "true" if expr.is_ok else "false"
-        return f"__makeResult({variant}, {emit(expr.value)})"
-    elif guarded and isinstance(expr, QuenchedLiteral):
-        payload = "null" if expr.value is None else emit(expr.value)
-        return (
-            f"new Map([['type', {json.dumps(expr.type_param)}], ['value', {payload}]])"
+        instruction = contract_for(
+            expr, None, instruction_type=ResultLiteralInstruction
         )
+        variant = "true" if instruction.is_ok else "false"
+        return f"__makeResult({variant}, {emit(instruction.value)})"
+    elif guarded and isinstance(expr, QuenchedLiteral):
+        instruction = contract_for(
+            expr, None, instruction_type=QuenchedLiteralInstruction
+        )
+        payload = "null" if instruction.value is None else emit(instruction.value)
+        return f"new Map([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
     elif guarded and isinstance(expr, CondenseExpr):
-        return f"__condense({emit(expr.target)})"
+        instruction = contract_for(expr, None, instruction_type=CondenseInstruction)
+        return f"__condense({emit(instruction.target)})"
     elif isinstance(expr, DictLiteral):
         loc = f"{expr.span[0]}:{expr.span[1]}"
+        items: Iterable[tuple[Expr, Expr]] = expr.items
+        if guarded:
+            instruction = contract_for(
+                expr, None, instruction_type=DictLiteralInstruction
+            )
+            items = ((entry.key, entry.value) for entry in instruction.entries)
         entries = ", ".join(
-            f"[() => {emit(key)}, () => {emit(value)}]" for key, value in expr.items
+            f"[() => {emit(key)}, () => {emit(value)}]" for key, value in items
         )
         return f"__dict([{entries}], '{loc}')"
     elif isinstance(expr, SliceExpr) and guarded:

@@ -38,6 +38,7 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_ITERATION,
     RANGE_RUNTIME,
     RANGE_TAG,
+    RESERVOIR_RUNTIME,
 )
 from utf.thirsty_lang.js_tscgb import TSCGB_RUNTIME
 from utf.thirsty_lang.js_unfold import (
@@ -49,6 +50,7 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_RUNTIME,
     UNFOLD_TAG,
 )
+from utf.thirsty_lang.mutable_contracts import MAX_DICTIONARY_ENTRIES
 from utf.thirsty_lang.package_manager import content_integrity, runtime_integrity
 from utf.thirsty_lang.typesys import (
     AnyType,
@@ -57,6 +59,7 @@ from utf.thirsty_lang.typesys import (
     FountainType,
     FunctionType,
     InterfaceType,
+    PositionalTupleType,
     QuenchedType,
     RangeType,
     ReservoirType,
@@ -85,12 +88,43 @@ _TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
     }
 """
 
+_POSITIONAL_TUPLE_HOOKS = {
+    "/*__POSITIONAL_TUPLE_ASSIGN__*/": r"""  if (!exact && Array.isArray(source) && Array.isArray(target) &&
+      source[0] === 'TupleShape' && target[0] === 'Tuple') {
+    return source.slice(1).every(member => __assignContract(member, target[1]));
+  }
+""",
+    "/*__POSITIONAL_TUPLE_NAME__*/": r"""  if (kind === 'TupleShape') {
+    return 'Tuple[' + contract.slice(1).map(__contractName).join(', ') + ']';
+  }
+""",
+    "/*__POSITIONAL_TUPLE_REFINE__*/": r"""  if (Array.isArray(previous) && Array.isArray(required) &&
+      previous[0] === 'TupleShape' && required[0] === 'TupleShape') {
+    if (previous.length !== required.length) {
+      throw new TypeError(loc + ': incompatible writable contracts ' + __contractName(previous) + ' and ' + __contractName(required));
+    }
+    return ['TupleShape', ...previous.slice(1).map((item, index) => __refine(item, required[index + 1], loc))];
+  }
+""",
+    "/*__POSITIONAL_TUPLE_BIND__*/": r"""    if (expected[0] === 'TupleShape') {
+      const tuple = __immutableSequences.get(value);
+      if (tuple?.kind !== 'tuple' || tuple.items.length !== expected.length - 1) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
+      for (let index = 0; index < tuple.items.length; ++index) {
+        visit(tuple.items[index], expected[index + 1], depth + 1);
+      }
+      return;
+    }
+""",
+}
+
 _CALLABLE_HOOKS = {
     "/*__CALLABLE_RUNTIME__*/": r"""const __callableSignatures = new WeakMap();
 function __assignContract(source, target, exact = false) {
   if (source === target) return true;
   if (!exact && (target === 'Any' || (source === 'Int' && target === 'Float'))) return true;
-  if (!Array.isArray(source) || !Array.isArray(target) ||
+/*__POSITIONAL_TUPLE_ASSIGN__*/  if (!Array.isArray(source) || !Array.isArray(target) ||
       source[0] !== target[0] || source.length !== target.length) return false;
   const kind = source[0];
   if (kind === 'Callable') {
@@ -260,7 +294,7 @@ _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
     | tuple[str, "str | _CollectionContract", "str | _CollectionContract"]
-    | tuple[Literal["Callable"], *tuple["str | _CollectionContract", ...]]
+    | tuple[Literal["Callable", "TupleShape"], *tuple["str | _CollectionContract", ...]]
 )
 
 
@@ -308,6 +342,10 @@ def collection_contract(
             if tag is None:
                 raise ValueError(unsupported)
             return ("Nominal", tag)
+        if isinstance(descriptor, PositionalTupleType):
+            return cast(
+                _CollectionContract, ("TupleShape", *map(encode, descriptor.type_args))
+            )
         if isinstance(descriptor, TupleType):
             return ("Tuple", encode(descriptor.item_type))
         if isinstance(descriptor, ReservoirType):
@@ -392,12 +430,14 @@ function __combine(operator, left, right, loc) {
     for (const operand of [left, right]) {
       for (const [key, value] of operand) {
         __step(loc);
+        __checkDictionaryEntry(merged, key);
         merged.set(key, value);
       }
     }
     return merged;
   }
   if (Array.isArray(left) && Array.isArray(right)) {
+    __checkSequenceConcatenation(left.length, right.length);
     const concatenated = [];
     for (const operand of [left, right]) {
       for (const value of operand) {
@@ -456,8 +496,10 @@ def host_prelude(
     bytes_contracts: bool = False,
     file_chunks: bool = False,
     tuple_contracts: bool = False,
+    positional_tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
+    reservoirs: bool = False,
     tscgb: bool = False,
     binary: bool = False,
     enum_matches: bool = False,
@@ -577,6 +619,8 @@ def host_prelude(
         host = host.replace(marker, hook if generators else "")
     for marker, hook in _CALLABLE_HOOKS.items():
         host = host.replace(marker, hook if callables else "")
+    for marker, hook in _POSITIONAL_TUPLE_HOOKS.items():
+        host = host.replace(marker, hook if positional_tuple_contracts else "")
     for marker, hook in _INTERFACE_HOOKS.items():
         host = host.replace(marker, hook if interfaces else "")
     host = host.replace(
@@ -649,6 +693,7 @@ def host_prelude(
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
         + (RANGE_RUNTIME if ranges else "")
+        + (RESERVOIR_RUNTIME if reservoirs else "")
         + (TSCGB_RUNTIME if tscgb else "")
         + (BINARY_RUNTIME if binary else "")
         + (_ENUM_MATCH_RUNTIME if enum_matches else "")
@@ -728,13 +773,20 @@ def launch_verified(
         THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
         THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
+        THIRSTY_JS_MAX_COMPREHENSION_ENTRIES=str(limits.max_comprehension_entries),
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
     if context_schema is not None:
         env["THIRSTY_JS_CONTEXT_SCHEMA_HASH"] = context_schema.fingerprint()
     if uses_stdin(expected):
-        return launch_with_stdin(node, code, env, limits.timeout_seconds)
+        return launch_with_stdin(
+            node,
+            code,
+            env,
+            limits.timeout_seconds,
+            max_stdin_bytes=limits.max_stdin_bytes,
+        )
     return run_with_deadline(
         [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
     )
@@ -799,6 +851,7 @@ def _verified_node(
         "THIRSTY_JS_AUDIT_DB",
         "THIRSTY_JS_REQUIRE_AUDIT",
         "THIRSTY_JS_MAX_STDOUT_BYTES",
+        "THIRSTY_JS_MAX_COMPREHENSION_ENTRIES",
         "THIRSTY_JS_LAUNCH_BINDING",
     }
     env = {
@@ -1099,7 +1152,7 @@ function __matches(value, type) {
 /*__TYPE_TEST_RUNTIME__*//*__CALLABLE_RUNTIME__*/function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
-/*__CALLABLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
+/*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
   if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
   const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
@@ -1107,7 +1160,7 @@ function __matches(value, type) {
 function __refine(previous, required, loc) {
   if (previous === 'Any') return required;
   if (required === 'Any' || previous === required) return previous;
-/*__UNFOLD_REFINEMENT__*//*__CALLABLE_REFINEMENT__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
+/*__UNFOLD_REFINEMENT__*//*__CALLABLE_REFINEMENT__*//*__POSITIONAL_TUPLE_REFINE__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
     if (previous[0] === 'Result') {
       const error = __refine(previous[2], required[2], loc);
@@ -1138,7 +1191,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__TUPLE_CONTRACT__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*/    const list = expected[0] === 'Reservoir';
+/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }
@@ -1237,16 +1290,22 @@ function __stringKey(key, loc) {
 function __condense(value) {
   return value instanceof Map ? value.get('value') ?? null : null;
 }
+function __checkDictionaryEntry(target, key) {
+  if (target.size >= __dictionaryEntryLimit && !target.has(key)) {
+    throw new RangeError('Dictionary entry limit exceeded');
+  }
+}
 function __dict(entries, loc) {
   const result = new Map();
   for (const [evaluateKey, evaluateValue] of entries) {
     const key = __stringKey(evaluateKey(), loc);
     if (result.has(key)) throw new Error(loc + ': duplicate dictionary key: ' + JSON.stringify(key));
+    __checkDictionaryEntry(result, key);
     result.set(key, evaluateValue());
   }
   return result;
 }
-const __sequenceLimit = 1000000;
+const __sequenceLimit = __repeatSequenceLimit;
 function __copySequence(values, loc, transform = value => value) {
   const result = [];
   for (const value of values) {
@@ -1290,6 +1349,7 @@ function __immutableBinary(op, a, b, left, right) {
   }
   if (!left || !right || left.kind !== right.kind) throw new TypeError('Expected matching sequence kinds');
   if (op === '+') {
+    __checkSequenceConcatenation(left.items.length, right.items.length);
     const joined = function* () { yield* left.items; yield* right.items; };
     return __immutable(left.kind, __copySequence(joined(), 'sequence concatenation'));
   }
@@ -1411,8 +1471,10 @@ function __set(value, target, index, loc) {
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
   const slot = dictionary ? __stringKey(index, loc) : __position(index, target.length, loc);
   const assign = () => {
-    if (dictionary) target.set(slot, value);
-    else target[slot] = value;
+    if (dictionary) {
+      __checkDictionaryEntry(target, slot);
+      target.set(slot, value);
+    } else target[slot] = value;
   };
   const contract = __contracts.get(target);
   if (contract?.[0] === 'Quenched') {
@@ -1459,6 +1521,7 @@ _NODE_HOST = (
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
     f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"
+    f"const __dictionaryEntryLimit = {MAX_DICTIONARY_ENTRIES};\n"
     f"const __sequenceIndexMax = {sys.maxsize}n;\n"
     f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
 )

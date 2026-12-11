@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.16] - 2026-12-11
+
+Development commits 141–150 after 0.9.1, ending at `b190184f0ba0d381c715176690cd581372453a92`. Local release tag `pypi-v0.9.16`.
+
+- Restore CI conformance for the REPL and audited examples (`3e478fbeb56b`)
+- Lower governed data construction from checked instructions (`04d413ec579c`)
+- Bound cumulative governed stdin on the reference and Node hosts (`1484026eb36f`)
+- Check portable sequence concatenation before allocation (`ec495c8ddca1`)
+- Make governed reservoir operations portable and capacity bounded (`b79675beba68`)
+- Enforce host-selected comprehension entry limits (`ec57abda1eec`)
+- Bound native dictionary insertion and construction (`7ea6092f6831`)
+- Cancel governed reference child processes before returning (`cededc082e33`)
+- Terminate owned reference subprocess groups on exit (`c4684eade025`)
+- Add portable positional tuple type contracts (`b190184f0ba0`)
+
 ## [0.9.15] - 2026-12-11
 
 Development commits 131–140 after 0.9.1, ending at `f2e67d9470e3ccdf9f4918eb4d85f67b314bb735`. Local release tag `pypi-v0.9.15`.

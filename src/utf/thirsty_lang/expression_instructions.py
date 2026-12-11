@@ -4,7 +4,13 @@ from dataclasses import dataclass
 
 from utf.thirsty_lang.ast import Expr
 from utf.thirsty_lang.token import TokenType
-from utf.thirsty_lang.typesys import DictType, ReservoirType, Type
+from utf.thirsty_lang.typesys import (
+    DictType,
+    QuenchedType,
+    ReservoirType,
+    ResultType,
+    Type,
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -103,6 +109,49 @@ class DictComprehensionInstruction:
     result_type: DictType
 
 
+@dataclass(frozen=True, slots=True)
+class ReservoirLiteralInstruction:
+    elements: tuple[Expr, ...]
+    element_types: tuple[Type, ...]
+    result_type: ReservoirType
+
+
+@dataclass(frozen=True, slots=True)
+class DictLiteralEntry:
+    key: Expr
+    value: Expr
+    key_type: Type
+    value_type: Type
+
+
+@dataclass(frozen=True, slots=True)
+class DictLiteralInstruction:
+    entries: tuple[DictLiteralEntry, ...]
+    result_type: DictType
+
+
+@dataclass(frozen=True, slots=True)
+class ResultLiteralInstruction:
+    is_ok: bool
+    value: Expr
+    result_type: ResultType
+
+
+@dataclass(frozen=True, slots=True)
+class QuenchedLiteralInstruction:
+    type_tag: str
+    value: Expr | None
+    value_type: Type | None
+    result_type: QuenchedType
+
+
+@dataclass(frozen=True, slots=True)
+class CondenseInstruction:
+    target: Expr
+    target_type: Type
+    result_type: Type
+
+
 ExpressionInstruction = (
     BinaryInstruction
     | UnaryInstruction
@@ -114,4 +163,9 @@ ExpressionInstruction = (
     | SliceInstruction
     | ReservoirComprehensionInstruction
     | DictComprehensionInstruction
+    | ReservoirLiteralInstruction
+    | DictLiteralInstruction
+    | ResultLiteralInstruction
+    | QuenchedLiteralInstruction
+    | CondenseInstruction
 )

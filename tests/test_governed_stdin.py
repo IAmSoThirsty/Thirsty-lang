@@ -116,6 +116,97 @@ pour value
         os.close(reader)
 
 
+@pytest.mark.parametrize("value", [-1, True, 1.0, "8", 1 << 63])
+def test_stdin_limit_rejects_invalid_configurations(value):
+    with pytest.raises(ValueError, match="max_stdin_bytes"):
+        ExecutionLimits(max_stdin_bytes=value)
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_stdin_run_budget_stops_midline_without_reading_past_quota(tmp_path, host):
+    source = """drink mut value: String = ""
+sip value
+pour value
+spillage { sip value; pour value } error { pour "caught" }
+pour "continued"
+"""
+    path, artifact, policy = compile_program(tmp_path, source, READ + WRITE + DENY)
+    entry = path if host == "run" else artifact
+    data = b"\xc3\xa9\r\nxyz\n"
+    reader, writer = os.pipe()
+    try:
+        with os.fdopen(writer, "wb") as feed:
+            feed.write(data)
+        result = invoke(host, entry, policy, "--max-stdin-bytes", "6", stdin=reader)
+        assert_result(result, 1, b"\xc3\xa9\n")
+        assert b"stdin byte limit exceeded" in result.stderr
+        assert os.read(reader, 128) == b"z\n"
+    finally:
+        os.close(reader)
+
+    # A new launch gets a fresh quota. Both terminated lines fit exactly.
+    result = invoke(host, entry, policy, "--max-stdin-bytes", "8", input=data)
+    assert_result(result, 0, b"\xc3\xa9\nxyz\ncontinued\n")
+
+
+@pytest.mark.parametrize("host", HOSTS)
+@pytest.mark.parametrize("permitted", [False, True])
+def test_zero_stdin_allowance_preserves_stream_and_policy_order(
+    tmp_path, host, permitted
+):
+    source = 'drink mut value: String = ""\nsip value\npour value\n'
+    policy_text = (READ if permitted else "") + WRITE + DENY
+    path, artifact, policy = compile_program(tmp_path, source, policy_text)
+    entry = path if host == "run" else artifact
+    stream = tmp_path / "input.bin"
+    stream.write_bytes(b"unchanged\n")
+    with stream.open("rb") as feed:
+        result = invoke(host, entry, policy, "--max-stdin-bytes", "0", stdin=feed)
+        assert_result(result, 1 if permitted else 2, b"")
+        assert (
+            b"stdin byte limit exceeded" if permitted else b"governance denied"
+        ) in (result.stderr.lower())
+        assert feed.tell() == 0
+
+
+@pytest.mark.parametrize("host", HOSTS)
+def test_failed_utf8_read_charges_bytes_but_eof_consumes_none(tmp_path, host):
+    source = """drink mut value: String = "kept"
+spillage { sip value } error { pour value }
+sip value
+pour value
+spillage { sip value } error { pour "eof" }
+"""
+    path, artifact, policy = compile_program(tmp_path, source, READ + WRITE + DENY)
+    entry = path if host == "run" else artifact
+    data = b"\xff\r\nok\n"
+    result = invoke(host, entry, policy, "--max-stdin-bytes", "6", input=data)
+    assert_result(result, 1, b"kept\nok\n")
+    assert b"stdin byte limit exceeded" in result.stderr
+    result = invoke(host, entry, policy, "--max-stdin-bytes", "7", input=data)
+    assert_result(result, 0, b"kept\nok\neof\n")
+
+
+def test_reference_stdin_budget_joins_and_resets_with_execution(monkeypatch):
+    lines = iter(["\u00e9", "", "x"])
+    monkeypatch.setattr("builtins.input", lambda: next(lines))
+    caller = ExecutionDomain(ExecutionLimits(max_stdin_bytes=10))
+    definer = ExecutionDomain(ExecutionLimits(max_stdin_bytes=4))
+    try:
+        with pytest.raises(ExecutionStopped, match="stdin byte limit exceeded"):
+            with caller.enter():
+                assert stdin_input.read_stdin_line(caller) == "\u00e9"
+                with definer.enter():
+                    pass
+                assert stdin_input.read_stdin_line(caller) == ""
+                stdin_input.read_stdin_line(caller)
+        # The terminal attempt must not have called the text adapter.
+        assert stdin_input.read_stdin_line(caller) == "x"
+    finally:
+        caller.close()
+        definer.close()
+
+
 @pytest.mark.parametrize("host", HOSTS)
 def test_malformed_utf8_is_a_recoverable_line_error(tmp_path, host):
     source = """drink mut value = "kept"

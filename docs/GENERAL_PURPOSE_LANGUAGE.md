@@ -916,15 +916,48 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 
 Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
-Collections are not globally resource-bounded. Slicing was added in the M3.1
+Native dictionaries have a [1,000,000-key ceiling](EXECUTION_CONTROL.md#dictionary-capacity).
+Replacing a key at capacity preserves its position. Adding another key
+raises a recoverable error. Slicing was added in the M3.1
 increment above. Iterator and generator syntax and complete static collection
 typing remain language milestones. Local development supports reservoir
 comprehensions, including filters and nested construction.
+
+## Reservoir operations
+
+Both the reference and governed Node hosts can import `thirst::reservoir`.
+The import needs an allowing TARL decision.
+
+| API | Behavior |
+|---|---|
+| `size(reservoir)` | Return the current element count |
+| `get(reservoir, index)` | Read a zero-based Int index. A negative or out-of-range index returns `none` |
+| `push(reservoir, value)` | Append in place and return the new length |
+| `flood(reservoir, value)` | Append in place and return the same reservoir |
+| `pop(reservoir)` | Remove and return the last element, or return `none` when empty |
+
+The builtin `push` and namespace `push` and `flood` share the same
+1,000,000-element ceiling. Typed aliases enforce the element contract before
+an append. An unsuccessful append preserves the reservoir and its aliases.
+A successful pop makes one slot available again.
+
+~~~thirsty
+import "thirst::reservoir" as r
+drink queue: Reservoir[Int] = [3]
+drink same = r.flood(queue, 5)
+pour r.pop(same)
+pour r.get(queue, 0)
+~~~
+
+This prints `5` and `3` when policy admits the import and stdout writes.
 
 ## Reservoir comprehensions
 
 On the reference and governed Node hosts, a comprehension builds a fresh
 reservoir from an iterable. The optional `thirsty` clause filters entries.
+The hosts can limit the number of produced entries with
+[`--max-comprehension-entries`](EXECUTION_CONTROL.md#comprehension-entry-limits).
+The same limit applies to dictionary comprehensions.
 
 ```thirsty
 drink values = [1, 4, 6]
@@ -1717,8 +1750,11 @@ services were not contacted to establish these results.
   argument strings, defaults to 30 seconds/1 MiB, and invokes no implicit shell.
   Windows batch files are rejected because the OS can invoke a shell for them.
   Successful output is UTF-8 text with stderr merged into stdout; nonzero status,
-  timeout, or overflow raises. The direct child is killed/reaped on failure;
-  descendant/process-tree containment remains an OS isolation requirement.
+  timeout, or overflow raises. In the reference host the command runs in a
+  Windows Job Object or a POSIX process group. A normal exit, failure,
+  execution deadline, or operator cancellation triggers cleanup of the owned
+  job or group and reaps the direct child. POSIX processes outside the group
+  require a separate isolation boundary.
 - JSON parsing rejects duplicate object keys and non-finite numbers; JSON output
   requires string object keys and finite numbers. TOML parsing uses `tomllib`;
   the validated serializer rejects unsupported values such as null.
@@ -2318,6 +2354,27 @@ tuple representation with unrestricted members. A declaration, parameter,
 return, or field may annotate a tuple, including inside another checked
 collection. Validation follows nested mutable values without copying them, so
 writes through aliases obey the nested contract too.
+
+A tuple annotation with two or more types fixes the length and checks each
+position. It supports up to 64 positions. For example, `Tuple[Int, String]`
+checks exactly two members and makes `row[0]` an `Int` and `row[-1]` a
+`String`. Dynamic indices retain the possible element types. The checker
+retains the positions of statically known slices, concatenations, and
+repetitions when the result fits the positional annotation. The runtime
+continues to apply the ordinary tuple operation limits.
+
+~~~thirsty
+import "thirst::collections" as collections
+
+type Entry = Tuple[Int, String]
+
+glass reorder(entry: Entry) -> Tuple[String, Int] effects [] {
+    return entry[::-1]
+}
+
+drink entry: Entry = collections.tuple([7, "ready"])
+drink reordered: Tuple[String, Int] = reorder(entry)
+~~~
 
 `Bytes` is a type annotation on the reference and governed Node hosts.
 Use it for variables, parameters, returns, struct fields, and nested types
