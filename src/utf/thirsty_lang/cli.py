@@ -80,13 +80,18 @@ from utf.thirsty_lang.ast import (
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.control_flow_instructions import (
     BranchInstruction,
+    CleanupInstruction,
     ControlFlowInstruction,
     CStyleForInstruction,
     ForEachInstruction,
     LoopTransferInstruction,
     MatchInstruction,
+    ReturnInstruction,
+    SpillageInstruction,
+    ThrowInstruction,
     TimesInstruction,
     WhileInstruction,
+    YieldInstruction,
 )
 from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
@@ -3645,10 +3650,16 @@ def _js_stmt(
     elif isinstance(stmt, ReturnStmt):
         if not in_function:
             raise ValueError("JS target rejects top-level return")
-        val = emit(stmt.value) if stmt.value else "null"
+        value = (
+            contract_for(stmt, None, instruction_type=ReturnInstruction).value
+            if contracts is not None
+            else stmt.value
+        )
+        val = emit(value) if value is not None else "null"
         lines.append(f"{prefix}return {val};")
     elif isinstance(stmt, YieldStmt) and contracts is not None:
-        lines.append(f"{prefix}yield {emit(stmt.value)};")
+        instruction = contract_for(stmt, None, instruction_type=YieldInstruction)
+        lines.append(f"{prefix}yield {emit(instruction.value)};")
     elif contracts is not None and isinstance(stmt, ImportStmt):
         instruction = contract_for(stmt, None, instruction_type=ImportModule)
         binding = _js_name(instruction.binding)
@@ -3824,13 +3835,13 @@ def _js_stmt(
         scoped(stmt)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, SpillageStmt):
-        start = "try " if stmt.handlers else ""
+        instruction = contract_for(stmt, None, instruction_type=SpillageInstruction)
+        handler = instruction.handler
+        start = "try " if handler is not None else ""
         lines.append(f"{prefix}{start}{{")
-        scoped(stmt.body)
-        if stmt.handlers:
-            # Match the reference interpreter: the first handler catches
-            # all ordinary failures, and its binding is local to that block.
-            name, handler = stmt.handlers[0]
+        scoped(instruction.body)
+        if handler is not None:
+            name = handler.binding
             lines.append(f"{prefix}}} catch (__caught) {{")
             closing = " || __cursor.closing" if in_generator else ""
             lines.append(
@@ -3841,13 +3852,14 @@ def _js_stmt(
             binding = f"__error_{stmt.span[0]}_{stmt.span[1]}"
             if name is not None:
                 lines.append(f"{prefix}  const {binding} = __caughtValue(__caught);")
-            scoped(handler, name, binding)
+            scoped(handler.body, name, binding)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, CleanupStmt):
+        instruction = contract_for(stmt, None, instruction_type=CleanupInstruction)
         skip = f"__skip_cleanup_{stmt.span[0]}_{stmt.span[1]}"
         lines.append(f"{prefix}let {skip} = false;")
         lines.append(f"{prefix}try {{")
-        scoped(stmt.body)
+        scoped(instruction.body)
         lines.extend(
             [
                 f"{prefix}}} catch (__caught) {{",
@@ -3858,10 +3870,16 @@ def _js_stmt(
             ]
         )
         # Finalizer expressions do not replace the body's implicit result.
-        scoped(stmt.finalizer, result_slot=None, level=indent + 2, generator_body=False)
+        scoped(
+            instruction.finalizer,
+            result_slot=None,
+            level=indent + 2,
+            generator_body=False,
+        )
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ThrowStmt):
-        lines.append(f"{prefix}__raiseGuest({emit(stmt.value)});")
+        instruction = contract_for(stmt, None, instruction_type=ThrowInstruction)
+        lines.append(f"{prefix}__raiseGuest({emit(instruction.value)});")
     elif contracts is not None and isinstance(stmt, SipStmt):
         if pure:
             raise ValueError("I/O ('sip') is not allowed in a 'pure' module")

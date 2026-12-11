@@ -87,14 +87,20 @@ from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.control_flow_instructions import (
     BranchInstruction,
+    CleanupInstruction,
     ControlFlowInstruction,
     CStyleForInstruction,
     ForEachInstruction,
     LoopTransferInstruction,
     MatchCase,
     MatchInstruction,
+    RecoveryHandler,
+    ReturnInstruction,
+    SpillageInstruction,
+    ThrowInstruction,
     TimesInstruction,
     WhileInstruction,
+    YieldInstruction,
 )
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import (
@@ -671,15 +677,20 @@ class Checker:
             actual = self._check_expr(stmt.value)
             if expected is None:
                 self._unsupported(stmt, "yield requires a generator")
-            elif not self._is_expr_assignable(stmt.value, actual, expected):
-                self.errors.append(
-                    make_error(
-                        "E023",
-                        span=stmt.span,
-                        found=type_to_string(actual),
-                        expected=type_to_string(expected),
+            else:
+                if self._control_flow_instructions is not None:
+                    self._control_flow_instructions[id(stmt)] = YieldInstruction(
+                        stmt.value, actual, expected
                     )
-                )
+                if not self._is_expr_assignable(stmt.value, actual, expected):
+                    self.errors.append(
+                        make_error(
+                            "E023",
+                            span=stmt.span,
+                            found=type_to_string(actual),
+                            expected=type_to_string(expected),
+                        )
+                    )
         elif isinstance(stmt, PourStmt):
             self._check_effect(stmt, *WriteStdout.effect)
             value_type = self._check_expr(stmt.value)
@@ -734,7 +745,11 @@ class Checker:
         elif isinstance(stmt, CleanupStmt):
             return self._check_cleanup_stmt(stmt)
         elif isinstance(stmt, ThrowStmt):
-            self._check_expr(stmt.value)
+            actual = self._check_expr(stmt.value)
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = ThrowInstruction(
+                    stmt.value, actual
+                )
             return None
         elif isinstance(stmt, MorphDef):
             self._check_function_decl(stmt)
@@ -1513,25 +1528,44 @@ class Checker:
     def _check_spillage_stmt(self, stmt: SpillageStmt) -> GuardFacts | None:
         incoming = self._assigned.copy()
         after_body = self._check_block(stmt.body)
+        recovery = None
         if not stmt.handlers:
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = SpillageInstruction(
+                    stmt.body, None
+                )
             return None if after_body is None else {}
         continuing = [self._assigned] if after_body is not None else []
-        for error_var, handler in stmt.handlers:
+        for index, (error_var, handler) in enumerate(stmt.handlers):
             # An ordinary failure can occur before a write in the protected body.
             self._assigned = incoming.copy()
             self.enter_scope()
-            if error_var:
+            binding_type = AnyType() if error_var is not None else None
+            if error_var is not None:
                 self.scope.declare(
-                    error_var, {"type": AnyType(), "is_mut": False, "kind": "error"}
+                    error_var, {"type": binding_type, "is_mut": False, "kind": "error"}
                 )
             after_handler = self._check_block(handler)
             self.exit_scope()
-            if after_handler is not None:
-                continuing.append(self._assigned)
+            # The first handler catches every ordinary exception. Still check
+            # later handlers for diagnostics, but exclude them from the join.
+            if index == 0:
+                if self._control_flow_instructions is not None:
+                    recovery = RecoveryHandler(error_var, binding_type, handler)
+                if after_handler is not None:
+                    continuing.append(self._assigned)
         self._assigned = set.intersection(*continuing) if continuing else incoming
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = SpillageInstruction(
+                stmt.body, recovery
+            )
         return {} if continuing else None
 
     def _check_cleanup_stmt(self, stmt: CleanupStmt) -> GuardFacts | None:
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = CleanupInstruction(
+                stmt.body, stmt.finalizer
+            )
         incoming = self._assigned.copy()
         after_body = self._check_block(stmt.body)
         normal = self._assigned
@@ -1727,31 +1761,28 @@ class Checker:
             with self._under_guard(facts or {}):
                 return self._check_stmt(stmt)
 
-    def _check_return_stmt(self, stmt: ReturnStmt):
-        if stmt.value:
-            val_type = self._check_expr(stmt.value)
-            if self.current_function_return_type:
-                if not self._is_expr_assignable(
-                    stmt.value, val_type, self.current_function_return_type
-                ):
-                    self.errors.append(
-                        make_error(
-                            "E023",
-                            span=stmt.span,
-                            found=type_to_string(val_type),
-                            expected=type_to_string(self.current_function_return_type),
-                        )
-                    )
-        elif self.current_function_return_type and not isinstance(
-            self.current_function_return_type, VoidType
-        ):
-            # returning nothing from non-void function
+    def _check_return_stmt(self, stmt: ReturnStmt) -> None:
+        value = stmt.value
+        actual = self._check_expr(value) if value is not None else VoidType()
+        expected = self.current_function_return_type
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = ReturnInstruction(
+                value, actual, expected
+            )
+        if expected is None:
+            return
+        matches = (
+            self._is_expr_assignable(value, actual, expected)
+            if value is not None
+            else isinstance(expected, VoidType)
+        )
+        if not matches:
             self.errors.append(
                 make_error(
                     "E023",
                     span=stmt.span,
-                    found="Void",
-                    expected=type_to_string(self.current_function_return_type),
+                    found=type_to_string(actual),
+                    expected=type_to_string(expected),
                 )
             )
 

@@ -9,12 +9,17 @@ from utf.thirsty_lang import checked_ir, cli, js_host
 from utf.thirsty_lang.checked_ir import check_module_ir
 from utf.thirsty_lang.control_flow_instructions import (
     BranchInstruction,
+    CleanupInstruction,
     CStyleForInstruction,
     ForEachInstruction,
     LoopTransferInstruction,
     MatchInstruction,
+    ReturnInstruction,
+    SpillageInstruction,
+    ThrowInstruction,
     TimesInstruction,
     WhileInstruction,
+    YieldInstruction,
 )
 from utf.thirsty_lang.effect_instructions import ImportModule, ReadStdin, WriteStdout
 from utf.thirsty_lang.invocation_instructions import (
@@ -33,6 +38,7 @@ from utf.thirsty_lang.typesys import (
     ReservoirType,
     StringType,
     StructType,
+    VoidType,
 )
 
 from .test_function_effect_bounds import compile_program, run_both
@@ -390,3 +396,103 @@ def test_checked_control_flow_on_both_hosts(tmp_path):
     run_both(
         tmp_path, source, artifact, policy, output="then\n1\n3\n4\n1\n1\nready\n5\n"
     )
+
+
+_TRANSFERS = """glass result() -> Int {
+    drink mut answer: Int
+    spillage {
+        cleanup { throw "ordinary failure" } finally { pour "inner cleanup" }
+    } error (problem) {
+        pour problem
+        answer = 7
+    } error {
+        pour "unreachable handler"
+    }
+    cleanup { return answer } finally { pour "return cleanup" }
+}
+glass* values() -> Unfold[Int] {
+    cleanup { yield result(); yield 8 } finally { pour "generator cleanup" }
+}
+glass done() -> Void { return; }
+done()
+refill (item in values()) { pour item }
+"""
+
+
+def _make_transfer_ir():
+    program, errors, source = cli._parse_source(_TRANSFERS)
+    assert not errors
+    return check_module_ir(program), source
+
+
+def test_checked_transfers_keep_types_and_the_effective_recovery_handler():
+    module, _ = _make_transfer_ir()
+    result, values, done, *_ = module.program.stmts
+    _, spillage, exit_cleanup = result.body.statements
+    facts = module.control_flow_instruction
+    recovery = facts(spillage, SpillageInstruction).handler
+    assert recovery is not None
+    assert recovery.binding == "problem"
+    assert isinstance(recovery.binding_type, AnyType)
+    assert recovery.body is spillage.handlers[0][1]
+    inner_cleanup = spillage.body.statements[0]
+    raised = facts(inner_cleanup.body.statements[0], ThrowInstruction)
+    assert isinstance(raised.value_type, StringType)
+    finalizer = facts(exit_cleanup, CleanupInstruction)
+    assert finalizer.finalizer is exit_cleanup.finalizer
+    returned = facts(finalizer.body.statements[0], ReturnInstruction)
+    assert isinstance(returned.value_type, IntType)
+    assert isinstance(returned.return_type, IntType)
+    yielded = facts(values.body.statements[0].body.statements[0], YieldInstruction)
+    assert isinstance(yielded.value_type, IntType)
+    assert isinstance(yielded.item_type, IntType)
+    bare = facts(done.body.statements[0], ReturnInstruction)
+    assert bare.value is None
+    assert isinstance(bare.value_type, VoidType)
+
+
+@pytest.mark.parametrize(
+    ("path", "kind"),
+    [
+        ((0, "body", 1), SpillageInstruction),
+        ((0, "body", 2), CleanupInstruction),
+        ((0, "body", 1, "body", 0, "body", 0), ThrowInstruction),
+        ((0, "body", 2, "body", 0), ReturnInstruction),
+        ((1, "body", 0, "body", 0), YieldInstruction),
+        ((2, "body", 0), ReturnInstruction),
+    ],
+)
+def test_node_build_rejects_missing_checked_transfers(monkeypatch, path, kind):
+    module, source = _make_transfer_ir()
+    node = module.program.stmts
+    for part in path:
+        node = getattr(node, part).statements if isinstance(part, str) else node[part]
+    facts = dict(module.control_flow_instructions)
+    del facts[id(node)]
+    missing = replace(module, control_flow_instructions=MappingProxyType(facts))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: missing)
+
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+
+
+def test_checked_transfers_and_effective_handler_on_both_hosts(tmp_path):
+    source, artifact, policy = compile_program(tmp_path, _TRANSFERS)
+    run_both(
+        tmp_path,
+        source,
+        artifact,
+        policy,
+        output="inner cleanup\nordinary failure\nreturn cleanup\n7\n8\ngenerator cleanup\n",
+    )
+
+
+def test_unreachable_later_handler_still_receives_local_diagnostics():
+    program, errors, _ = cli._parse_source(
+        _TRANSFERS.replace('pour "unreachable handler"', "pour missing_handler_name")
+    )
+    assert not errors
+    with pytest.raises(ValueError, match="Unknown identifier: 'missing_handler_name'"):
+        check_module_ir(program)

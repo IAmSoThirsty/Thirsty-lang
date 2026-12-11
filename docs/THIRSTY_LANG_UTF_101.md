@@ -503,7 +503,10 @@ evaluate in order. The call retains ordinary type, effect, and policy checks.
 Governed Node builds use checked conditions, loop operands and enum payload
 bindings. A `continue` still runs the C-style loop update after any enclosing
 `finally` block. Effects in the selected branch or iteration still require
-runtime authorization.
+runtime authorization. Compiled `return`, `yield`, `throw`, `spillage` and
+`cleanup` use the checker’s resolved operands and bodies. Ordinary failures
+enter the first `error` handler. Governance denials and execution stops
+bypass handlers and finalizers.
 
 M3.5 rejects duplicate parameter names with E010 in functions, lambdas, morphs,
 and methods. Runtime binders raise `TypeError` before parameter binding,

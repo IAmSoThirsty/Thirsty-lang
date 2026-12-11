@@ -68,6 +68,45 @@ class LoopTransferInstruction:
     operation: Literal["break", "continue"]
 
 
+@dataclass(frozen=True)
+class ReturnInstruction:
+    value: Expr | None
+    value_type: Type
+    return_type: Type | None
+
+
+@dataclass(frozen=True)
+class YieldInstruction:
+    value: Expr
+    value_type: Type
+    item_type: Type
+
+
+@dataclass(frozen=True)
+class ThrowInstruction:
+    value: Expr
+    value_type: Type
+
+
+@dataclass(frozen=True)
+class RecoveryHandler:
+    binding: str | None
+    binding_type: Type | None
+    body: Stmt
+
+
+@dataclass(frozen=True)
+class SpillageInstruction:
+    body: Stmt
+    handler: RecoveryHandler | None
+
+
+@dataclass(frozen=True)
+class CleanupInstruction:
+    body: Stmt
+    finalizer: Stmt
+
+
 ControlFlowInstruction = (
     BranchInstruction
     | MatchInstruction
@@ -76,4 +115,9 @@ ControlFlowInstruction = (
     | ForEachInstruction
     | TimesInstruction
     | LoopTransferInstruction
+    | ReturnInstruction
+    | YieldInstruction
+    | ThrowInstruction
+    | SpillageInstruction
+    | CleanupInstruction
 )

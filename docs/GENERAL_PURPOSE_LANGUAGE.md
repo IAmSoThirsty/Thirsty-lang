@@ -3356,6 +3356,12 @@ for branches, loops and enum matches. The compiler preserves branch scopes,
 iteration limits and loop transfers. An effect in a selected branch still
 requires its own runtime policy decision.
 
+Checked control flow also supplies explicit return and yield values, thrown
+values, handler bindings and finalizer bodies. The first `error` handler
+catches ordinary failures. Later handlers receive diagnostics during checking,
+but do not affect which bindings are definitely assigned after `spillage`.
+Governance denials and execution stops propagate past guest recovery and cleanup.
+
 `thirsty check FILE` reads the entry source and its module-scope local
 dependencies as data. It uses the portable source path rules and limits
 described above and reports diagnostics with the responsible file, line and
