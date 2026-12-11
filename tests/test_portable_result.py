@@ -16,7 +16,9 @@ from utf.thirsty_lang.governed_values import (
 )
 from utf.thirsty_lang.result_value import ResultValue
 
-from .test_governed_value_integrity import make_interpreter as make_interpreter
+from .test_governed_value_integrity import (
+    make_interpreter_fixture as make_interpreter_fixture,
+)
 from .test_governed_value_integrity import parse
 from .test_js_source_modules import launch, write
 

@@ -158,9 +158,7 @@ pour length(report) - 1
     )
     input_file = tmp_path / "sales.csv"
     input_file.write_bytes(
-        '\ufeffitem,units,state\r\n"soda, blue",04,approved\r\nwater,2,held\r\n'.encode(
-            "utf-8"
-        )
+        '\ufeffitem,units,state\r\n"soda, blue",04,approved\r\nwater,2,held\r\n'.encode()
     )
     destination = tmp_path / "approved.csv"
     needed = (

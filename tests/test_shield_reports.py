@@ -31,7 +31,7 @@ from utf.thirsty_lang.shield_reports import ReportSelectors
 
 from .test_shield_hosts import ALLOW as ALLOW_STDOUT
 from .test_shield_hosts import DENY, SITE, module, run_operator
-from .test_shield_hosts import host_program as host_program
+from .test_shield_hosts import host_program_fixture as host_program_fixture
 
 SELECTORS = ReportSelectors("reviewer", "worker-b", "resource-pressure", "ab" * 16)
 ALLOW = (

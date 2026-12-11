@@ -195,8 +195,8 @@ def test_node_transport_failure_is_reported_without_worker_output(
     assert capfd.readouterr() == ("", "")
 
 
-@pytest.fixture
-def host_program(tmp_path):
+@pytest.fixture(name="host_program")
+def host_program_fixture(tmp_path):
     def program(host, source, policy=ALLOW):
         if host == "node":
             if shutil.which("node") is None:

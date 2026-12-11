@@ -296,7 +296,7 @@ def test_data_application_bounds_file_input_before_json_parsing(tmp_path):
 def test_file_read_budget_is_bytes_and_utf8_is_explicit(tmp_path):
     fs = ms.STDLIB_MODULES["thirst::fs"]()
     path = tmp_path / "utf8.txt"
-    path.write_bytes("\u03a9".encode("utf-8"))
+    path.write_bytes("\u03a9".encode())
     assert fs["read_file"](str(path), 2) == "\u03a9"
     with pytest.raises(ValueError, match="exceeds max_bytes"):
         fs["read_file"](str(path), 1)

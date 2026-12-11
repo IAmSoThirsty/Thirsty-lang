@@ -25,7 +25,7 @@ from utf.thirsty_lang.shield import (
 )
 
 from .test_shield_hosts import DENY, SITE, module, run_operator
-from .test_shield_hosts import host_program as host_program
+from .test_shield_hosts import host_program_fixture as host_program_fixture
 
 INPUT = 'drink report = sealed_input("status")'
 SOURCE = module(INPUT, "drink alias = report", 'release_to("reviewer", alias)')
