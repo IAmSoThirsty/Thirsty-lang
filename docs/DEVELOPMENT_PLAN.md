@@ -541,6 +541,11 @@ with the same checked fields on both hosts. They exercise writes through
 `Any`, declaration identity in shared collections, and stdout denial.
 
 
+[Positioned binary file reads](GENERAL_PURPOSE_LANGUAGE.md#positioned-binary-file-reads)
+let an application process a large regular file in bounded windows. Both
+hosts reauthorize the selected path for each read and charge for returned
+bytes. This extends M5 I/O to chunked processing of regular files.
+
 The governed Node compiler supports module-scope local source imports on
 Windows and Linux. It verifies the complete source closure at launch and
 checks each local import before initializing the module. The closure tests

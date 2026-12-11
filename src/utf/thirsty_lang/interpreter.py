@@ -108,6 +108,7 @@ from utf.thirsty_lang.execution import (
 )
 from utf.thirsty_lang.generator_cursor import GeneratorCursor, managed_iteration
 from utf.thirsty_lang.governed_values import NativeValueRegistry
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.module_system import (
     BUILTINS,
     SENSITIVE_STDLIB_CAPABILITIES,
@@ -1638,10 +1639,18 @@ class Interpreter:
             # Filesystem targets carry a real path in arg 0 — broker them through
             # the path guard so traversal/symlink escapes fail closed (C042).
             is_fs = module_path == "thirst::fs"
+            is_chunk = module_path == FILE_CHUNKS_MODULE
 
-            def guarded(*args, __fn=fn, __name=name, __action=action, __is_fs=is_fs):
+            def guarded(
+                *args,
+                __fn=fn,
+                __name=name,
+                __action=action,
+                __is_fs=is_fs,
+                __is_chunk=is_chunk,
+            ):
                 target_detail = args[0] if args else ""
-                if __is_fs:
+                if __is_fs or __is_chunk:
                     from utf.thirsty_lang.js_input import file_path_string
 
                     target_detail = file_path_string(target_detail)
@@ -1674,7 +1683,7 @@ class Interpreter:
                         )
                     return __fn(*args, confined_path=selected)
 
-                if __is_fs and __name == "read_bytes":
+                if __is_chunk or (__is_fs and __name == "read_bytes"):
 
                     def authorize_input(filename: str) -> None:
                         self._gate_capability(

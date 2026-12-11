@@ -29,6 +29,7 @@ from utf.thirsty_lang.js_sqlite_snapshot import SQLITE_SNAPSHOT_RUNTIME
 from utf.thirsty_lang.js_statistics import RUNTIME as STATISTICS_RUNTIME
 from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
+    FILE_CHUNK_RUNTIME,
     GUEST_OPERATION_FAILED,
     JSON_INTEGER_DIGITS,
     JSON_TEXT_LIMIT,
@@ -438,6 +439,7 @@ def host_prelude(
     callables: bool = False,
     interfaces: bool = False,
     bytes_contracts: bool = False,
+    file_chunks: bool = False,
     tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
@@ -476,6 +478,12 @@ def host_prelude(
             ),
         )
         .replace("/*__TYPE_TEST_RUNTIME__*/", _TYPE_TEST_RUNTIME if type_tests else "")
+        .replace(
+            "/*__CHUNK_REPLY__*/", "op === 'read-file-chunk' || " if file_chunks else ""
+        )
+        .replace(
+            "/*__CHUNK_HEX__*/", " || op === 'read-file-chunk'" if file_chunks else ""
+        )
         .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
         .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
         .replace(
@@ -596,6 +604,7 @@ def host_prelude(
                 else ""
             ),
         )
+        + (FILE_CHUNK_RUNTIME if file_chunks else "")
         + (CSV_RUNTIME if csv else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (STATISTICS_RUNTIME if statistics else "")
@@ -939,7 +948,7 @@ function __broker(op, fields = {}) {
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
-    op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
+    /*__CHUNK_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
     op === 'remove-entry' || op === 'governed-call' || op === 'validate-governed-context' ||
     op === 'clock-now' || op === 'clock-epoch-ms' ||
@@ -997,7 +1006,7 @@ function __brokerResult(op, reply, result) {
         }
         return value;
       }
-      if (op === 'read-bytes') {
+      if (op === 'read-bytes'/*__CHUNK_HEX__*/) {
         if (typeof value !== 'string' || value.length % 2 !== 0 ||
             value.length > 2 * __inputLimit || /[^0-9a-f]/.test(value)) {
           throw new Error('Invalid binary file reply');

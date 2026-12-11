@@ -11,13 +11,19 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
+from utf.thirsty_lang.execution import checkpoint_execution
 from utf.thirsty_lang.source_limits import SourceImportBudget
 
 INPUT_LIMIT = 1_048_576
 DIRECTORY_ENTRY_LIMIT = 4096
+FILE_CHUNKS_MODULE = "thirst::file_chunks"
+READ_FILE_CHUNK = "read-file-chunk"
+FILE_CHUNK_MAX_OFFSET = (1 << 63) - 1
+FILE_CHUNK_BYTES_PER_STEP = 256
 READ_TARGETS = {
     "read-file": ("thirst::fs", "thirst::fs.read_file:"),
     "read-bytes": ("thirst::fs", "thirst::fs.read_bytes:"),
+    READ_FILE_CHUNK: (FILE_CHUNKS_MODULE, f"{FILE_CHUNKS_MODULE}.read:"),
     "file-exists": ("thirst::fs", "thirst::fs.exists:"),
     "list-directory": ("thirst::fs", "thirst::fs.list_dir:"),
     "read-env": ("thirst::env", "thirst::env.get:"),
@@ -78,6 +84,26 @@ def decode_file_hex(value: object) -> bytes:
 def read_limit(value: object) -> int:
     if type(value) is not int or not 0 <= value <= INPUT_LIMIT:
         raise ValueError("File read limit must be an integer from 0 to 1048576")
+    return value
+
+
+def file_chunk_offset(value: object) -> int:
+    if type(value) is not int or not 0 <= value <= FILE_CHUNK_MAX_OFFSET:
+        raise ValueError(
+            f"File chunk offset must be an Int from 0 to {FILE_CHUNK_MAX_OFFSET}"
+        )
+    return value
+
+
+def decode_file_chunk_offset(value: object) -> int:
+    if type(value) is not str or re.fullmatch(r"0|[1-9][0-9]{0,18}", value) is None:
+        raise ValueError("Invalid portable file chunk offset")
+    return file_chunk_offset(int(value))
+
+
+def file_chunk_limit(value: object) -> int:
+    if type(value) is not int or not 1 <= value <= INPUT_LIMIT:
+        raise ValueError(f"File chunk limit must be an Int from 1 to {INPUT_LIMIT}")
     return value
 
 
@@ -459,6 +485,42 @@ def read_file_bytes(
         )
     if len(data) > limit:
         raise ValueError("File input exceeds max_bytes")
+    return data
+
+
+def read_file_chunk(
+    parts: tuple[str, ...], offset: int, limit: int, *, root: Path
+) -> bytes:
+    """Read at most limit bytes from the authorized, held regular file."""
+    with _open_input_file(parts, root=root) as stream:
+        fd = stream.fileno()
+        available = os.fstat(fd).st_size - offset
+        if available <= 0:
+            return b""
+        os.lseek(fd, offset, os.SEEK_SET)
+        # Use the held descriptor directly so a small window cannot read ahead.
+        return os.read(fd, min(limit, available))
+
+
+def read_chunk(
+    path: str,
+    offset: int,
+    max_bytes: int,
+    *,
+    authorize_path: Callable[[str], None] | None = None,
+) -> bytes:
+    """Read a single byte window without retaining state between calls."""
+    parts = file_parts(path)
+    offset = file_chunk_offset(offset)
+    limit = file_chunk_limit(max_bytes)
+    root = Path.cwd()
+    if authorize_path is not None:
+        authorize_path(str(root.joinpath(*parts)))
+    checkpoint_execution()
+    data = read_file_chunk(parts, offset, limit, root=root)
+    for _ in range(0, len(data), FILE_CHUNK_BYTES_PER_STEP):
+        checkpoint_execution(step=True)
+    checkpoint_execution()
     return data
 
 

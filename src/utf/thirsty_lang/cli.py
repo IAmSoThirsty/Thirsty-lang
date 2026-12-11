@@ -2058,7 +2058,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
     from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
     from utf.thirsty_lang.js_host import host_prelude
-    from utf.thirsty_lang.js_input import READ_TARGETS
+    from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, READ_TARGETS
     from utf.thirsty_lang.js_path import PATH_MODULE
     from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
@@ -2190,6 +2190,7 @@ def _transpile_to_js(
             crypto=CRYPTO_MODULE in imported_paths,
             tuple_contracts=TupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
+            file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,

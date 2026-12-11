@@ -818,6 +818,7 @@ Governed mode wraps the functions currently declared in
 | Namespace | Mapped actions |
 |---|---|
 | `thirst::fs` | `read_file`, `read_bytes`, `exists`, `list_dir` as `read`. `write_file`, `write_file_atomic`, `write_bytes_atomic`, `mkdir`, `remove` as `write`. |
+| `thirst::file_chunks` | `read` requires a file-specific `read` grant for each positioned binary read. |
 | `thirst::http` | `get`, `post`, `put`, `delete` as `network` |
 | `thirst::net` | TCP/UDP connect, listen/bind, accept, send, receive, and close as `network` |
 | `thirst::env` | `get`, `all` as `read`; `set` as `write` |
@@ -1715,7 +1716,9 @@ import, file input, atomic publication, and stdout.
 Use `thirst::fs.write_bytes_atomic` to save a frame and `thirst::fs.read_bytes`
 to reopen it on either host. Each file operation requires its own TARL effect
 grant. See [Binary files](GENERAL_PURPOSE_LANGUAGE.md#binary-files) for the
-permissions and a complete example.
+permissions and a complete example. For files larger than one bounded
+window, use [positioned binary file reads](GENERAL_PURPOSE_LANGUAGE.md#positioned-binary-file-reads)
+to process chunks on both hosts.
 
 The minimum frame is 44 bytes. The decoder verifies magic, version, declared
 length, CRC32, and SHA-256. `StreamDecoder` buffers partial input and can

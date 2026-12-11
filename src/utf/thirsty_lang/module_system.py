@@ -22,6 +22,7 @@ from utf.thirsty_lang import (
     text_tools,
     time_tools,
 )
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
     checked_removal,
@@ -58,6 +59,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
     "thirst::time": {"now": "read", "epoch_ms": "read", "sleep": "execute"},
     "thirst::crypto": {"random_bytes": "read", "uuid4": "read"},
     "thirst::path": {"absolute": "read", "relative": "read"},
+    FILE_CHUNKS_MODULE: {"read": "read"},
     "thirst::fs": {
         "read_file": "read",
         "read_bytes": "read",
@@ -219,6 +221,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
             "sum",
         }
     ),
+    FILE_CHUNKS_MODULE: frozenset(),
     "thirst::net": frozenset(),
     "thirst::sqlite": frozenset({"query_snapshot"}),
     "thirst::yaml": frozenset({"parse", "dump"}),
@@ -1650,6 +1653,7 @@ STDLIB_MODULES = {
     "thirst::crypto": _make_crypto_module,
     "thirst::reservoir": _make_reservoir_module,
     "thirst::fs": _make_fs_module,
+    FILE_CHUNKS_MODULE: lambda: {"read": read_chunk},
     "thirst::path": _make_path_module,
     "thirst::json": _make_json_module,
     csv_codec.MODULE: lambda: {

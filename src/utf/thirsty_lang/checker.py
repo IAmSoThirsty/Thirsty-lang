@@ -100,6 +100,7 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
     TYPE_TEST_TARGETS,
@@ -1705,6 +1706,15 @@ class Checker:
                         IntType(),
                         effects=frozenset(),
                     ),
+                },
+            )
+        elif stmt.module_path == FILE_CHUNKS_MODULE:
+            descriptor = ModuleType(
+                FILE_CHUNKS_MODULE,
+                {
+                    "read": FunctionType(
+                        [StringType(), IntType(), IntType()], BytesType()
+                    )
                 },
             )
         elif stmt.module_path == RANGE_MODULE:

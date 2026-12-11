@@ -3023,6 +3023,38 @@ fs.write_bytes_atomic("report.tscgb", report)
 pour frames.decode(fs.read_bytes("report.tscgb"))
 ```
 
+### Positioned binary file reads
+
+`thirst::file_chunks.read(path, offset, max_bytes)` returns immutable
+`Bytes` from a regular file on the reference interpreter and governed Node
+on Windows and Linux. The offset is a zero-based `Int` from zero through
+`9223372036854775807`. The limit is an `Int` from 1 through 1,048,576.
+The host requests at most that many octets from the held file. A read can
+return a shorter chunk. An offset at or beyond EOF returns empty `Bytes`. Each call
+opens the then-current file, so separate reads observe it at their
+respective read times. The hosts charge one execution step per group of up
+to 256 returned bytes.
+
+```thirsty
+import "thirst::file_chunks" as chunks
+
+drink mut position: Int = 0
+drink mut part: Bytes = chunks.read("report.bin", position, 65536)
+refill (length(part) > 0) {
+    position = position + length(part)
+    part = chunks.read("report.bin", position, 65536)
+}
+pour position
+```
+
+The program counts the bytes in a potentially large binary file. Its policy
+requires `import` on `thirst::file_chunks`, `read` on
+`thirst::file_chunks.read:report.bin`, and `write` on `stdout`. The read
+permission applies to every chunk, including the EOF check. Programs may
+call it inside a function that explicitly allows the file's read target.
+The reference host with `--path-guard-root` requires the canonical absolute
+file target. Both hosts use the held-file path rules described above.
+
 Governed Node supports module-scope `struct` and `enum` declarations.
 Constructors can be called directly, through a callable alias, or with
 `new`. An enum variant belongs to its declaration even if another enum
