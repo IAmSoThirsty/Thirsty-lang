@@ -48,6 +48,8 @@ from utf.thirsty_lang.js_stdlib import (
 )
 from utf.thirsty_lang.js_tscgb import TSCGB_RUNTIME
 from utf.thirsty_lang.js_unfold import (
+    STREAM_OPERATOR_EXPORTS,
+    STREAM_OPERATOR_RUNTIME,
     UNFOLD_CONTRACT,
     UNFOLD_DISPLAY,
     UNFOLD_ITEM_CHECK,
@@ -527,6 +529,7 @@ def host_prelude(
     payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
+    stream_operators: bool = False,
     generators: bool = False,
     fountains: bool = False,
     fountain_iterables: bool = False,
@@ -740,7 +743,14 @@ def host_prelude(
         + (_ENUM_MATCH_RUNTIME if enum_matches else "")
         + (_PAYLOAD_ENUM_RUNTIME if payload_enums else "")
         + (_INTERFACE_RUNTIME if interfaces else "")
-        + (UNFOLD_RUNTIME if unfolds else "")
+        + (
+            UNFOLD_RUNTIME.replace(
+                "/*__STREAM_OPERATORS__*/", STREAM_OPERATOR_EXPORTS if stream_operators else ""
+            )
+            if unfolds
+            else ""
+        )
+        + (STREAM_OPERATOR_RUNTIME if stream_operators else "")
         + (GENERATOR_RUNTIME if generators else "")
         + (fountain_runtime(callables=callables) if fountains else "")
         + (ITERABLE_FOUNTAIN_RUNTIME if fountain_iterables else "")

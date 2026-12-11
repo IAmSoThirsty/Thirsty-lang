@@ -1747,7 +1747,12 @@ class Interpreter:
         policy = dict(SENSITIVE_STDLIB_CAPABILITIES.get(module_path, {}))
 
         if module_path == UNFOLD_MODULE:
-            module = {"unfold": partial(module["unfold"], bind=self._bind_callable)}
+            module = {
+                "unfold": partial(module["unfold"], bind=self._bind_callable),
+                "take": partial(module["take"], bind=self._bind_callable),
+                "map": partial(module["map"], bind=self._bind_callable, invoke=self._invoke),
+                "filter": partial(module["filter"], bind=self._bind_callable, invoke=self._invoke),
+            }
         wrapped = {
             name: self._bind_callable(function) for name, function in module.items()
         }

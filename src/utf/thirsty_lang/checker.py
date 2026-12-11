@@ -2212,7 +2212,16 @@ class Checker:
                 {
                     "unfold": FunctionType(
                         [AnyType(), AnyType()], UnfoldType(), effects=frozenset()
-                    )
+                    ),
+                    "take": FunctionType(
+                        [UnfoldType(), IntType()], UnfoldType(), effects=frozenset()
+                    ),
+                    "map": FunctionType(
+                        [UnfoldType(), AnyType()], UnfoldType(), effects=frozenset()
+                    ),
+                    "filter": FunctionType(
+                        [UnfoldType(), AnyType()], UnfoldType(), effects=frozenset()
+                    ),
                 },
             )
         if self._effect_instructions is not None:

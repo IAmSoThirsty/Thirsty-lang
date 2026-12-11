@@ -50,6 +50,7 @@ from utf.thirsty_lang.source_limits import (
     read_source_stream,
     read_source_text,
 )
+from utf.thirsty_lang.stream_tools import filter_items, map_items, take
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, unfold
 
 # Module cache: store resolved modules by import path
@@ -138,7 +139,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 # Runtime wrappers retain execution restrictions for those callback paths.
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     RANGE_MODULE: frozenset({"between"}),
-    UNFOLD_MODULE: frozenset({"unfold"}),
+    UNFOLD_MODULE: frozenset({"unfold", "take", "map", "filter"}),
     decimal_value.MODULE: frozenset(
         {
             "parse",
@@ -1735,7 +1736,7 @@ def _make_toml_module() -> dict:
 
 STDLIB_MODULES = {
     RANGE_MODULE: lambda: {"between": RangeValue},
-    UNFOLD_MODULE: lambda: {"unfold": unfold},
+    UNFOLD_MODULE: lambda: {"unfold": unfold, "take": take, "map": map_items, "filter": filter_items},
     decimal_value.MODULE: decimal_value.exports,
     decimal_statistics.MODULE: decimal_statistics.exports,
     text_tools.TEXT_MODULE: _make_text_module,

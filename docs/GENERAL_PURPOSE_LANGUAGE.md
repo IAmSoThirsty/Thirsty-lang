@@ -1118,6 +1118,43 @@ contracts in force. Incompatible concrete contracts on the same producer
 are refused without changing its prior contract. A yielded mutable item,
 such as a `Reservoir[Int]`, retains its usual write checks through aliases.
 
+### Lazy stream operators
+
+| Operation | Pull behavior |
+|---|---|
+| `iter.take(values, count)` | Yield at most the requested number of items without requesting an additional upstream item. A zero count leaves the source unopened. |
+| `iter.map(values, transform)` | Apply a one-argument function to each item as the consumer requests it. |
+| `iter.filter(values, predicate)` | Yield only the items for which the one-argument predicate returns `true`. Other predicate results must be `false`. |
+
+These operations accept an `Unfold`, including guest generators and
+file line streams, and return a replayable `Unfold`. Construction makes
+no pulls. Each traversal opens its own upstream cursor. A count must be
+a nonnegative `Int`. The operators retain no intermediate collection.
+Annotate the returned value with `Unfold[T]` to enforce its item type
+before delivery. Mapped callbacks determine the resulting item values.
+
+```thirsty
+import "thirst::iter" as iter
+
+glass next_number(n: Int) effects [] { return [n, n + 1] }
+glass even(n: Int) -> Bool effects [] { return n % 2 == 0 }
+glass square(n: Int) -> Int effects [] { return n * n }
+
+drink numbers: Unfold[Int] = iter.unfold(1, next_number)
+drink selected = iter.filter(numbers, even)
+drink first_three: Unfold[Int] = iter.take(iter.map(selected, square), 3)
+for n in first_three { pour n }
+```
+
+Grant `import thirst::iter` and `write stdout` to print `4`, `16`, and `36`
+on separate lines. Pulls preserve restrictions from the operator's creator,
+the upstream producer and callback definitions, and the live consumer.
+Rejected items still consume execution steps. Normal exhaustion, early loop
+exit, and recoverable errors dispose of an active upstream generator.
+A terminal governance denial or execution stop abandons the chain and
+prevents further guest finalizers from running.
+
+
 ## Suspended generator functions
 
 Declare a generator with `glass*`. Calling it binds arguments and creates

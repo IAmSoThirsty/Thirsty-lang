@@ -2299,6 +2299,7 @@ def _transpile_to_js(
         if isinstance(stmt, ImportStmt)
     }
     reads = bool(imported_paths & input_modules)
+    stream_operators = UNFOLD_MODULE in imported_paths
     runtime_features: set[type] = set()
     call_fields: set[str] = set()
     closure_tags: dict[int, str] = {}
@@ -2380,6 +2381,7 @@ def _transpile_to_js(
             lines.insert(line, f"__typeTestNominals.add({json.dumps(tag)});")
     if policy is not None:
         mode = ast.header.mode if ast.header else None
+        generators = stream_operators or GeneratorDecl in runtime_features
         lines[prelude_index] = host_prelude(
             policy,
             pure=mode == "pure",
@@ -2412,7 +2414,8 @@ def _transpile_to_js(
             unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths)
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
-            generators=GeneratorDecl in runtime_features,
+            stream_operators=stream_operators,
+            generators=generators,
             fountains=ClassDecl in runtime_features,
             fountain_iterables=IterableFountainDecl in runtime_features,
             combines=CombineExpr in runtime_features,
@@ -2430,10 +2433,10 @@ def _transpile_to_js(
             lines.append(STDIN_RUNTIME)
             reads = True
         lines.extend(["try {", "  __broker('bind');", "  __executeGuest();"])
-        if GeneratorDecl in runtime_features:
+        if generators:
             lines.append("  if (__terminalError) throw __terminalError;")
         lines.append("} catch (error) {")
-        if GeneratorDecl in runtime_features:
+        if generators:
             lines.append("  error = __terminalError ?? error;")
         lines.extend(
             [
