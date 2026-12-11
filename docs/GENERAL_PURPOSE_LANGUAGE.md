@@ -2030,9 +2030,9 @@ drink input = json.parse_checked('{"name":"inventory","count":4}', schema)
 pour json.get(input, "count")
 ~~~
 
-Use Boolean schemas or typed objects. A typed object requires `type` (a single
-name or a list of distinct alternatives) and accepts only the keywords applicable
-to the declared types.
+Use a Boolean schema, a typed object, or an object with at least one
+composition or reference keyword. `type` accepts a single name or a list of
+distinct alternatives. Structural keywords apply to the declared types.
 
 | Type | Supported keywords |
 |---|---|
@@ -2046,9 +2046,35 @@ An omitted `additionalProperties` accepts extra fields. Use `false` to close a
 record, or supply a schema to check each extra value. An omitted `items` accepts
 any array elements. Length counts Unicode scalars. An `integer` is a JSON token
 decoded into Thirsty-Lang `Int`, so `1` is accepted and `1.0` is decoded as a
-floating-point number. `number` accepts both representations. This structural
-profile rejects unknown keywords, including references, instead of silently
-skipping their assertions.
+floating-point number. `number` accepts both representations.
+
+Put reusable schemas in the root `$defs` object. Use `"$ref":"#/$defs/name"`
+to apply a definition, alongside any constraints at the same location.
+The last path segment uses JSON Pointer escaping (`~0` for a tilde and
+`~1` for a slash). URL percent escapes are decoded before pointer escapes.
+A definition can refer to one declared later. Recursive definitions may
+descend into an object member or array element. A reference cycle that
+evaluates the same input location is rejected before document validation.
+References resolve inside the supplied schema text. The validator does not
+read files or fetch external schemas.
+
+`allOf` requires all schemas in its array to match. `anyOf` requires one or
+more, and `oneOf` requires exactly one. Each takes a nonempty array.
+`not` succeeds when its single schema fails to match. For example, this
+contract permits a nonnegative integer up to 10, or a string of up to
+three Unicode scalars.
+
+~~~json
+{
+  "$defs": {"count": {"type":"integer","minimum":0,"maximum":10}},
+  "oneOf": [{"$ref":"#/$defs/count"},{"type":"string","maxLength":3}]
+}
+~~~
+
+All definitions and branches are checked even if a document would not reach
+them. The validator rejects unknown keywords. Evaluation allows 200,000 schema
+visits and 192 levels of descent through data and schemas. A resource-limit
+failure aborts validation, including inside `anyOf`, `oneOf` or `not`.
 
 A schema is limited to 64 KiB, depth 32 and 4,096 value nodes. A document is
 limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate

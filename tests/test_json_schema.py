@@ -196,3 +196,123 @@ def test_installed_checked_json_has_host_parity(tmp_path, case):
             output=expected,
             error=error,
         )
+
+
+TREE_SCHEMA = {
+    "$defs": {
+        "v/ä~": {"type": "integer", "minimum": 0},
+        "node": {
+            "type": "object",
+            "required": ["value", "children"],
+            "additionalProperties": False,
+            "properties": {
+                "value": {"$ref": "#/$defs/v~1%C3%A4~0"},
+                "children": {"type": "array", "items": {"$ref": "#/$defs/node"}},
+            },
+        },
+    },
+    "$ref": "#/$defs/node",
+}
+TREE_RECORD = {"value": GOOD["count"], "children": [{"value": 8, "children": []}]}
+
+
+def test_local_definitions_support_forward_and_productive_recursive_references():
+    assert checked(TREE_RECORD, TREE_SCHEMA) == TREE_RECORD
+    with pytest.raises(ValueError, match=r'"/children/0/value" \(minimum\)'):
+        checked({"value": 1, "children": [{"value": -1, "children": []}]}, TREE_SCHEMA)
+    assert checked(1, {"$defs": {"": True}, "$ref": "#/$defs/"}) == 1
+
+
+def test_logical_keywords_and_reference_siblings_apply_on_the_same_value():
+    schema = {
+        "$defs": {"count": {"type": "integer", "minimum": 0}},
+        "$ref": "#/$defs/count",
+        "allOf": [{"type": "integer", "maximum": 10}],
+        "anyOf": [{"type": "integer", "maximum": 2}, {"type": "integer", "minimum": 8}],
+        "oneOf": [{"type": "integer", "maximum": 3}, {"type": "integer", "minimum": 7}],
+        "not": {"type": "integer", "minimum": 10},
+    }
+    assert checked(9, schema) == 9
+    for invalid, keyword in ((-1, "minimum"), (5, "anyOf"), (10, "not"), (11, "maximum")):
+        with pytest.raises(ValueError, match=keyword):
+            checked(invalid, schema)
+    with pytest.raises(ValueError, match="oneOf"):
+        checked(5, {"oneOf": [{"type": "integer"}, {"type": "number"}]})
+    with pytest.raises(ValueError, match="oneOf"):
+        checked(5, {"oneOf": [False, False]})
+
+
+@pytest.mark.parametrize(
+    ("schema", "error"),
+    [
+        ({"$ref": "https://example.invalid/schema"}, "must be local"),
+        ({"$ref": "#/properties/secret"}, "root definition"),
+        ({"$ref": "#/$defs/no"}, "Unknown JSON schema definition"),
+        ({"$ref": "#/$defs/bad~2"}, "reference escape"),
+        ({"$ref": "#/$defs/bad%2"}, "reference escape"),
+        ({"$ref": "#/$defs/bad%FF"}, "reference encoding"),
+        ({"$defs": [], "$ref": "#/$defs/a"}, "must be an object"),
+        ({"anyOf": [True, {"allOf": []}]}, "nonempty array"),
+        ({"not": 3}, "Boolean or a typed/applicator object"),
+        ({"type": "integer", "$defs": {"unused": {"$ref": "#/$defs/unused"}}}, "cycle"),
+        (
+            {
+                "$defs": {"a": {"allOf": [{"$ref": "#/$defs/b"}]}, "b": {"not": {"$ref": "#/$defs/a"}}},
+                "$ref": "#/$defs/a",
+            },
+            "cycle",
+        ),
+        (
+            {"$defs": {"a": {"type": "integer", "$defs": {"nested": True}}}, "$ref": "#/$defs/a"},
+            "unsupported",
+        ),
+    ],
+)
+def test_invalid_schema_references_are_rejected_before_data(schema, error):
+    with pytest.raises(ValueError, match=error):
+        checked(None, schema)
+
+
+def test_resource_failure_is_not_a_recoverable_branch_mismatch():
+    definitions = {"d0": True}
+    for i in range(1, 21):
+        back = {"$ref": f"#/$defs/d{i-1}"}
+        definitions[f"d{i}"] = {"allOf": [back, back]}
+    bomb = {"$defs": definitions, "not": {"$ref": "#/$defs/d20"}}
+    with pytest.raises(ValueError, match="depth or work limit"):
+        checked(None, bomb)
+    chain = {str(i): {"$ref": f"#/$defs/{i+1}"} for i in range(210)}
+    chain["210"] = True
+    with pytest.raises(ValueError, match="depth or work limit"):
+        checked(None, {"$defs": chain, "$ref": "#/$defs/0"})
+
+
+def test_composed_schema_runs_under_the_same_pure_contract_on_both_hosts(tmp_path):
+    if shutil.which("node") is None:
+        pytest.skip("Node is required for cross-host schema verification")
+
+    def literal(value):
+        return json.dumps(json.dumps(value, ensure_ascii=False), ensure_ascii=False)
+
+    schema = {
+        "allOf": [{"$ref": TREE_SCHEMA["$ref"]}, {"type": "object"}],
+        "$defs": TREE_SCHEMA["$defs"],
+    }
+    invalid = {"value": -1, "children": []}
+    source = write(
+        tmp_path / "composed.thirsty",
+        'import "thirst::json" as json\n'
+        'glass validate(source: String, schema: String) -> Int effects [] {\n'
+        '    return json.get(json.parse_checked(source, schema), "value")\n'
+        '}\n'
+        f'pour validate({literal(TREE_RECORD)}, {literal(schema)})\n'
+        f'spillage {{ pour validate({literal(invalid)}, {literal(schema)}) }}\n'
+        'error { pour "invalid record" }\n',
+    )
+    policy = write(tmp_path / "composed.tarl", ALLOW)
+    launch(tmp_path, "build", source, "--policy", policy)
+    for host, artifact in (("run", source), ("run-js", source.with_suffix(".js"))):
+        launch(
+            tmp_path, host, artifact, "--policy", policy, "--authority", "reporter",
+            "--timeout-seconds", 45, output=f"{TREE_RECORD['value']}\ninvalid record\n",
+        )
