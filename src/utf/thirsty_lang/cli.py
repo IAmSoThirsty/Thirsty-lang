@@ -111,6 +111,13 @@ from utf.thirsty_lang.source_limits import (
     read_source_text,
 )
 from utf.thirsty_lang.token import TokenType
+from utf.thirsty_lang.write_instructions import (
+    AssignValue,
+    DeclareVariable,
+    IndexDestination,
+    MemberDestination,
+    WriteInstruction,
+)
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.proof_obligations import DerivedContextSchema
@@ -2573,12 +2580,19 @@ def _emit_js_module(
                 return checked.invocation_instruction(stmt, instruction_type)
             if issubclass(instruction_type, ControlFlowInstruction):
                 return checked.control_flow_instruction(stmt, instruction_type)
+            if issubclass(instruction_type, WriteInstruction):
+                return checked.write_instruction(stmt, instruction_type)
             return checked.effect_instruction(stmt, instruction_type)
-        descriptor = (
-            checked.resolve_annotation(stmt, annotation)
-            if checked is not None and annotation is not None
-            else None
-        )
+        if isinstance(stmt, DeclareVariable):
+            annotation = stmt.annotation
+            descriptor = stmt.binding_type if annotation is not None else None
+            field = stmt.initializer is None and annotation is not None
+        else:
+            descriptor = (
+                checked.resolve_annotation(stmt, annotation)
+                if checked is not None and annotation is not None
+                else None
+            )
         contract = collection_contract(
             annotation,
             checked_type=descriptor,
@@ -2599,13 +2613,12 @@ def _emit_js_module(
         return contract
 
     def bindings(statements):
-        return {
-            s.name: contract_for(
-                s, s.var_type, field=s.init_expr is None and s.var_type is not None
-            )
-            for s in statements
-            if isinstance(s, VariableDecl)
-        }
+        contracts = {}
+        for stmt in statements:
+            if isinstance(stmt, VariableDecl):
+                declaration = contract_for(stmt, None, instruction_type=DeclareVariable)
+                contracts[declaration.name] = contract_for(declaration, None)
+        return contracts
 
     globals_ = bindings(ast.stmts) if guarded else None
     # Generate main execution
@@ -3667,59 +3680,67 @@ def _js_stmt(
             f"{prefix}const {binding} = __importStdlib({json.dumps(instruction.requested_path)});"
         )
     elif isinstance(stmt, VariableDecl):
-        # The initializer still sees the previous lexical binding.
-        if contracts is not None and stmt.init_expr is None:
-            message = json.dumps(
-                f"'strict' module requires '{stmt.name}' to be initialized"
+        if contracts is not None:
+            declaration = contract_for(stmt, None, instruction_type=DeclareVariable)
+            name, initializer, mutable = (
+                declaration.name,
+                declaration.initializer,
+                declaration.mutable,
             )
+            contract = (
+                contract_for(declaration, None)
+                if names is not None
+                else contracts.get(name)
+            )
+        else:
+            name, initializer, mutable = stmt.name, stmt.init_expr, stmt.is_mut
+            contract = None
+
+        # The initializer still sees the previous lexical binding.
+        if contracts is not None and initializer is None:
+            message = json.dumps(f"'strict' module requires '{name}' to be initialized")
             lines.append(f"{prefix}if (__strict) throw new Error({message});")
-        binding = _js_name(stmt.name)
-        contract = contracts.get(stmt.name) if contracts is not None else None
-        recursive = isinstance(stmt.init_expr, LambdaExpr)
+        binding = _js_name(name)
+        recursive = isinstance(initializer, LambdaExpr)
         if names is not None:
             binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
-            contract = contract_for(
-                stmt,
-                stmt.var_type,
-                field=stmt.init_expr is None and stmt.var_type is not None,
-            )
             if recursive:
                 # The callable body can see this binding when invoked.
-                names[stmt.name] = binding
-                contracts[stmt.name] = contract
-        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
+                names[name] = binding
+                contracts[name] = contract
+        value = emit(initializer) if initializer is not None else "null"
         if names is not None and not recursive:
-            names[stmt.name] = binding
-            contracts[stmt.name] = contract
-        if contracts is not None and stmt.init_expr is not None:
+            names[name] = binding
+            contracts[name] = contract
+        if contracts is not None and initializer is not None:
             value = bind_expression(value, contract, stmt.span)
-        kind = "let" if stmt.is_mut else "const"
+        kind = "let" if mutable else "const"
         lines.append(f"{prefix}{kind} {binding} = {value};")
+    elif contracts is not None and isinstance(stmt, AssignStmt):
+        assignment = contract_for(stmt, None, instruction_type=AssignValue)
+        destination = assignment.destination
+        value = emit(assignment.value)
+        if isinstance(destination, Identifier):
+            value = bind_expression(value, contracts.get(destination.name), stmt.span)
+            target = _js_expression(destination, names)
+            lines.append(f"{prefix}{remember}{target} = {value};")
+        elif isinstance(destination, MemberDestination):
+            receiver = emit(destination.receiver)
+            name = json.dumps(destination.name)
+            lines.append(
+                f"{prefix}{remember}__setMember({value}, {receiver}, {name}, '{loc}');"
+            )
+        else:
+            assert isinstance(destination, IndexDestination)
+            receiver = emit(destination.receiver)
+            key = emit(destination.key)
+            lines.append(
+                f"{prefix}{remember}__set({value}, {receiver}, {key}, '{loc}');"
+            )
     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, Identifier):
         value = emit(stmt.value)
-        if contracts is not None:
-            value = bind_expression(value, contracts.get(stmt.target.name), stmt.span)
         target = _js_expression(stmt.target, names)
         lines.append(f"{prefix}{remember}{target} = {value};")
-    elif (
-        contracts is not None
-        and isinstance(stmt, AssignStmt)
-        and isinstance(stmt.target, MemberAccess)
-    ):
-        member = stmt.target
-        name = json.dumps(member.member)
-        lines.append(
-            f"{prefix}{remember}__setMember({emit(stmt.value)}, {emit(member.obj)}, {name}, '{loc}');"
-        )
-    elif (
-        contracts is not None
-        and isinstance(stmt, AssignStmt)
-        and isinstance(stmt.target, Subscript)
-    ):
-        indexed = stmt.target
-        lines.append(
-            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(indexed.obj)}, {emit(indexed.index)}, '{loc}');"
-        )
     elif contracts is not None and isinstance(stmt, IfStmt):
         instruction = contract_for(stmt, None, instruction_type=BranchInstruction)
         lines.append(f"{prefix}if (__truth({emit(instruction.condition)})) {{")

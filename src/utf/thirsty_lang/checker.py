@@ -169,6 +169,14 @@ from utf.thirsty_lang.typesys import (
     unify,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+from utf.thirsty_lang.write_instructions import (
+    AssignValue,
+    DeclareVariable,
+    IndexDestination,
+    MemberDestination,
+    WriteDestination,
+    WriteInstruction,
+)
 
 _SCALAR_LITERALS = (IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, NoneLiteral)
 
@@ -293,6 +301,7 @@ class Checker:
         effect_instructions: dict[int, EffectInstruction] | None = None,
         invocation_instructions: dict[int, InvocationInstruction] | None = None,
         control_flow_instructions: dict[int, ControlFlowInstruction] | None = None,
+        write_instructions: dict[int, WriteInstruction] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
@@ -302,6 +311,8 @@ class Checker:
         self._effect_instructions = effect_instructions
         self._invocation_instructions = invocation_instructions
         self._control_flow_instructions = control_flow_instructions
+        self._write_instructions = write_instructions
+        self._collecting_predicate_facts = False
         self._type_aliases: dict[str, TypeAlias] = {}
         self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
@@ -371,6 +382,8 @@ class Checker:
             self._invocation_instructions.clear()
         if self._control_flow_instructions is not None:
             self._control_flow_instructions.clear()
+        if self._write_instructions is not None:
+            self._write_instructions.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -706,7 +719,8 @@ class Checker:
                         target=stmt.target,
                         value=StringLiteral(value="", span=stmt.span),
                         span=stmt.span,
-                    )
+                    ),
+                    record=False,
                 )
                 if self._effect_instructions is not None:
                     target = self.scope.lookup(stmt.target.name)
@@ -888,9 +902,21 @@ class Checker:
         scope = self.scope
         if stmt.name in scope.bindings:
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+            if (
+                self._collecting_predicate_facts
+                and self._write_instructions is not None
+            ):
+                # Predicate code can be short-circuited at runtime. Visit this
+                # initializer for lowering without installing a second binding.
+                init = stmt.init_expr
+                init_type = self._check_expr(init) if init is not None else None
+                self._record_variable_declaration(
+                    stmt, expected if expected is not None else ErrorType(), init_type
+                )
             return
+        binding_type = expected if expected is not None else AnyType()
         binding = {
-            "type": expected or AnyType(),
+            "type": binding_type,
             "is_mut": stmt.is_mut,
             "kind": "variable",
         }
@@ -899,6 +925,7 @@ class Checker:
             if expected is not None and not isinstance(expected, (AnyType, VoidType)):
                 binding["assignment"] = object()
             scope.declare(stmt.name, binding)
+            self._record_variable_declaration(stmt, binding_type, None)
             return
         recursive = isinstance(init, LambdaExpr)
         pending = scope.pending_bindings
@@ -928,15 +955,30 @@ class Checker:
                 )
         finally:
             scope.pending_bindings = pending
-        binding["type"] = expected if expected is not None else expr_type
+        binding_type = expected if expected is not None else expr_type
+        binding["type"] = binding_type
         if not recursive:
             scope.declare(stmt.name, binding)
+        self._record_variable_declaration(stmt, binding_type, expr_type)
         if (
             expected is None
             and isinstance(init, (ArrayLiteral, DictLiteral))
             and _closed_literal(init)
         ):
             self._literal_shapes[stmt.name] = init
+
+    def _record_variable_declaration(
+        self, stmt: VariableDecl, binding_type: Type, initializer_type: Type | None
+    ) -> None:
+        if self._write_instructions is not None:
+            self._write_instructions[id(stmt)] = DeclareVariable(
+                stmt.name,
+                stmt.var_type,
+                binding_type,
+                stmt.init_expr,
+                initializer_type,
+                stmt.is_mut,
+            )
 
     def _check_lambda(
         self, expr: LambdaExpr, binding: dict | None = None
@@ -1097,6 +1139,7 @@ class Checker:
                 self._resolved_annotations is not None
                 or self._callable_effects is not None
                 or self._invocation_instructions is not None
+                or self._write_instructions is not None
             ):
                 self._collect_governed_predicate_facts(stmt, ret_type)
             # The exit contract binds result in this environment after the body.
@@ -1117,6 +1160,8 @@ class Checker:
         # into a new static check or applying predicate facts to the body.
         previous_errors = self.errors
         previous_shapes = self._literal_shapes
+        previous_capture = self._collecting_predicate_facts
+        self._collecting_predicate_facts = True
         self.errors = []
         self._literal_shapes = {}
         self.enter_scope(deferred=True)
@@ -1133,6 +1178,7 @@ class Checker:
             self.exit_scope()
             self._literal_shapes = previous_shapes
             self.errors = previous_errors
+            self._collecting_predicate_facts = previous_capture
 
     def _check_parameter_default(self, default: Expr, expected: Type) -> None:
         actual = self._check_expr(default)
@@ -1786,49 +1832,68 @@ class Checker:
                 )
             )
 
-    def _check_assign_stmt(self, stmt: AssignStmt):
+    def _check_assign_stmt(self, stmt: AssignStmt, *, record: bool = True) -> None:
         before = len(self.errors)
+        instructions = self._write_instructions if record else None
+        destination: WriteDestination | None = None
         actual = self._check_expr(stmt.value)
         expected: Type = AnyType()
         expected_types: list[Type] | None = None
         assignment = None
         if isinstance(stmt.target, Identifier):
             name = stmt.target.name
-            if self._reject_pending_capture(name, stmt.target):
-                return
-            info = self.scope.lookup(name)
+            pending = self._reject_pending_capture(name, stmt.target)
+            info = None if pending else self.scope.lookup(name)
             if info is None:
-                # Check "did you mean?"
-                all_names = list(self.scope.bindings.keys()) if self.scope else []
-                s: Scope | None = self.scope
-                while s:
-                    all_names.extend(s.bindings.keys())
-                    s = s.parent
-                suggestions = _nearest_match(name, all_names)
-                msg = f"Unknown identifier: '{name}'"
-                if suggestions:
-                    msg += f" Did you mean: {', '.join(suggestions)}?"
-                self.errors.append(Diagnostic("E011", msg, stmt.span, "error"))
+                if not pending:
+                    # Check "did you mean?"
+                    all_names = list(self.scope.bindings.keys()) if self.scope else []
+                    s: Scope | None = self.scope
+                    while s:
+                        all_names.extend(s.bindings.keys())
+                        s = s.parent
+                    suggestions = _nearest_match(name, all_names)
+                    msg = f"Unknown identifier: '{name}'"
+                    if suggestions:
+                        msg += f" Did you mean: {', '.join(suggestions)}?"
+                    self.errors.append(Diagnostic("E011", msg, stmt.span, "error"))
+                if instructions is not None:
+                    instructions[id(stmt)] = AssignValue(
+                        stmt.target, stmt.value, actual, (ErrorType(),)
+                    )
                 return
             if not info.get("is_mut", False):
                 self.errors.append(make_error("E020", span=stmt.span, name=name))
             expected = info.get("type", AnyType())
             assignment = info.get("assignment")
+            if instructions is not None:
+                destination = stmt.target
         elif isinstance(stmt.target, SliceExpr):
             self._unsupported(stmt.target, "Slice assignment is not supported")
             self._check_expr(stmt.target)
             return
         elif isinstance(stmt.target, Subscript):
-            expected_types = self._subscript_targets(stmt.target, assignment=True)
+            collection_type, index_type, expected_types = self._subscript_targets(
+                stmt.target, assignment=True
+            )
+            if instructions is not None:
+                destination = IndexDestination(
+                    stmt.target.obj, collection_type, stmt.target.index, index_type
+                )
         elif isinstance(stmt.target, MemberAccess):
             object_type = self._check_expr(stmt.target.obj)
             expected_types = [
                 self._check_member_type(item, stmt.target, assignment=True)
                 for item in _alternatives(object_type)
             ]
+            if instructions is not None:
+                destination = MemberDestination(
+                    stmt.target.obj, object_type, stmt.target.member
+                )
         else:
             expected = self._check_expr(stmt.target)
-        for target_type in expected_types if expected_types is not None else [expected]:
+        targets = expected_types if expected_types is not None else [expected]
+        for target_type in targets:
             if not self._is_expr_assignable(stmt.value, actual, target_type):
                 self.errors.append(
                     make_error(
@@ -1840,6 +1905,10 @@ class Checker:
                 )
         if assignment is not None and len(self.errors) == before:
             self._assigned.add(assignment)
+        if destination is not None and instructions is not None:
+            instructions[id(stmt)] = AssignValue(
+                destination, stmt.value, actual, tuple(targets)
+            )
 
     def _read_type(self, binding: dict) -> Type:
         declared = cast(Type, binding.get("type", AnyType()))
@@ -2071,17 +2140,20 @@ class Checker:
         return True
 
     def _check_subscript(self, expr: Subscript, *, assignment: bool = False) -> Type:
-        targets = self._subscript_targets(expr, assignment=assignment)
+        _, _, targets = self._subscript_targets(expr, assignment=assignment)
         slot = None if assignment else self._literal_slot(expr)
         return self._check_expr(slot) if slot is not None else _join_types(targets)
 
-    def _subscript_targets(self, expr: Subscript, *, assignment: bool) -> list[Type]:
+    def _subscript_targets(
+        self, expr: Subscript, *, assignment: bool
+    ) -> tuple[Type, Type, list[Type]]:
         collection_type = self._check_expr(expr.obj)
         index_type = self._check_expr(expr.index)
-        return [
+        targets = [
             self._subscript_type(item, index_type, expr, assignment=assignment)
             for item in _alternatives(collection_type)
         ]
+        return collection_type, index_type, targets
 
     def _subscript_type(
         self,

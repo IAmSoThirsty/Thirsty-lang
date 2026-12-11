@@ -6,6 +6,7 @@ from types import MappingProxyType
 import pytest
 
 from utf.thirsty_lang import checked_ir, cli, js_host
+from utf.thirsty_lang.ast import AssignStmt, Identifier
 from utf.thirsty_lang.checked_ir import check_module_ir
 from utf.thirsty_lang.control_flow_instructions import (
     BranchInstruction,
@@ -39,6 +40,12 @@ from utf.thirsty_lang.typesys import (
     StringType,
     StructType,
     VoidType,
+)
+from utf.thirsty_lang.write_instructions import (
+    AssignValue,
+    DeclareVariable,
+    IndexDestination,
+    MemberDestination,
 )
 
 from .test_function_effect_bounds import compile_program, run_both
@@ -146,6 +153,7 @@ def test_checked_io_and_import_instructions_retain_types_and_targets():
     assert not errors
     module = check_module_ir(program)
     import_stmt, _, sip, pour = program.stmts
+    assert module.write_instructions.keys() == {id(program.stmts[1])}
     load = module.effect_instruction(import_stmt, ImportModule)
     read = module.effect_instruction(sip, ReadStdin)
     write_instruction = module.effect_instruction(pour, WriteStdout)
@@ -495,4 +503,175 @@ def test_unreachable_later_handler_still_receives_local_diagnostics():
     )
     assert not errors
     with pytest.raises(ValueError, match="Unknown identifier: 'missing_handler_name'"):
+        check_module_ir(program)
+
+
+_WRITES = """type Total = Int
+struct Cell { value: Int }
+drink mut total: Total
+drink items: Reservoir[Int] = [0, 0]
+drink cell = Cell(0)
+drink mut trace: String = ""
+glass value() -> Int { trace = trace + "V"; return 4 }
+glass receiver() -> Reservoir[Int] { trace = trace + "R"; return items }
+glass position() -> Int { trace = trace + "K"; return 1 }
+glass member_receiver() -> Cell { trace = trace + "M"; return cell }
+glass local(n: Int) -> Int {
+    drink mut local_total: Total = n
+    local_total = 7
+    return local_total
+}
+total = 2
+receiver()[position()] = value()
+member_receiver().value = value()
+drink alias: Any = items
+spillage { alias[1] = "wrong" } error { trace = trace + "X" }
+pour trace
+pour [total, items[1], cell.value, local(5)]
+"""
+
+
+def _make_write_ir():
+    program, errors, source = cli._parse_source(_WRITES)
+    assert not errors
+    return check_module_ir(program), source
+
+
+def test_checked_writes_keep_binding_types_and_mutation_operands():
+    module, _ = _make_write_ir()
+    declarations = {
+        fact.name: fact
+        for fact in module.write_instructions.values()
+        if isinstance(fact, DeclareVariable)
+    }
+    assert isinstance(module.write_instructions, MappingProxyType)
+    assert declarations["total"].mutable and declarations["total"].initializer is None
+    assert declarations["total"].annotation == "Total"
+    assert isinstance(declarations["total"].binding_type, IntType)
+    assert declarations["total"].initializer_type is None
+    assert isinstance(declarations["local_total"].initializer_type, IntType)
+    assert isinstance(declarations["items"].binding_type, ReservoirType)
+    assert declarations["cell"].annotation is None
+
+    named, index, member = [
+        module.write_instruction(stmt, AssignValue)
+        for stmt in module.program.stmts
+        if isinstance(stmt, AssignStmt)
+    ]
+    assert isinstance(named.destination, Identifier)
+    assert named.destination.name == "total"
+    assert isinstance(named.value_type, IntType)
+    assert isinstance(index.destination, IndexDestination)
+    assert isinstance(index.destination.receiver_type, ReservoirType)
+    assert isinstance(index.destination.key_type, IntType)
+    assert index.target_types == (IntType(),)
+    assert isinstance(member.destination, MemberDestination)
+    assert member.destination.name == "value"
+    assert member.target_types == (IntType(),)
+
+
+@pytest.mark.parametrize(
+    ("kind", "selector"),
+    [
+        (DeclareVariable, "total"),
+        (DeclareVariable, "local_total"),
+        (AssignValue, Identifier),
+        (AssignValue, MemberDestination),
+        (AssignValue, IndexDestination),
+    ],
+)
+def test_node_rejects_missing_checked_writes(monkeypatch, kind, selector):
+    module, source = _make_write_ir()
+    records = dict(module.write_instructions)
+    if kind is DeclareVariable:
+        missing = next(
+            key
+            for key, fact in records.items()
+            if isinstance(fact, DeclareVariable) and fact.name == selector
+        )
+    else:
+        missing = next(
+            key
+            for key, fact in records.items()
+            if isinstance(fact, AssignValue) and isinstance(fact.destination, selector)
+        )
+    del records[missing]
+    changed = replace(module, write_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+
+
+def test_governed_write_uses_recorded_value(monkeypatch):
+    module, source = _make_write_ir()
+    stmt = next(stmt for stmt in module.program.stmts if isinstance(stmt, AssignStmt))
+    instruction = module.write_instruction(stmt, AssignValue)
+    value = instruction.value
+    assert value.value == 2
+    records = dict(module.write_instructions)
+    records[id(stmt)] = replace(instruction, value=replace(value, value=9))
+    changed = replace(module, write_instructions=MappingProxyType(records))
+    monkeypatch.setattr(checked_ir, "check_module_ir", lambda _program: changed)
+
+    generated = cli._compile_governed_js(module.program, source, "when true => ALLOW\n")
+    line, column = value.span[:2]
+    assert f"(__step('{line}:{column}'), 9n)" in generated
+    assert f"(__step('{line}:{column}'), 2n)" not in generated
+
+
+def test_checked_writes_preserve_order_and_alias_guards_on_both_hosts(tmp_path):
+    source, artifact, policy = compile_program(tmp_path, _WRITES)
+    run_both(tmp_path, source, artifact, policy, output="VRKVMX\n[2, 4, 4, 7]\n")
+
+
+_PREDICATE_WRITE_CASES = [
+    pytest.param("missing = 1; return false", "", id="unknown-assignment"),
+    pytest.param(
+        "later = 1; return false", "drink mut later = 0\n", id="pending-assignment"
+    ),
+    pytest.param(
+        "drink repeated = 1; drink repeated: Int = abs(2); return false",
+        "",
+        id="duplicate-initializer",
+    ),
+]
+
+
+def _predicate_write_program(body, suffix, flag="true"):
+    return (
+        f"glass gate() requires {flag} or (glass() {{ {body} }})() {{ return 1 }}\n"
+        + suffix
+        + "pour gate()\n"
+    )
+
+
+@pytest.mark.parametrize(("body", "suffix"), _PREDICATE_WRITE_CASES)
+def test_checked_predicate_writes_compile_past_unreached_diagnostics(body, suffix):
+    program, issues, source = cli._parse_source(_predicate_write_program(body, suffix))
+    assert not issues
+    assert cli._compile_governed_js(program, source, "when true => ALLOW\n")
+
+
+@pytest.mark.parametrize(
+    ("flag", "code", "output"), [("true", 0, "1\n"), ("false", 2, "")]
+)
+def test_checked_predicate_writes_keep_runtime_short_circuit(
+    tmp_path, flag, code, output
+):
+    text = _predicate_write_program("missing = 1; return false", "", flag)
+    source, artifact, policy = compile_program(tmp_path, text)
+    run_both(tmp_path, source, artifact, policy, code=code, output=output)
+
+
+@pytest.mark.parametrize(
+    ("text", "diagnostic"),
+    [("missing = 1", "E011"), ("drink a = 1\ndrink a = 2", "E010")],
+)
+def test_checked_writes_preserve_ordinary_source_diagnostics(text, diagnostic):
+    program, issues, _ = cli._parse_source(text)
+    assert not issues
+    with pytest.raises(ValueError, match=diagnostic):
         check_module_ir(program)

@@ -508,6 +508,10 @@ runtime authorization. Compiled `return`, `yield`, `throw`, `spillage` and
 enter the first `error` handler. Governance denials and execution stops
 bypass handlers and finalizers.
 
+Compiled variable declarations and assignments use checked bindings. Both
+hosts evaluate the assigned value before the receiver and index. The runtime
+checks writes to a typed collection even through an `Any` alias.
+
 M3.5 rejects duplicate parameter names with E010 in functions, lambdas, morphs,
 and methods. Runtime binders raise `TypeError` before parameter binding,
 contracts, or bodies, and initializers before field defaults. A duplicate
