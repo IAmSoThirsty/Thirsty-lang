@@ -30,7 +30,7 @@ from utf.thirsty_lang.shield_files import ShieldFile
 from .test_function_effect_bounds import compile_program
 from .test_js_source_modules import launch
 from .test_shield_hosts import SITE, module, run_operator
-from .test_shield_hosts import host_program as host_program
+from .test_shield_hosts import host_program_fixture as host_program_fixture
 
 BIND = 'drink orders = sealed_file("orders")'
 SOURCE = module(BIND, "drink copy = orders", 'release_to("report-worker", copy)')

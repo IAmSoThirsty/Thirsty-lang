@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -12,8 +13,10 @@ import pytest
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.core import PolicyParser
 from utf.tarl.runtime import TarlRuntime
+from utf.thirsty_lang import js_policy
 from utf.thirsty_lang.js_policy import _serve, validate_js_policy
 from utf.thirsty_lang.js_stdlib import GUEST_OPERATION_FAILED
+from utf.thirsty_lang.module_system import ModuleCache, _make_json_module
 
 
 def exchange(request, *, private_json=False):
@@ -31,6 +34,37 @@ def envelope(policy, operation="write", subject="worker"):
     if operation == "write":
         request["text"] = "café\n🚰"
     return request
+
+
+def test_json_stringification_rejects_a_non_string_codec_result(monkeypatch):
+    codec = _make_json_module()
+    codec["stringify"] = lambda _value: 17
+    monkeypatch.setitem(ModuleCache, "thirst::json", codec)
+    request = dict(envelope("when true => ALLOW", "json-stringify"), value="hello")
+
+    code, output, message = exchange(request, private_json=True)
+
+    assert code == 1
+    assert output == b""
+    assert "Invalid governed Node JSON operation" in message
+
+
+def test_broker_does_not_return_success_if_cleanup_suppresses_a_failure(monkeypatch):
+    def fail_schema(_runtime):
+        raise RuntimeError("schema store unavailable")
+
+    monkeypatch.setenv("THIRSTY_JS_AUDIT_DB", "fixture.sqlite")
+    monkeypatch.delenv("THIRSTY_JS_REQUIRE_AUDIT", raising=False)
+    monkeypatch.setattr(
+        js_policy, "TarlAuditArchive", lambda *_, **__: suppress(RuntimeError)
+    )
+    monkeypatch.setattr(TarlRuntime, "ensure_context_schema", fail_schema)
+
+    code, output, message = exchange(envelope("when true => ALLOW"))
+
+    assert code == 1
+    assert output == b""
+    assert "Governed Node broker exited without a result" in message
 
 
 @pytest.mark.parametrize(

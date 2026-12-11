@@ -22,7 +22,7 @@ from utf.thirsty_lang.shield import (
 )
 
 from .test_shield_hosts import DENY, SITE, module
-from .test_shield_hosts import host_program as host_program
+from .test_shield_hosts import host_program_fixture as host_program_fixture
 
 REVIEWER = "shield-recipient:reviewer"
 AUDITOR = "shield-recipient:auditor"

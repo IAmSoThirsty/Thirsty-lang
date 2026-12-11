@@ -54,6 +54,7 @@ from utf.thirsty_lang.typesys import (
     AnyType,
     DictType,
     EnumType,
+    FountainType,
     FunctionType,
     InterfaceType,
     QuenchedType,
@@ -302,7 +303,7 @@ def collection_contract(
             if not isinstance(descriptor.item_type, AnyType):
                 return ("Unfold", encode(descriptor.item_type))
             return ("Nominal", UNFOLD_TAG)
-        if isinstance(descriptor, (EnumType, StructType, InterfaceType)):
+        if isinstance(descriptor, (EnumType, StructType, InterfaceType, FountainType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
             if tag is None:
                 raise ValueError(unsupported)
@@ -337,7 +338,7 @@ def collection_contract(
     contract = encode(descriptor)
     if (
         field
-        or isinstance(descriptor, InterfaceType)
+        or isinstance(descriptor, (InterfaceType, FountainType))
         or (isinstance(descriptor, EnumType) and descriptor.payloads)
         or contract
         in (
@@ -428,6 +429,19 @@ function __typeTest(value, expected, loc) {
 )
 
 
+_FOUNTAIN_TYPE_TEST_RUNTIME = """
+function __fountainTypeTest(value, expected, loc, readReadiness) {
+  try {
+    readReadiness();
+  } catch (error) {
+    if (!(error instanceof ReferenceError)) throw error;
+    throw new TypeError(loc + ': nominal type has not been initialized');
+  }
+  return __typeTest(value, expected, loc);
+}
+"""
+
+
 def host_prelude(
     policy: str,
     *,
@@ -448,6 +462,7 @@ def host_prelude(
     binary: bool = False,
     enum_matches: bool = False,
     type_tests: bool = False,
+    fountain_type_tests: bool = False,
     payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
@@ -488,7 +503,11 @@ def host_prelude(
                 else ""
             ),
         )
-        .replace("/*__TYPE_TEST_RUNTIME__*/", _TYPE_TEST_RUNTIME if type_tests else "")
+        .replace(
+            "/*__TYPE_TEST_RUNTIME__*/",
+            (_TYPE_TEST_RUNTIME if type_tests or fountain_type_tests else "")
+            + (_FOUNTAIN_TYPE_TEST_RUNTIME if fountain_type_tests else ""),
+        )
         .replace("/*__FOUNTAIN_DISPLAY__*/", FOUNTAIN_DISPLAY if fountains else "")
         .replace("/*__FOUNTAIN_EQUALITY__*/", FOUNTAIN_EQUALITY if fountains else "")
         .replace(

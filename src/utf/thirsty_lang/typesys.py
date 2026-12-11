@@ -177,6 +177,27 @@ class InterfaceType(Type):
     declaration_id: object | None = field(default=None, compare=False, repr=False)
 
 
+@dataclass(eq=False)
+class FountainType(Type):
+    """An instance identified by the fountain declaration that created it."""
+
+    name: str
+    declaration_id: object = field(repr=False)
+
+    def __eq__(self, other):
+        return (
+            isinstance(other, FountainType)
+            and self.declaration_id is other.declaration_id
+        )
+
+
+@dataclass
+class FountainConstructorType(AnyType):
+    """A known fountain factory with the existing runtime argument checks."""
+
+    instance_type: FountainType
+
+
 # === Type Variables ===
 
 
@@ -581,8 +602,8 @@ WIDENING_RULES: dict[type, list[type]] = {
 
 
 def _same_nominal_declaration(
-    left: EnumType | StructType | InterfaceType,
-    right: EnumType | StructType | InterfaceType,
+    left: EnumType | StructType | InterfaceType | FountainType,
+    right: EnumType | StructType | InterfaceType | FountainType,
 ) -> bool:
     """Use supplied declaration identity without traversing recursive fields.
 
@@ -609,6 +630,7 @@ TYPE_TEST_TARGETS = (
     EnumType,
     StructType,
     InterfaceType,
+    FountainType,
 )
 
 
@@ -650,9 +672,9 @@ def _same_type(left: Type, right: Type) -> bool:
         and (left.import_identity is not None or right.import_identity is not None)
     ):
         return left.import_identity is right.import_identity
-    if isinstance(left, (EnumType, StructType, InterfaceType)) and isinstance(
-        right, (EnumType, StructType, InterfaceType)
-    ):
+    if isinstance(
+        left, (EnumType, StructType, InterfaceType, FountainType)
+    ) and isinstance(right, (EnumType, StructType, InterfaceType, FountainType)):
         return _same_nominal_declaration(left, right)
     if isinstance(left, GenericType) and isinstance(right, GenericType):
         return (
@@ -703,9 +725,9 @@ def unify(t1: Type, t2: Type) -> Type:
             and (t1.import_identity is not None or t2.import_identity is not None)
         ):
             return t1 if _same_type(t1, t2) else ValueChoiceType((t1, t2))
-        if isinstance(t1, (EnumType, StructType, InterfaceType)) and isinstance(
-            t2, (EnumType, StructType, InterfaceType)
-        ):
+        if isinstance(
+            t1, (EnumType, StructType, InterfaceType, FountainType)
+        ) and isinstance(t2, (EnumType, StructType, InterfaceType, FountainType)):
             return (
                 t1 if _same_nominal_declaration(t1, t2) else ValueChoiceType((t1, t2))
             )
@@ -767,9 +789,9 @@ def is_assignable(source: Type, target: Type, *, gradual: bool = True) -> bool:
             )
         ):
             return _same_type(source, target)
-        if isinstance(source, (EnumType, StructType, InterfaceType)) and isinstance(
-            target, (EnumType, StructType, InterfaceType)
-        ):
+        if isinstance(
+            source, (EnumType, StructType, InterfaceType, FountainType)
+        ) and isinstance(target, (EnumType, StructType, InterfaceType, FountainType)):
             return _same_nominal_declaration(source, target)
         if isinstance(source, GenericType) and isinstance(target, GenericType):
             if _same_type(source, target):
@@ -873,7 +895,7 @@ def type_to_string(t: Type) -> str:
         return t.name
     elif isinstance(t, StructType):
         return t.name
-    elif isinstance(t, InterfaceType):
+    elif isinstance(t, (InterfaceType, FountainType)):
         return t.name
     elif isinstance(t, TypeVariable):
         return t.name

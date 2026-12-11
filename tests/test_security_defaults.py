@@ -155,7 +155,7 @@ def test_explicit_host_opt_out_allows_core_compatibility(
 ):
     interpreter = make_interpreter(opt_level=optimization, allow_ungoverned=True)
     interpreter.interpret(parse(header + 'print("permitted")'))
-    effects[0].assert_called_once_with("permitted")
+    effects[0].assert_called_once_with("permitted\n", end="")
 
 
 @pytest.mark.parametrize(
@@ -299,7 +299,7 @@ def test_definition_restrictions_survive_interpreter_reuse_and_callback_escape(
     assert not interpreter.env.has("value")
     # A failed restricted callback must restore the caller's scope and posture.
     interpreter.interpret(parse('module later: core\nprint("permitted")'))
-    effects[0].assert_called_once_with("permitted")
+    effects[0].assert_called_once_with("permitted\n", end="")
 
 
 _CALLS = [
@@ -328,7 +328,7 @@ def test_secure_caller_denial_constrains_foreign_explicitly_unsafe_callables(
     assert not owner.env.has("value")
     # Caller restrictions leave no context residue on a later explicit host call.
     owner.interpret(parse('print("permitted")'))
-    effects[0].assert_called_once_with("permitted")
+    effects[0].assert_called_once_with("permitted\n", end="")
 
 
 class _AuditLog:
@@ -362,7 +362,7 @@ def test_separate_declaring_and_calling_policies_must_both_allow_effects(
     caller.env.define("callback", callback)
     if owner_verdict == caller_verdict == "ALLOW":
         caller.interpret(parse('callback("permitted")'))
-        effects[0].assert_called_once_with("permitted")
+        effects[0].assert_called_once_with("permitted\n", end="")
         assert len(owner_log.proofs) == len(caller_log.proofs) == 1
         assert owner_log.proofs[0].verdict is TarlVerdict.ALLOW
         assert caller_log.proofs[0].verdict is TarlVerdict.ALLOW
@@ -393,7 +393,7 @@ def test_shared_runtime_does_not_duplicate_audit_for_one_effect(
     caller = make_interpreter(opt_level=optimization, runtime=owner.tarl_runtime)
     caller.env.define("callback", owner.interpret(parse(definition)))
     caller.interpret(parse(call))
-    effects[0].assert_called_once_with("permitted")
+    effects[0].assert_called_once_with("permitted\n", end="")
     assert len(audit.proofs) == 1
     assert audit.proofs[0].verdict is TarlVerdict.ALLOW
 
@@ -410,7 +410,7 @@ def test_pure_caller_context_reaches_foreign_unsafe_cascade_and_is_restored(
         caller.interpret(parse('module test: pure\ncascade callback("forbidden")'))
     effects[0].assert_not_called()
     owner.interpret(parse('print("permitted")'))
-    effects[0].assert_called_once_with("permitted")
+    effects[0].assert_called_once_with("permitted\n", end="")
 
 
 @pytest.mark.parametrize("optimization", range(4))

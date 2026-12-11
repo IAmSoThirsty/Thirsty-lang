@@ -23,8 +23,8 @@ def parse(source):
     return program
 
 
-@pytest.fixture
-def make_interpreter():
+@pytest.fixture(name="make_interpreter")
+def make_interpreter_fixture():
     interpreters = []
     runtimes = []
 

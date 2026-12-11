@@ -32,7 +32,7 @@ from utf.lsp_transport import write_message as _write_message
 try:
     PACKAGE_VERSION = version("thirsty-lang")
 except PackageNotFoundError:  # source checkout before installation
-    PACKAGE_VERSION = "0.9.14"
+    PACKAGE_VERSION = "0.9.15"
 
 log = logging.getLogger(__name__)
 

@@ -85,6 +85,23 @@ from utf.thirsty_lang.ast import (
 )
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
+from utf.thirsty_lang.control_flow_instructions import (
+    BranchInstruction,
+    CleanupInstruction,
+    ControlFlowInstruction,
+    CStyleForInstruction,
+    ForEachInstruction,
+    LoopTransferInstruction,
+    MatchCase,
+    MatchInstruction,
+    RecoveryHandler,
+    ReturnInstruction,
+    SpillageInstruction,
+    ThrowInstruction,
+    TimesInstruction,
+    WhileInstruction,
+    YieldInstruction,
+)
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
@@ -98,6 +115,20 @@ from utf.thirsty_lang.effect_instructions import (
     WriteStdout,
 )
 from utf.thirsty_lang.execution import resolve_execution_mode
+from utf.thirsty_lang.expression_instructions import (
+    BinaryInstruction,
+    CombineInstruction,
+    ComprehensionClauseInstruction,
+    DictComprehensionInstruction,
+    ExpressionInstruction,
+    GuardExpressionInstruction,
+    IndexInstruction,
+    MemberInstruction,
+    ReservoirComprehensionInstruction,
+    SliceInstruction,
+    TypeTestInstruction,
+    UnaryInstruction,
+)
 from utf.thirsty_lang.flow_facts import (
     GuardFacts,
     TypeGuard,
@@ -107,6 +138,11 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.invocation_instructions import (
+    CallInstruction,
+    InvocationInstruction,
+    PipelineInstruction,
+)
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
@@ -120,6 +156,8 @@ from utf.thirsty_lang.typesys import (
     EnumType,
     ErrorType,
     FloatType,
+    FountainConstructorType,
+    FountainType,
     FunctionType,
     FunctionUnionType,
     InterfaceType,
@@ -147,6 +185,14 @@ from utf.thirsty_lang.typesys import (
     unify,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+from utf.thirsty_lang.write_instructions import (
+    AssignValue,
+    DeclareVariable,
+    IndexDestination,
+    MemberDestination,
+    WriteDestination,
+    WriteInstruction,
+)
 
 _SCALAR_LITERALS = (IntLiteral, FloatLiteral, StringLiteral, BoolLiteral, NoneLiteral)
 
@@ -269,6 +315,10 @@ class Checker:
         resolved_annotations: dict[tuple[int, str], Type] | None = None,
         callable_effects: dict[int, EffectBound | None] | None = None,
         effect_instructions: dict[int, EffectInstruction] | None = None,
+        invocation_instructions: dict[int, InvocationInstruction] | None = None,
+        control_flow_instructions: dict[int, ControlFlowInstruction] | None = None,
+        write_instructions: dict[int, WriteInstruction] | None = None,
+        expression_instructions: dict[int, ExpressionInstruction] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
@@ -276,6 +326,11 @@ class Checker:
         self._resolved_annotations = resolved_annotations
         self._callable_effects = callable_effects
         self._effect_instructions = effect_instructions
+        self._invocation_instructions = invocation_instructions
+        self._control_flow_instructions = control_flow_instructions
+        self._write_instructions = write_instructions
+        self._expression_instructions = expression_instructions
+        self._collecting_predicate_facts = False
         self._type_aliases: dict[str, TypeAlias] = {}
         self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
@@ -341,6 +396,14 @@ class Checker:
             self._callable_effects.clear()
         if self._effect_instructions is not None:
             self._effect_instructions.clear()
+        if self._invocation_instructions is not None:
+            self._invocation_instructions.clear()
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions.clear()
+        if self._write_instructions is not None:
+            self._write_instructions.clear()
+        if self._expression_instructions is not None:
+            self._expression_instructions.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -412,6 +475,8 @@ class Checker:
             if info["kind"] == "builtin" or binding == "__module__":
                 continue
             descriptor = info["type"]
+            if info.get("is_mut") and isinstance(descriptor, FountainConstructorType):
+                descriptor = AnyType()
             if "assignment" in info and info["assignment"] not in self._assigned:
                 descriptor = unify(descriptor, VoidType())
             exports[binding] = descriptor
@@ -429,7 +494,7 @@ class Checker:
         nominals: dict[int, Type] = {}
         nominal_names: set[str] = set()
         for stmt in stmts:
-            if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
+            if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl, ClassDecl)):
                 nominal_names.add(stmt.name)
                 descriptor = self._declare_nominal(stmt)
                 if descriptor is not None:
@@ -526,16 +591,6 @@ class Checker:
                 self._hoisted.add(name)
                 if isinstance(stmt, GovernedFunctionDecl):
                     self._governed_names.add(name)
-            elif isinstance(stmt, ClassDecl):
-                if name in self._hoisted:
-                    self.errors.append(make_error("E010", span=stmt.span, name=name))
-                    continue
-                if not self.scope.declare(
-                    stmt.name, {"type": AnyType(), "is_mut": False, "kind": "class"}
-                ):
-                    self.errors.append(make_error("E010", span=stmt.span, name=name))
-                    continue
-                self._hoisted.add(name)
 
     def _register_builtins(self):
         builtins = [
@@ -628,6 +683,10 @@ class Checker:
         elif isinstance(stmt, CStyleForStmt):
             self._check_cstyle_for(stmt)
         elif isinstance(stmt, LoopControlStmt):
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = LoopTransferInstruction(
+                    stmt.operation
+                )
             return None
         elif isinstance(stmt, ForStmt):
             self._check_for_stmt(stmt)
@@ -643,15 +702,20 @@ class Checker:
             actual = self._check_expr(stmt.value)
             if expected is None:
                 self._unsupported(stmt, "yield requires a generator")
-            elif not self._is_expr_assignable(stmt.value, actual, expected):
-                self.errors.append(
-                    make_error(
-                        "E023",
-                        span=stmt.span,
-                        found=type_to_string(actual),
-                        expected=type_to_string(expected),
+            else:
+                if self._control_flow_instructions is not None:
+                    self._control_flow_instructions[id(stmt)] = YieldInstruction(
+                        stmt.value, actual, expected
                     )
-                )
+                if not self._is_expr_assignable(stmt.value, actual, expected):
+                    self.errors.append(
+                        make_error(
+                            "E023",
+                            span=stmt.span,
+                            found=type_to_string(actual),
+                            expected=type_to_string(expected),
+                        )
+                    )
         elif isinstance(stmt, PourStmt):
             self._check_effect(stmt, *WriteStdout.effect)
             value_type = self._check_expr(stmt.value)
@@ -667,7 +731,8 @@ class Checker:
                         target=stmt.target,
                         value=StringLiteral(value="", span=stmt.span),
                         span=stmt.span,
-                    )
+                    ),
+                    record=False,
                 )
                 if self._effect_instructions is not None:
                     target = self.scope.lookup(stmt.target.name)
@@ -706,7 +771,11 @@ class Checker:
         elif isinstance(stmt, CleanupStmt):
             return self._check_cleanup_stmt(stmt)
         elif isinstance(stmt, ThrowStmt):
-            self._check_expr(stmt.value)
+            actual = self._check_expr(stmt.value)
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = ThrowInstruction(
+                    stmt.value, actual
+                )
             return None
         elif isinstance(stmt, MorphDef):
             self._check_function_decl(stmt)
@@ -772,17 +841,22 @@ class Checker:
                 return ErrorType()
             info = self.scope.lookup(leaf)
             value_type = info.get("type") if info else None
-            if isinstance(value_type, ConstructorType):
+            if info and info.get("unresolved_source_type"):
+                return AnyType()
+            if isinstance(value_type, (ConstructorType, FountainConstructorType)):
                 if info and info.get("is_mut"):
                     raise ValueError(
                         f"'{leaf}' is mutable. Use an immutable constructor alias in a type annotation"
                     )
                 return value_type.instance_type
+            if isinstance(value_type, FountainType):
+                raise ValueError(f"'{leaf}' names an instance, not a nominal type")
             if isinstance(value_type, (EnumType, StructType, InterfaceType)) and info:
                 if info.get("kind") not in ("enum", "struct", "interface"):
                     raise ValueError(f"'{leaf}' names an instance, not a nominal type")
             if isinstance(value_type, (FunctionUnionType, ValueChoiceType)) and any(
-                isinstance(item, ConstructorType) for item in value_type.alternatives
+                isinstance(item, (ConstructorType, FountainConstructorType))
+                for item in value_type.alternatives
             ):
                 raise ValueError(f"'{leaf}' does not identify one nominal type")
             if info and isinstance(
@@ -845,9 +919,21 @@ class Checker:
         scope = self.scope
         if stmt.name in scope.bindings:
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+            if (
+                self._collecting_predicate_facts
+                and self._write_instructions is not None
+            ):
+                # Predicate code can be short-circuited at runtime. Visit this
+                # initializer for lowering without installing a second binding.
+                init = stmt.init_expr
+                init_type = self._check_expr(init) if init is not None else None
+                self._record_variable_declaration(
+                    stmt, expected if expected is not None else ErrorType(), init_type
+                )
             return
+        binding_type = expected if expected is not None else AnyType()
         binding = {
-            "type": expected or AnyType(),
+            "type": binding_type,
             "is_mut": stmt.is_mut,
             "kind": "variable",
         }
@@ -856,6 +942,7 @@ class Checker:
             if expected is not None and not isinstance(expected, (AnyType, VoidType)):
                 binding["assignment"] = object()
             scope.declare(stmt.name, binding)
+            self._record_variable_declaration(stmt, binding_type, None)
             return
         recursive = isinstance(init, LambdaExpr)
         pending = scope.pending_bindings
@@ -885,15 +972,50 @@ class Checker:
                 )
         finally:
             scope.pending_bindings = pending
-        binding["type"] = expected if expected is not None else expr_type
+        if expected is not None:
+            binding_type = expected
+        else:
+            constructor = self._fountain_constructor_reference(init)
+            binding_type = constructor if constructor is not None else expr_type
+        binding["type"] = binding_type
+        if expected is None and not stmt.is_mut:
+            if isinstance(init, Identifier):
+                module_origin = self._stable_source_namespace(init)
+                if module_origin is not None:
+                    binding["source_namespace"] = module_origin
+                origin = self.scope.lookup(init.name)
+                if origin and origin.get("unresolved_source_type"):
+                    binding["unresolved_source_type"] = True
+            elif (
+                isinstance(init, MemberAccess)
+                and isinstance(init.obj, Identifier)
+                and isinstance(self._stable_source_namespace(init.obj), AnyType)
+            ):
+                # A reference preflight cannot read the exports before import
+                # authorization. The runtime must resolve the imported type.
+                binding["unresolved_source_type"] = True
         if not recursive:
             scope.declare(stmt.name, binding)
+        self._record_variable_declaration(stmt, binding_type, expr_type)
         if (
             expected is None
             and isinstance(init, (ArrayLiteral, DictLiteral))
             and _closed_literal(init)
         ):
             self._literal_shapes[stmt.name] = init
+
+    def _record_variable_declaration(
+        self, stmt: VariableDecl, binding_type: Type, initializer_type: Type | None
+    ) -> None:
+        if self._write_instructions is not None:
+            self._write_instructions[id(stmt)] = DeclareVariable(
+                stmt.name,
+                stmt.var_type,
+                binding_type,
+                stmt.init_expr,
+                initializer_type,
+                stmt.is_mut,
+            )
 
     def _check_lambda(
         self, expr: LambdaExpr, binding: dict | None = None
@@ -1053,6 +1175,9 @@ class Checker:
             if (
                 self._resolved_annotations is not None
                 or self._callable_effects is not None
+                or self._invocation_instructions is not None
+                or self._write_instructions is not None
+                or self._expression_instructions is not None
             ):
                 self._collect_governed_predicate_facts(stmt, ret_type)
             # The exit contract binds result in this environment after the body.
@@ -1073,6 +1198,8 @@ class Checker:
         # into a new static check or applying predicate facts to the body.
         previous_errors = self.errors
         previous_shapes = self._literal_shapes
+        previous_capture = self._collecting_predicate_facts
+        self._collecting_predicate_facts = True
         self.errors = []
         self._literal_shapes = {}
         self.enter_scope(deferred=True)
@@ -1089,6 +1216,7 @@ class Checker:
             self.exit_scope()
             self._literal_shapes = previous_shapes
             self.errors = previous_errors
+            self._collecting_predicate_facts = previous_capture
 
     def _check_parameter_default(self, default: Expr, expected: Type) -> None:
         actual = self._check_expr(default)
@@ -1208,15 +1336,8 @@ class Checker:
                 iterator_method = require_iterator_method(stmt)
             except ValueError as error:
                 self._unsupported(stmt, str(error))
-        already_hoisted = (
-            stmt.name in self._hoisted
-            and self.scope.bindings.get(stmt.name) is not None
-        )
-        if not already_hoisted:
-            if not self.scope.declare(
-                stmt.name, {"type": AnyType(), "is_mut": False, "kind": "class"}
-            ):
-                self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+        if self._declare_nominal(stmt) is None:
+            self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
         members = Scope()
         self.enter_scope(deferred=True)
         for field_spec in stmt.fields:
@@ -1330,15 +1451,21 @@ class Checker:
         finally:
             self.scope = previous
 
-    def _check_condition(self, condition: Expr) -> None:
+    def _check_condition(self, condition: Expr) -> Type:
         cond_type = self._check_expr(condition)
         if not isinstance(cond_type, (BoolType, AnyType)):
             self.errors.append(
                 make_error("E024", span=condition.span, found=type_to_string(cond_type))
             )
 
+        return cond_type
+
     def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
-        self._check_condition(stmt.condition)
+        condition_type = self._check_condition(stmt.condition)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = BranchInstruction(
+                stmt.condition, condition_type, stmt.then_block, stmt.else_block
+            )
         yes, no = self._guard_facts(stmt.condition)
         incoming = self._assigned.copy()
         after_then = self._check_block(stmt.then_block, yes)
@@ -1407,10 +1534,13 @@ class Checker:
         incoming = self._assigned.copy()
         normal_assignments: set[object] | None = None
         normal_facts: GuardFacts | None = None
+        cases: list[MatchCase] = []
         for label, block in stmt.cases:
+            bindings: list[tuple[str, Type]] | None = None
             self._assigned = incoming.copy()
             self._literal_shapes.clear()
             if label in stmt.bindings:
+                bindings = []
                 names = stmt.bindings[label]
                 fields = [
                     tuple(domain.payloads.get(label, {}).values()) for domain in domains
@@ -1433,6 +1563,8 @@ class Checker:
                             and all(slot < len(payload) for payload in fields)
                             else AnyType()
                         )
+                        if self._control_flow_instructions is not None:
+                            bindings.append((name, descriptor))
                         self.scope.declare(
                             name,
                             {"type": descriptor, "is_mut": False, "kind": "payload"},
@@ -1448,6 +1580,12 @@ class Checker:
                     self.exit_scope()
             else:
                 after = self._check_block(block)
+            if self._control_flow_instructions is not None:
+                cases.append(
+                    MatchCase(
+                        label, block, tuple(bindings) if bindings is not None else None
+                    )
+                )
             if after is not None:
                 if normal_assignments is None:
                     normal_assignments = self._assigned
@@ -1458,30 +1596,53 @@ class Checker:
             normal_assignments if normal_assignments is not None else incoming
         )
         self._literal_shapes.clear()
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = MatchInstruction(
+                stmt.subject, subject, stmt.constructor, constructor, tuple(cases)
+            )
         return normal_facts
 
     def _check_spillage_stmt(self, stmt: SpillageStmt) -> GuardFacts | None:
         incoming = self._assigned.copy()
         after_body = self._check_block(stmt.body)
+        recovery = None
         if not stmt.handlers:
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = SpillageInstruction(
+                    stmt.body, None
+                )
             return None if after_body is None else {}
         continuing = [self._assigned] if after_body is not None else []
-        for error_var, handler in stmt.handlers:
+        for index, (error_var, handler) in enumerate(stmt.handlers):
             # An ordinary failure can occur before a write in the protected body.
             self._assigned = incoming.copy()
             self.enter_scope()
-            if error_var:
+            binding_type = AnyType() if error_var is not None else None
+            if error_var is not None:
                 self.scope.declare(
-                    error_var, {"type": AnyType(), "is_mut": False, "kind": "error"}
+                    error_var, {"type": binding_type, "is_mut": False, "kind": "error"}
                 )
             after_handler = self._check_block(handler)
             self.exit_scope()
-            if after_handler is not None:
-                continuing.append(self._assigned)
+            # The first handler catches every ordinary exception. Still check
+            # later handlers for diagnostics, but exclude them from the join.
+            if index == 0:
+                if self._control_flow_instructions is not None:
+                    recovery = RecoveryHandler(error_var, binding_type, handler)
+                if after_handler is not None:
+                    continuing.append(self._assigned)
         self._assigned = set.intersection(*continuing) if continuing else incoming
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = SpillageInstruction(
+                stmt.body, recovery
+            )
         return {} if continuing else None
 
     def _check_cleanup_stmt(self, stmt: CleanupStmt) -> GuardFacts | None:
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = CleanupInstruction(
+                stmt.body, stmt.finalizer
+            )
         incoming = self._assigned.copy()
         after_body = self._check_block(stmt.body)
         normal = self._assigned
@@ -1493,8 +1654,12 @@ class Checker:
         self._assigned.update(normal)
         return {}
 
-    def _check_while_stmt(self, stmt: WhileStmt):
-        self._check_condition(stmt.condition)
+    def _check_while_stmt(self, stmt: WhileStmt) -> None:
+        condition_type = self._check_condition(stmt.condition)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = WhileInstruction(
+                stmt.condition, condition_type, stmt.body
+            )
         yes, _ = self._guard_facts(stmt.condition)
         with self._isolated_assignments():
             self._check_block(stmt.body, yes)
@@ -1503,18 +1668,34 @@ class Checker:
         self.enter_scope()
         try:
             self._check_stmt(stmt.initializer)
-            self._check_condition(stmt.condition)
+            condition_type = self._check_condition(stmt.condition)
             yes, _ = self._guard_facts(stmt.condition)
             with self._isolated_assignments():
                 self._check_block(stmt.body, yes)
             # A continue may reach the update before any assignment in the body.
             with self._isolated_assignments(), self._under_guard(yes):
                 self._check_stmt(stmt.update)
+            if self._control_flow_instructions is not None:
+                self._control_flow_instructions[id(stmt)] = CStyleForInstruction(
+                    stmt.initializer,
+                    stmt.condition,
+                    condition_type,
+                    stmt.update,
+                    stmt.body,
+                )
         finally:
             self.exit_scope()
 
-    def _check_for_stmt(self, stmt: ForStmt):
-        element_type = self._check_iteration(stmt.iterable)
+    def _check_for_stmt(self, stmt: ForStmt) -> None:
+        iterable_type, element_type = self._check_iteration(stmt.iterable)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = ForEachInstruction(
+                stmt.variable.name,
+                stmt.iterable,
+                iterable_type,
+                element_type,
+                stmt.body,
+            )
         self.enter_scope()
         self.scope.declare(
             stmt.variable.name,
@@ -1524,19 +1705,22 @@ class Checker:
             self._check_block(stmt.body)
         self.exit_scope()
 
-    def _check_iteration(self, iterable: Expr) -> Type:
+    def _check_iteration(self, iterable: Expr) -> tuple[Type, Type]:
         iterable_type = self._check_expr(iterable)
-        return _join_types(
+        element_type = _join_types(
             [
                 self._iterated_type(item, iterable)
                 for item in _alternatives(iterable_type)
             ]
         )
+        return iterable_type, element_type
 
     def _check_comprehension(
         self, expr: ReservoirComprehension | DictComprehension
     ) -> ReservoirType | DictType:
         clauses = comprehension_clauses(expr)
+        checked_clauses: list[ComprehensionClauseInstruction] = []
+        instructions = self._expression_instructions
 
         def check_clause(index: int) -> ReservoirType | DictType:
             if index == len(clauses):
@@ -1547,7 +1731,7 @@ class Checker:
                 )
 
             clause = clauses[index]
-            element_type = self._check_iteration(clause.iterable)
+            iterable_type, element_type = self._check_iteration(clause.iterable)
             self.enter_scope()
             try:
                 self.scope.declare(
@@ -1556,15 +1740,39 @@ class Checker:
                 )
                 with self._isolated_assignments():
                     facts: GuardFacts = {}
+                    condition_type = None
                     if clause.condition is not None:
-                        self._check_condition(clause.condition)
+                        condition_type = self._check_condition(clause.condition)
                         facts, _ = self._guard_facts(clause.condition)
+                    if instructions is not None:
+                        checked_clauses.append(
+                            ComprehensionClauseInstruction(
+                                clause.variable,
+                                clause.iterable,
+                                iterable_type,
+                                element_type,
+                                clause.condition,
+                                condition_type,
+                            )
+                        )
                     with self._under_guard(facts):
                         return check_clause(index + 1)
             finally:
                 self.exit_scope()
 
-        return check_clause(0)
+        result = check_clause(0)
+        if instructions is not None:
+            if isinstance(expr, ReservoirComprehension):
+                assert isinstance(result, ReservoirType)
+                instructions[id(expr)] = ReservoirComprehensionInstruction(
+                    tuple(checked_clauses), expr.projection, result
+                )
+            else:
+                assert isinstance(result, DictType)
+                instructions[id(expr)] = DictComprehensionInstruction(
+                    tuple(checked_clauses), expr.key, expr.value, result
+                )
+        return result
 
     def _iterated_type(self, iterable_type: Type, iterable: Expr) -> Type:
         element_type: Type = AnyType()
@@ -1578,7 +1786,7 @@ class Checker:
             element_type = iterable_type.item_type
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
-        elif not isinstance(iterable_type, (AnyType, ErrorType)):
+        elif not isinstance(iterable_type, (AnyType, ErrorType, FountainType)):
             self.errors.append(
                 make_error(
                     "E025", span=iterable.span, found=type_to_string(iterable_type)
@@ -1586,10 +1794,13 @@ class Checker:
             )
         return element_type
 
-    def _check_times_stmt(self, stmt: TimesStmt):
-        # The count is evaluated to an int at runtime; just resolve the
-        # expression (catches unknown identifiers) and check the body.
-        self._check_expr(stmt.count)
+    def _check_times_stmt(self, stmt: TimesStmt) -> None:
+        # The runtime validates the count; the checker records its resolved type.
+        count_type = self._check_expr(stmt.count)
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = TimesInstruction(
+                stmt.count, count_type, stmt.body
+            )
         with self._isolated_assignments():
             self._check_block(stmt.body)
 
@@ -1653,77 +1864,93 @@ class Checker:
             with self._under_guard(facts or {}):
                 return self._check_stmt(stmt)
 
-    def _check_return_stmt(self, stmt: ReturnStmt):
-        if stmt.value:
-            val_type = self._check_expr(stmt.value)
-            if self.current_function_return_type:
-                if not self._is_expr_assignable(
-                    stmt.value, val_type, self.current_function_return_type
-                ):
-                    self.errors.append(
-                        make_error(
-                            "E023",
-                            span=stmt.span,
-                            found=type_to_string(val_type),
-                            expected=type_to_string(self.current_function_return_type),
-                        )
-                    )
-        elif self.current_function_return_type and not isinstance(
-            self.current_function_return_type, VoidType
-        ):
-            # returning nothing from non-void function
+    def _check_return_stmt(self, stmt: ReturnStmt) -> None:
+        value = stmt.value
+        actual = self._check_expr(value) if value is not None else VoidType()
+        expected = self.current_function_return_type
+        if self._control_flow_instructions is not None:
+            self._control_flow_instructions[id(stmt)] = ReturnInstruction(
+                value, actual, expected
+            )
+        if expected is None:
+            return
+        matches = (
+            self._is_expr_assignable(value, actual, expected)
+            if value is not None
+            else isinstance(expected, VoidType)
+        )
+        if not matches:
             self.errors.append(
                 make_error(
                     "E023",
                     span=stmt.span,
-                    found="Void",
-                    expected=type_to_string(self.current_function_return_type),
+                    found=type_to_string(actual),
+                    expected=type_to_string(expected),
                 )
             )
 
-    def _check_assign_stmt(self, stmt: AssignStmt):
+    def _check_assign_stmt(self, stmt: AssignStmt, *, record: bool = True) -> None:
         before = len(self.errors)
+        instructions = self._write_instructions if record else None
+        destination: WriteDestination | None = None
         actual = self._check_expr(stmt.value)
         expected: Type = AnyType()
         expected_types: list[Type] | None = None
         assignment = None
         if isinstance(stmt.target, Identifier):
             name = stmt.target.name
-            if self._reject_pending_capture(name, stmt.target):
-                return
-            info = self.scope.lookup(name)
+            pending = self._reject_pending_capture(name, stmt.target)
+            info = None if pending else self.scope.lookup(name)
             if info is None:
-                # Check "did you mean?"
-                all_names = list(self.scope.bindings.keys()) if self.scope else []
-                s: Scope | None = self.scope
-                while s:
-                    all_names.extend(s.bindings.keys())
-                    s = s.parent
-                suggestions = _nearest_match(name, all_names)
-                msg = f"Unknown identifier: '{name}'"
-                if suggestions:
-                    msg += f" Did you mean: {', '.join(suggestions)}?"
-                self.errors.append(Diagnostic("E011", msg, stmt.span, "error"))
+                if not pending:
+                    # Check "did you mean?"
+                    all_names = list(self.scope.bindings.keys()) if self.scope else []
+                    s: Scope | None = self.scope
+                    while s:
+                        all_names.extend(s.bindings.keys())
+                        s = s.parent
+                    suggestions = _nearest_match(name, all_names)
+                    msg = f"Unknown identifier: '{name}'"
+                    if suggestions:
+                        msg += f" Did you mean: {', '.join(suggestions)}?"
+                    self.errors.append(Diagnostic("E011", msg, stmt.span, "error"))
+                if instructions is not None:
+                    instructions[id(stmt)] = AssignValue(
+                        stmt.target, stmt.value, actual, (ErrorType(),)
+                    )
                 return
             if not info.get("is_mut", False):
                 self.errors.append(make_error("E020", span=stmt.span, name=name))
             expected = info.get("type", AnyType())
             assignment = info.get("assignment")
+            if instructions is not None:
+                destination = stmt.target
         elif isinstance(stmt.target, SliceExpr):
             self._unsupported(stmt.target, "Slice assignment is not supported")
             self._check_expr(stmt.target)
             return
         elif isinstance(stmt.target, Subscript):
-            expected_types = self._subscript_targets(stmt.target, assignment=True)
+            collection_type, index_type, expected_types = self._subscript_targets(
+                stmt.target, assignment=True
+            )
+            if instructions is not None:
+                destination = IndexDestination(
+                    stmt.target.obj, collection_type, stmt.target.index, index_type
+                )
         elif isinstance(stmt.target, MemberAccess):
             object_type = self._check_expr(stmt.target.obj)
             expected_types = [
                 self._check_member_type(item, stmt.target, assignment=True)
                 for item in _alternatives(object_type)
             ]
+            if instructions is not None:
+                destination = MemberDestination(
+                    stmt.target.obj, object_type, stmt.target.member
+                )
         else:
             expected = self._check_expr(stmt.target)
-        for target_type in expected_types if expected_types is not None else [expected]:
+        targets = expected_types if expected_types is not None else [expected]
+        for target_type in targets:
             if not self._is_expr_assignable(stmt.value, actual, target_type):
                 self.errors.append(
                     make_error(
@@ -1735,6 +1962,10 @@ class Checker:
                 )
         if assignment is not None and len(self.errors) == before:
             self._assigned.add(assignment)
+        if destination is not None and instructions is not None:
+            instructions[id(stmt)] = AssignValue(
+                destination, stmt.value, actual, tuple(targets)
+            )
 
     def _read_type(self, binding: dict) -> Type:
         declared = cast(Type, binding.get("type", AnyType()))
@@ -1826,39 +2057,49 @@ class Checker:
             self._effect_instructions[id(stmt)] = ImportModule(
                 stmt.module_path, alias, descriptor
             )
-        if not self.scope.declare(
-            alias, {"type": descriptor, "is_mut": False, "kind": "module"}
-        ):
+        binding = {"type": descriptor, "is_mut": False, "kind": "module"}
+        if is_source_import(stmt.module_path):
+            binding["source_namespace"] = descriptor
+        if not self.scope.declare(alias, binding):
             self.errors.append(make_error("E010", span=stmt.span, name=alias))
 
     def _declare_nominal(
-        self, stmt: EnumDecl | StructDecl | InterfaceDecl
-    ) -> EnumType | StructType | InterfaceType | None:
+        self, stmt: EnumDecl | StructDecl | InterfaceDecl | ClassDecl
+    ) -> EnumType | StructType | InterfaceType | FountainType | None:
         info = self.scope.bindings.get(stmt.name)
         if info is not None:
             descriptor = info.get("type")
-            if isinstance(descriptor, ConstructorType):
+            if isinstance(descriptor, (ConstructorType, FountainConstructorType)):
                 descriptor = descriptor.instance_type
             if (
-                isinstance(descriptor, (EnumType, StructType, InterfaceType))
+                isinstance(
+                    descriptor, (EnumType, StructType, InterfaceType, FountainType)
+                )
                 and descriptor.declaration_id is stmt
             ):
                 return descriptor
             return None
-        nominal: EnumType | StructType | InterfaceType
+        nominal: EnumType | StructType | InterfaceType | FountainType
         if isinstance(stmt, EnumDecl):
             nominal = EnumType(stmt.name, stmt.variants, declaration_id=stmt)
             kind = "enum"
         elif isinstance(stmt, StructDecl):
             nominal = StructType(stmt.name, declaration_id=stmt)
             kind = "struct"
-        else:
+        elif isinstance(stmt, InterfaceDecl):
             nominal = InterfaceType(stmt.name, declaration_id=stmt)
             kind = "interface"
+        else:
+            nominal = FountainType(stmt.name, stmt)
+            kind = "class"
         self.scope.declare(
             stmt.name,
             {
-                "type": ConstructorType(nominal),
+                "type": (
+                    FountainConstructorType(nominal)
+                    if isinstance(nominal, FountainType)
+                    else ConstructorType(nominal)
+                ),
                 "is_mut": False,
                 "kind": kind,
             },
@@ -1965,18 +2206,28 @@ class Checker:
         self.errors.append(make_error("E013", span=node.span, name=name))
         return True
 
-    def _check_subscript(self, expr: Subscript, *, assignment: bool = False) -> Type:
-        targets = self._subscript_targets(expr, assignment=assignment)
-        slot = None if assignment else self._literal_slot(expr)
-        return self._check_expr(slot) if slot is not None else _join_types(targets)
+    def _check_subscript(self, expr: Subscript) -> Type:
+        receiver_type, index_type, targets = self._subscript_targets(
+            expr, assignment=False
+        )
+        slot = self._literal_slot(expr)
+        result = self._check_expr(slot) if slot is not None else _join_types(targets)
+        if self._expression_instructions is not None:
+            self._expression_instructions[id(expr)] = IndexInstruction(
+                expr.obj, expr.index, receiver_type, index_type, result
+            )
+        return result
 
-    def _subscript_targets(self, expr: Subscript, *, assignment: bool) -> list[Type]:
+    def _subscript_targets(
+        self, expr: Subscript, *, assignment: bool
+    ) -> tuple[Type, Type, list[Type]]:
         collection_type = self._check_expr(expr.obj)
         index_type = self._check_expr(expr.index)
-        return [
+        targets = [
             self._subscript_type(item, index_type, expr, assignment=assignment)
             for item in _alternatives(collection_type)
         ]
+        return collection_type, index_type, targets
 
     def _subscript_type(
         self,
@@ -2028,6 +2279,90 @@ class Checker:
         self._unsupported(expr.obj, "Indexing requires a sequence or dictionary")
         return ErrorType()
 
+    def _stable_source_namespace(self, expr: Identifier) -> ModuleType | AnyType | None:
+        if self.scope.pending_capture(expr.name):
+            return None
+        binding = self.scope.lookup(expr.name)
+        if binding is None or binding.get("is_mut"):
+            return None
+        descriptor = binding.get("source_namespace")
+        return descriptor if isinstance(descriptor, (ModuleType, AnyType)) else None
+
+    def _fountain_constructor_reference(
+        self, expr: Expr
+    ) -> FountainConstructorType | None:
+        """Track constructor identity only through stable names and exports."""
+        if isinstance(expr, MemberAccess) and isinstance(expr.obj, Identifier):
+            namespace = self._stable_source_namespace(expr.obj)
+            descriptor = (
+                namespace.exports.get(expr.member)
+                if isinstance(namespace, ModuleType)
+                else None
+            )
+        elif isinstance(expr, Identifier) and not self.scope.pending_capture(expr.name):
+            binding = self.scope.lookup(expr.name)
+            descriptor = (
+                binding.get("type") if binding and not binding.get("is_mut") else None
+            )
+        else:
+            return None
+        return descriptor if isinstance(descriptor, FountainConstructorType) else None
+
+    def _check_invocation(
+        self,
+        expr: CallExpr | NewExpr,
+        callee: Expr | str,
+        callee_type: Type,
+        argument_types: list[Type],
+    ) -> Type:
+        result = self._check_call_signature(
+            callee_type, expr.args, argument_types, expr, callee
+        )
+        if self._invocation_instructions is not None:
+            self._invocation_instructions[id(expr)] = CallInstruction(
+                callee,
+                callee_type,
+                tuple(expr.args),
+                tuple(argument_types),
+                expr.arg_names,
+                result,
+            )
+        return result
+
+    def _check_pipeline_invocation(self, expr: PipeExpr | PipelineExpr) -> Type:
+        value_type = self._check_expr(expr.left)
+        stage_type = self._check_expr(expr.right)
+        if isinstance(stage_type, AnyType):
+            stage_type = self._fountain_constructor_reference(expr.right) or stage_type
+        return_input = isinstance(expr, PipeExpr)
+        alternatives = []
+        for stage in _alternatives(stage_type):
+            if isinstance(
+                stage,
+                (
+                    FunctionType,
+                    ConstructorType,
+                    FunctionUnionType,
+                    FountainConstructorType,
+                ),
+            ):
+                result = self._check_call_signature(
+                    stage, [expr.left], [value_type], expr, expr.right
+                )
+            elif isinstance(stage, TaskType) or (
+                return_input and isinstance(stage, AnyType)
+            ):
+                result = AnyType()
+            else:
+                result = value_type if return_input else stage
+            alternatives.append(result)
+        result = _join_types(alternatives)
+        if self._invocation_instructions is not None:
+            self._invocation_instructions[id(expr)] = PipelineInstruction(
+                expr.left, value_type, expr.right, stage_type, return_input, result
+            )
+        return result
+
     def _check_call_signature(self, callee_type, args, arg_types, call, callee) -> Type:
         """Validate one invocation against every possible known callable."""
         if isinstance(callee_type, ValueChoiceType):
@@ -2047,6 +2382,8 @@ class Checker:
                 item.signature if isinstance(item, ConstructorType) else item
                 for item in callee_type.alternatives
             )
+        elif isinstance(callee_type, FountainConstructorType):
+            return callee_type.instance_type
         elif isinstance(callee_type, (AnyType, TaskType)):
             return AnyType()
         elif isinstance(callee_type, ErrorType):
@@ -2125,11 +2462,13 @@ class Checker:
         result_ok: bool | None = None,
     ) -> Type:
         """Member access respects constructor/instance identity through choices."""
-        if isinstance(object_type, (AnyType, TaskType)):
+        if isinstance(object_type, (AnyType, TaskType, FountainType)):
             return AnyType()
         if isinstance(object_type, ModuleType):
             member_type = object_type.exports.get(expr.member)
             if member_type is not None and not assignment:
+                if isinstance(member_type, FountainConstructorType):
+                    return AnyType()
                 return member_type
             self._unsupported(
                 expr, f"Cannot assign or access module export '{expr.member}'"
@@ -2449,12 +2788,30 @@ class Checker:
                     msg += f" Did you mean: {', '.join(matches)}?"
                 self.errors.append(Diagnostic("E011", msg, expr.span, "error"))
                 return ErrorType()
-            return self._read_type(info)
+            descriptor = self._read_type(info)
+            return (
+                AnyType()
+                if isinstance(descriptor, FountainConstructorType)
+                else descriptor
+            )
         elif isinstance(expr, TypeTest):
-            self._check_expr(expr.value)
+            tested_type = self._check_expr(expr.value)
             before = len(self.errors)
             target = self._resolve_type(expr.annotation, expr)
-            if len(self.errors) != before:
+            diagnosed = len(self.errors) != before
+            if self._expression_instructions is not None:
+                resolved_target = target if not diagnosed else None
+                if diagnosed and self._resolved_annotations is not None:
+                    # A type alias can erase a diagnosed argument and still
+                    # yield a descriptor needed by runtime-only predicates.
+                    resolved_target = self._resolved_annotations.get(
+                        (id(expr), expr.annotation)
+                    )
+                if resolved_target is not None:
+                    self._expression_instructions[id(expr)] = TypeTestInstruction(
+                        expr.value, tested_type, expr.annotation, resolved_target
+                    )
+            if diagnosed:
                 return ErrorType()
             if not isinstance(target, TYPE_TEST_TARGETS):
                 self.errors.append(
@@ -2467,7 +2824,9 @@ class Checker:
                 return ErrorType()
             declaration = (
                 target.declaration_id
-                if isinstance(target, (EnumType, InterfaceType, StructType))
+                if isinstance(
+                    target, (EnumType, InterfaceType, StructType, FountainType)
+                )
                 else None
             )
             self._type_guards[id(expr)] = TypeGuard(
@@ -2479,30 +2838,42 @@ class Checker:
             if expr.op in (TokenType.AND, TokenType.OR):
                 yes, no = self._guard_facts(expr.left)
                 with self._under_guard(yes if expr.op == TokenType.AND else no):
-                    return unify(left_type, self._check_expr(expr.right))
-            right_type = self._check_expr(expr.right)
-            return _join_types(
-                [
-                    self._check_binary_types(expr, left, right)
-                    for left in _alternatives(left_type)
-                    for right in _alternatives(right_type)
-                ]
-            )
+                    right_type = self._check_expr(expr.right)
+                binary_result = unify(left_type, right_type)
+            else:
+                right_type = self._check_expr(expr.right)
+                binary_result = _join_types(
+                    [
+                        self._check_binary_types(expr, left, right)
+                        for left in _alternatives(left_type)
+                        for right in _alternatives(right_type)
+                    ]
+                )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = BinaryInstruction(
+                    expr.op, expr.left, expr.right, left_type, right_type, binary_result
+                )
+            return binary_result
         elif isinstance(expr, LambdaExpr):
             return self._check_lambda(expr)
         elif isinstance(expr, UnaryOp):
             operand_type = self._check_expr(expr.operand)
+            unary_result = operand_type
             if expr.op == TokenType.NOT:
-                return BoolType()
-            if expr.op == TokenType.MINUS and not all(
+                unary_result = BoolType()
+            elif expr.op == TokenType.MINUS and not all(
                 isinstance(item, (IntType, FloatType, DecimalType, AnyType, ErrorType))
                 for item in _alternatives(operand_type)
             ):
                 self._unsupported(
                     expr, "Arithmetic negation requires Int, Float, or Decimal"
                 )
-                return ErrorType()
-            return operand_type
+                unary_result = ErrorType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = UnaryInstruction(
+                    expr.op, expr.operand, operand_type, unary_result
+                )
+            return unary_result
         elif isinstance(expr, CallExpr):
             # E053: a governed function may not be called from core mode.
             if (
@@ -2514,39 +2885,28 @@ class Checker:
                     make_error("E053", span=expr.span, name=expr.callee.name)
                 )
             callee_type = self._check_expr(expr.callee)
+            if isinstance(callee_type, AnyType):
+                callee_type = (
+                    self._fountain_constructor_reference(expr.callee) or callee_type
+                )
             arg_types = [self._check_expr(arg) for arg in expr.args]
-            return self._check_call_signature(
-                callee_type, expr.args, arg_types, expr, expr.callee
-            )
-        elif isinstance(expr, PipeExpr):
-            left_type = self._check_expr(expr.left)
-            right_type = self._check_expr(expr.right)
-            return _join_types(
-                [
-                    (
-                        self._check_call_signature(
-                            item, [expr.left], [left_type], expr, expr.right
-                        )
-                        if isinstance(
-                            item, (FunctionType, ConstructorType, FunctionUnionType)
-                        )
-                        else (
-                            AnyType()
-                            if isinstance(item, (AnyType, TaskType))
-                            else left_type
-                        )
-                    )
-                    for item in _alternatives(right_type)
-                ]
-            )
+            return self._check_invocation(expr, expr.callee, callee_type, arg_types)
+        elif isinstance(expr, (PipeExpr, PipelineExpr)):
+            return self._check_pipeline_invocation(expr)
         elif isinstance(expr, GuardExpr):
-            self._check_condition(expr.condition)
+            condition_type = self._check_condition(expr.condition)
             yes, _ = self._guard_facts(expr.condition)
             with self._isolated_assignments(), self._under_guard(yes):
                 value_type = self._check_expr(expr.expr)
             if isinstance(expr.condition, BoolLiteral):
-                return value_type if expr.condition.value else VoidType()
-            return unify(value_type, VoidType())
+                guard_result = value_type if expr.condition.value else VoidType()
+            else:
+                guard_result = unify(value_type, VoidType())
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = GuardExpressionInstruction(
+                    expr.condition, condition_type, expr.expr, value_type, guard_result
+                )
+            return guard_result
         elif isinstance(expr, FloodExpr):
             return _join_types(
                 [
@@ -2619,23 +2979,33 @@ class Checker:
                 if isinstance(expr.obj, Identifier)
                 else None
             )
-            return self._check_member_type(
+            member_type = self._check_member_type(
                 object_type,
                 expr,
                 result_ok=binding.get("result_ok") if binding else None,
             )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = MemberInstruction(
+                    expr.obj, expr.member, object_type, member_type
+                )
+            return member_type
         elif isinstance(expr, Subscript):
             return self._check_subscript(expr)
         elif isinstance(expr, SliceExpr):
             collection_type = self._check_expr(expr.obj)
-            for bound in (expr.start, expr.stop, expr.step):
+            bounds = (expr.start, expr.stop, expr.step)
+            bound_types: list[Type | None] = []
+            for bound in bounds:
+                bound_type = None
                 if bound is not None:
                     bound_type = self._check_expr(bound)
                     if not isinstance(
                         bound_type, (IntType, VoidType, AnyType, ErrorType)
                     ):
                         self._unsupported(bound, "Slice bound must be an Int or none")
-            if all(
+                bound_types.append(bound_type)
+            slice_type: Type = collection_type
+            if not all(
                 isinstance(
                     item,
                     (
@@ -2649,11 +3019,16 @@ class Checker:
                 )
                 for item in _alternatives(collection_type)
             ):
-                return collection_type
-            self._unsupported(
-                expr.obj, "Slicing requires a sequence (list, string, tuple, or bytes)"
-            )
-            return ErrorType()
+                self._unsupported(
+                    expr.obj,
+                    "Slicing requires a sequence (list, string, tuple, or bytes)",
+                )
+                slice_type = ErrorType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = SliceInstruction(
+                    expr.obj, bounds, collection_type, tuple(bound_types), slice_type
+                )
+            return slice_type
         elif isinstance(expr, SanitizeExpr):
             self._unsupported(
                 expr, "sanitize requires an explicit validator or encoding"
@@ -2664,45 +3039,31 @@ class Checker:
             return self._check_expr(expr.expr)
         elif isinstance(expr, NewExpr):
             argument_types = [self._check_expr(arg) for arg in expr.args]
-            if self._reject_pending_capture(expr.class_name, expr):
-                return ErrorType()
-            info = self.scope.lookup(expr.class_name)
-            if info is None:
+            pending = self._reject_pending_capture(expr.class_name, expr)
+            info = None if pending else self.scope.lookup(expr.class_name)
+            if info is None and not pending:
                 self.errors.append(
                     make_error("E011", span=expr.span, name=expr.class_name)
                 )
-                return ErrorType()
-            return self._check_call_signature(
-                info.get("type", AnyType()),
-                expr.args,
-                argument_types,
-                expr,
-                expr.class_name,
+            # The ordinary diagnostics above still reject an invalid use.
+            # Predicate facts must also represent unreachable error-typed operands.
+            callee_type = (
+                info.get("type", AnyType()) if info is not None else ErrorType()
+            )
+            if (
+                isinstance(callee_type, FountainConstructorType)
+                and info is not None
+                and info.get("is_mut")
+            ):
+                callee_type = AnyType()
+            return self._check_invocation(
+                expr, expr.class_name, callee_type, argument_types
             )
         elif isinstance(expr, CascadeCall):
             # Cascade waits for completion and yields the expression's value.
             return self._check_expr(expr.expr)
         elif isinstance(expr, SymbolExpr):
             return StringType()
-        elif isinstance(expr, PipelineExpr):
-            left_type = self._check_expr(expr.left)
-            right_type = self._check_expr(expr.right)
-            return _join_types(
-                [
-                    (
-                        self._check_call_signature(
-                            item, [expr.left], [left_type], expr, expr.right
-                        )
-                        if isinstance(
-                            item, (FunctionType, ConstructorType, FunctionUnionType)
-                        )
-                        else AnyType()
-                        if isinstance(item, TaskType)
-                        else item
-                    )
-                    for item in _alternatives(right_type)
-                ]
-            )
         elif isinstance(expr, CombineExpr):
             lt = self._check_expr(expr.left)
             rt = self._check_expr(expr.right)
@@ -2711,9 +3072,10 @@ class Checker:
             # A bool combined with a known non-bool is a malformed predicate:
             # reject it statically so it fails closed rather than coercing at
             # runtime. (review F3)
-            if (l_bool and not r_bool and not r_any) or (
+            mixed_boolean = (l_bool and not r_bool and not r_any) or (
                 r_bool and not l_bool and not l_any
-            ):
+            )
+            if mixed_boolean:
                 self.errors.append(
                     make_error(
                         "E022",
@@ -2723,17 +3085,23 @@ class Checker:
                         found=type_to_string(rt if l_bool else lt),
                     )
                 )
-                return BoolType()
-            if l_bool and r_bool:
-                return BoolType()
+            combine_result: Type
+            if mixed_boolean or (l_bool and r_bool):
+                combine_result = BoolType()
             # The outer collection is fresh, while its element values may alias.
-            if isinstance(lt, ReservoirType) and isinstance(rt, ReservoirType):
-                return ReservoirType(unify(lt.inner_type, rt.inner_type))
-            if isinstance(lt, DictType) and isinstance(rt, DictType):
-                return DictType(
+            elif isinstance(lt, ReservoirType) and isinstance(rt, ReservoirType):
+                combine_result = ReservoirType(unify(lt.inner_type, rt.inner_type))
+            elif isinstance(lt, DictType) and isinstance(rt, DictType):
+                combine_result = DictType(
                     unify(lt.key_type, rt.key_type), unify(lt.value_type, rt.value_type)
                 )
-            return AnyType()
+            else:
+                combine_result = AnyType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = CombineInstruction(
+                    expr.op, expr.left, expr.right, lt, rt, combine_result
+                )
+            return combine_result
         self._unsupported(expr, f"unsupported expression: {type(expr).__name__}")
         return ErrorType()
 

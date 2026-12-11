@@ -5,6 +5,23 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.15] - 2026-12-11
+
+Development commits 131–140 after 0.9.1, ending at `f2e67d9470e3ccdf9f4918eb4d85f67b314bb735`. Local release tag `pypi-v0.9.15`.
+
+- Lower governed Node invocations from checked instructions (`52cc5c2762b7`)
+- Lower governed Node branches and loops from checked instructions (`3500a11b0f91`)
+- Lower governed Node returns and recovery from checked instructions (`00877d6d8c49`)
+- Lower governed Node binding writes from checked instructions (`bd77334693af`)
+- Support nominal fountain instance annotations on both hosts (`9e53f7f3fcb9`)
+- Support nominal fountain predicates on both hosts (`59e854696b2a`)
+- Lower governed Node operators and predicates from checked instructions (`198515058c7a`)
+- Lower governed Node collection operations from checked instructions (`cff5d4f2f2c8`)
+- Restore full-package static type checking (`08ddea6a5f6d`)
+- Restore the full Ruff gate for portable test fixtures (`f2e67d9470e3`)
+
+Release verification also corrects the shipped Thirst of Gods example and its audit and REPL test fixtures. These corrections leave the runtime implementation at the listed development boundary.
+
 ## [0.9.14] - 2026-12-11
 
 Development commits 121–130 after 0.9.1, ending at `92abe4498581fc847bd45ada0ec804001d4e2d06`. Local release tag `pypi-v0.9.14`.

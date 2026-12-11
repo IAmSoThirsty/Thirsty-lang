@@ -1205,6 +1205,26 @@ Field names must be unique within a fountain. Annotated fields check
 assignments, including when the value is dynamic. An unset field starts at `none`.
 Use a policy-bound Node build to compile fountains.
 
+## Named fountain instance types
+
+Use the name of a fountain in a binding, parameter, return, or nested collection
+annotation. A type alias keeps the identity of the original declaration.
+An immutable constructor alias also keeps that identity when initialized
+directly from a fountain, another such alias, or an immutable fountain export.
+The reference interpreter resolves imported types after authorizing the
+import. Both hosts check the declaration identity when values cross typed
+boundaries, including values received through `Any`. Two same-named fountains
+in different scopes or source modules remain distinct even if their fields match.
+
+~~~thirsty
+fountain Account { balance: Int = 0 }
+
+glass open() -> Account { return new Account() }
+glass read(account: Account) -> Int { return account.balance }
+
+drink account: Account = open()
+~~~
+
 ## Iterating over a fountain
 
 Declare `fountain Name implements Iterable` and implement one zero-argument `iterate` method. The method
@@ -2686,13 +2706,16 @@ glass label(input: Any) -> String {
 ```
 
 Supported targets are `Any`, `Bool`, `Bytes`, `Decimal`, `Float`, `Int`, `Range`,
-`String`, `Void`, and declared enums, structs, and interfaces. A type alias can
+`String`, `Void`, and declared enums, structs, interfaces, and fountains. A type alias can
 resolve to any supported target. An integer satisfies a `Float` test under
 the existing numeric widening rule. Boolean values have their own native
 representation. `Void` tests for `none`. Nominal tests compare the initialized
-declaration identity, including across source imports.
+declaration identity, including across source imports. For a fountain, an
+instance satisfies a test against the declaration that created it. Testing an
+uninitialized fountain declaration raises a runtime error.
 
 The test leaves writable contracts and the value itself untouched.
+An effect-free parameter default can test the type of an earlier argument.
 Typed collections, `Result`, `Quenched`, `Callable`, and other generic
 wrappers are outside this test contract. Ordinary evaluation of the operand
 still follows its declared effect bounds and policy. The standalone JS and
@@ -3346,7 +3369,26 @@ contracts. Each imported module instance retains its own nominal type
 identities. A callable's checked effect bound travels with its emitted
 function, including an explicitly empty bound. The checker supplies the typed
 `pour` value, `sip` destination and import binding to the Node emitter. Runtime
-checks still apply the caller's authority and the active TARL policy.
+checks still apply the caller's authority and the active TARL policy. Calls
+and constructors keep their original argument order, including named
+arguments. Both pipeline operators keep their run-time fallback when the
+stage value is not callable.
+
+Governed Node also uses checked conditions, loop operands and case bindings
+for branches, loops and enum matches. The compiler preserves branch scopes,
+iteration limits and loop transfers. An effect in a selected branch still
+requires its own runtime policy decision.
+
+Checked control flow also supplies explicit return and yield values, thrown
+values, handler bindings and finalizer bodies. The first `error` handler
+catches ordinary failures. Later handlers receive diagnostics during checking,
+but do not affect which bindings are definitely assigned after `spillage`.
+Governance denials and execution stops propagate past guest recovery and cleanup.
+
+For variable declarations and assignments, governed Node uses the checker’s
+resolved binding types and write operands. An assignment evaluates the value
+first, then the receiver and index when present. Typed mutable values retain
+their runtime write checks when accessed through an `Any` alias.
 
 `thirsty check FILE` reads the entry source and its module-scope local
 dependencies as data. It uses the portable source path rules and limits

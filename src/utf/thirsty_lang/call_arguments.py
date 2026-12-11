@@ -20,6 +20,7 @@ _DEFAULT_NODES = {
     ast.SliceExpr,
     ast.StringLiteral,
     ast.Subscript,
+    ast.TypeTest,
     ast.UnaryOp,
 }
 

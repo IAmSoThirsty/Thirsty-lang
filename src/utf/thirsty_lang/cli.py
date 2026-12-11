@@ -11,7 +11,7 @@ import traceback
 from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, get_args
 
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang import __version__
@@ -32,6 +32,7 @@ from utf.thirsty_lang.ast import (
     DictComprehension,
     DictLiteral,
     EnumDecl,
+    Expr,
     ExprStmt,
     FloatLiteral,
     ForStmt,
@@ -74,11 +75,42 @@ from utf.thirsty_lang.ast import (
     VariableDecl,
     WhileStmt,
     YieldStmt,
-    comprehension_clauses,
 )
 from utf.thirsty_lang.call_arguments import validate_defaults
+from utf.thirsty_lang.control_flow_instructions import (
+    BranchInstruction,
+    CleanupInstruction,
+    ControlFlowInstruction,
+    CStyleForInstruction,
+    ForEachInstruction,
+    LoopTransferInstruction,
+    MatchInstruction,
+    ReturnInstruction,
+    SpillageInstruction,
+    ThrowInstruction,
+    TimesInstruction,
+    WhileInstruction,
+    YieldInstruction,
+)
 from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
+from utf.thirsty_lang.expression_instructions import (
+    BinaryInstruction,
+    CombineInstruction,
+    DictComprehensionInstruction,
+    ExpressionInstruction,
+    GuardExpressionInstruction,
+    IndexInstruction,
+    MemberInstruction,
+    ReservoirComprehensionInstruction,
+    SliceInstruction,
+    TypeTestInstruction,
+    UnaryInstruction,
+)
+from utf.thirsty_lang.invocation_instructions import (
+    CallInstruction,
+    PipelineInstruction,
+)
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
 from utf.thirsty_lang.shield_profile import (
@@ -91,6 +123,13 @@ from utf.thirsty_lang.source_limits import (
     read_source_text,
 )
 from utf.thirsty_lang.token import TokenType
+from utf.thirsty_lang.write_instructions import (
+    AssignValue,
+    DeclareVariable,
+    IndexDestination,
+    MemberDestination,
+    WriteInstruction,
+)
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.proof_obligations import DerivedContextSchema
@@ -2149,9 +2188,22 @@ def _transpile_to_js(
     call_fields: set[str] = set()
     closure_tags: dict[int, str] = {}
     nominal_initializations: list[tuple[int, str]] = []
-    if modules and modules[0].checked_ir is not None:
-        for index, module in enumerate(modules):
-            closure_tags.update(_js_nominal_tags(module.program, index))
+    fountain_tests: set[int] = set()
+    module_metadata = []
+    for index, program in enumerate(programs):
+        checked = None
+        tags: dict[int, str] = {}
+        if guarded:
+            if modules:
+                checked = modules[index].checked_ir
+                if checked is None or checked.program is not program:
+                    raise ValueError(
+                        "Governed JavaScript requires the checked module instance"
+                    )
+            tags, tested_fountains = _js_nominal_metadata(program, index, checked)
+            closure_tags.update(tags)
+            fountain_tests.update(tested_fountains)
+        module_metadata.append((checked, tags))
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -2178,6 +2230,8 @@ def _transpile_to_js(
                     call_fields,
                     closure_tags,
                     nominal_initializations,
+                    fountain_tests,
+                    *module_metadata[index],
                     callables=callables,
                     payload_enums=payload_enums,
                 )
@@ -2197,6 +2251,8 @@ def _transpile_to_js(
             call_fields,
             closure_tags,
             nominal_initializations,
+            fountain_tests,
+            *module_metadata[0],
             callables=callables,
             payload_enums=payload_enums,
         )
@@ -2225,6 +2281,7 @@ def _transpile_to_js(
             binary=BINARY_MODULE in imported_paths,
             enum_matches=MatchStmt in runtime_features,
             type_tests=TypeTest in runtime_features,
+            fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
@@ -2274,13 +2331,56 @@ def _transpile_to_js(
     return "\n".join(lines)
 
 
-def _js_nominal_tags(ast, index: int) -> dict[int, str]:
+def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[int]]:
+    import dataclasses
+
+    from utf.thirsty_lang.typesys import FountainType
+
     prefix = f"{index}:" if index else ""
-    return {
+    tags = {
         id(stmt): f"{stmt.name}@{prefix}{stmt.span[0]}:{stmt.span[1]}"
         for stmt in ast.stmts
         if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
     }
+    # Local fountains can be used in nested signatures and field annotations.
+    # Their contracts use the same module/declaration tag as their factories.
+    pending = [ast]
+    visited = set()
+    tested_fountains: set[int] = set()
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ClassDecl):
+            tags[id(node)] = _js_fountain_tag(node, index)
+        if checked is not None and isinstance(node, TypeTest):
+            # This walk also sees recovery handlers that lowering may omit.
+            # Actual predicate emission still requires a checked instruction.
+            instruction = checked.expression_instructions.get(id(node))
+            if isinstance(instruction, TypeTestInstruction) and isinstance(
+                instruction.target_type, FountainType
+            ):
+                tested_fountains.add(id(instruction.target_type.declaration_id))
+        if id(node) in visited:
+            continue
+        visited.add(id(node))
+        if len(visited) > 5000:
+            raise ValueError("JS AST analysis budget exceeded")
+        if dataclasses.is_dataclass(node):
+            pending.extend(
+                getattr(node, field.name)
+                for field in dataclasses.fields(node)
+                if field.name != "span"
+            )
+        elif isinstance(node, (list, tuple)):
+            pending.extend(node)
+    return tags, tested_fountains
+
+
+def _js_fountain_tag(stmt: ClassDecl, index: int) -> str:
+    return f"fountain:{stmt.name}@{index}:{stmt.span[0]}:{stmt.span[1]}"
+
+
+def _js_fountain_readiness(stmt: ClassDecl) -> str:
+    return f"__fountainReady_{stmt.span[0]}_{stmt.span[1]}"
 
 
 def _emit_js_module(
@@ -2293,12 +2393,14 @@ def _emit_js_module(
     call_fields,
     closure_tags,
     nominal_initializations,
+    fountain_tests,
+    checked,
+    nominal_tags,
     *,
     callables=False,
     payload_enums=False,
 ):
     """Emit declarations and effects into the entry or a fresh module scope."""
-    from utf.thirsty_lang.checked_ir import check_module_ir
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.effect_instructions import ImportModule
     from utf.thirsty_lang.generator_support import generator_paths
@@ -2311,7 +2413,13 @@ def _emit_js_module(
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
+    from utf.thirsty_lang.typesys import (
+        BytesType,
+        FountainType,
+        TupleType,
+        Type,
+        UnfoldType,
+    )
 
     modeled_nodes = {
         Program,
@@ -2383,7 +2491,6 @@ def _emit_js_module(
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
     type_aliases = {id(stmt) for stmt in ast.stmts if isinstance(stmt, TypeAliasDecl)}
-    nominal_tags = _js_nominal_tags(ast, index) if guarded else {}
 
     visited = 0
     runtime_features: set[type] = set()
@@ -2521,11 +2628,14 @@ def _emit_js_module(
                 validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
-    checked = None
-    if guarded:
-        checked = modules[index].checked_ir if modules else check_module_ir(ast)
-        if checked is None or checked.program is not ast:
-            raise ValueError("Governed JavaScript requires the checked module instance")
+    if guarded and checked is None:
+        # Direct AST callers get backend validation before diagnostics from
+        # the checker. Source-closure callers already provide checked modules.
+        from utf.thirsty_lang.checked_ir import check_module_ir
+
+        checked = check_module_ir(ast)
+        _, tested_fountains = _js_nominal_metadata(ast, index, checked)
+        fountain_tests.update(tested_fountains)
 
     def contract_for(
         stmt,
@@ -2537,7 +2647,10 @@ def _emit_js_module(
         instruction_type=None,
         use_payload_enums=False,
         use_module_index=False,
+        use_fountain_readiness=False,
     ):
+        if use_fountain_readiness:
+            return _js_fountain_readiness(stmt) if id(stmt) in fountain_tests else None
         if use_module_index:
             return index
         if use_callable_metadata:
@@ -2549,12 +2662,30 @@ def _emit_js_module(
             return checked.declared_effects(stmt)
         if instruction_type is not None:
             assert checked is not None
+            if isinstance(stmt, Expr):
+                if issubclass(instruction_type, get_args(ExpressionInstruction)):
+                    return checked.expression_instruction(stmt, instruction_type)
+                return checked.invocation_instruction(stmt, instruction_type)
+            if issubclass(instruction_type, get_args(ControlFlowInstruction)):
+                return checked.control_flow_instruction(stmt, instruction_type)
+            if issubclass(instruction_type, get_args(WriteInstruction)):
+                return checked.write_instruction(stmt, instruction_type)
             return checked.effect_instruction(stmt, instruction_type)
-        descriptor = (
-            checked.resolve_annotation(stmt, annotation)
-            if checked is not None and annotation is not None
-            else None
-        )
+        descriptor: Type | None
+        if isinstance(stmt, TypeTestInstruction):
+            annotation = stmt.annotation
+            descriptor = stmt.target_type
+            field = True
+        elif isinstance(stmt, DeclareVariable):
+            annotation = stmt.annotation
+            descriptor = stmt.binding_type if annotation is not None else None
+            field = stmt.initializer is None and annotation is not None
+        else:
+            descriptor = (
+                checked.resolve_annotation(stmt, annotation)
+                if checked is not None and annotation is not None
+                else None
+            )
         contract = collection_contract(
             annotation,
             checked_type=descriptor,
@@ -2572,16 +2703,23 @@ def _emit_js_module(
                 if part[0] == "Tuple":
                     runtime_features.add(TupleType)
                 pending.extend(part[1:])
+        if isinstance(stmt, TypeTestInstruction):
+            readiness = None
+            if isinstance(descriptor, FountainType):
+                declaration = descriptor.declaration_id
+                assert isinstance(declaration, ClassDecl)
+                if id(declaration) in nominal_tags:
+                    readiness = _js_fountain_readiness(declaration)
+            return contract, readiness
         return contract
 
     def bindings(statements):
-        return {
-            s.name: contract_for(
-                s, s.var_type, field=s.init_expr is None and s.var_type is not None
-            )
-            for s in statements
-            if isinstance(s, VariableDecl)
-        }
+        contracts = {}
+        for stmt in statements:
+            if isinstance(stmt, VariableDecl):
+                declaration = contract_for(stmt, None, instruction_type=DeclareVariable)
+                contracts[declaration.name] = contract_for(declaration, None)
+        return contracts
 
     globals_ = bindings(ast.stmts) if guarded else None
     # Generate main execution
@@ -2977,6 +3115,15 @@ def _js_expression_value(
     elif isinstance(expr, ArrayLiteral):
         return "[" + ", ".join(emit(e) for e in expr.elements) + "]"
     elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
+        instruction = contract_for(
+            expr,
+            None,
+            instruction_type=(
+                ReservoirComprehensionInstruction
+                if isinstance(expr, ReservoirComprehension)
+                else DictComprehensionInstruction
+            ),
+        )
         loc = f"{expr.span[0]}:{expr.span[1]}"
         base_binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
         local_names = dict(names or {})
@@ -2993,7 +3140,7 @@ def _js_expression_value(
             )
 
         loops = []
-        for index, clause in enumerate(comprehension_clauses(expr)):
+        for index, clause in enumerate(instruction.clauses):
             iterable = (
                 emit(clause.iterable) if index == 0 else emit_iteration(clause.iterable)
             )
@@ -3011,16 +3158,16 @@ def _js_expression_value(
             )
         loop = "".join(loops)
         close = "} " * len(loops)
-        if isinstance(expr, DictComprehension):
-            key = emit_iteration(expr.key)
-            value = emit_iteration(expr.value)
+        if isinstance(instruction, DictComprehensionInstruction):
+            key = emit_iteration(instruction.key)
+            value = emit_iteration(instruction.value)
             return (
                 f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
                 f"{close}}})(), '{loc}')"
             )
         return (
             "(() => { const __items = []; "
-            f"{loop}__items.push({emit_iteration(expr.projection)}); "
+            f"{loop}__items.push({emit_iteration(instruction.projection)}); "
             f"{close}return __items; }})()"
         )
     elif guarded and isinstance(expr, LambdaExpr):
@@ -3054,43 +3201,71 @@ def _js_expression_value(
         )
         return f"__dict([{entries}], '{loc}')"
     elif isinstance(expr, SliceExpr) and guarded:
+        instruction = contract_for(expr, None, instruction_type=SliceInstruction)
         loc = f"{expr.span[0]}:{expr.span[1]}"
         bounds = ", ".join(
-            "null" if bound is None else emit(bound)
-            for bound in (expr.start, expr.stop, expr.step)
+            "null" if bound is None else emit(bound) for bound in instruction.bounds
         )
-        return f"__slice({emit(expr.obj)}, {bounds}, '{loc}')"
+        return f"__slice({emit(instruction.receiver)}, {bounds}, '{loc}')"
     elif isinstance(expr, Subscript):
+        receiver, index_expr = expr.obj, expr.index
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=IndexInstruction)
+            receiver, index_expr = instruction.receiver, instruction.index
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return f"__get({emit(expr.obj)}, {emit(expr.index)}, '{loc}')"
+        return f"__get({emit(receiver)}, {emit(index_expr)}, '{loc}')"
     elif isinstance(expr, MemberAccess):
+        receiver, member = expr.obj, expr.member
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=MemberInstruction)
+            receiver, member = instruction.receiver, instruction.member
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return f"__member({emit(expr.obj)}, {json.dumps(expr.member)}, '{loc}')"
+        return f"__member({emit(receiver)}, {json.dumps(member)}, '{loc}')"
     elif guarded and isinstance(expr, CombineExpr):
-        if expr.op not in {"^", "||"}:
+        instruction = contract_for(expr, None, instruction_type=CombineInstruction)
+        if instruction.operator not in {"^", "||"}:
             raise ValueError("Invalid combine operator")
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
+        return (
+            f"__combine({json.dumps(instruction.operator)}, "
+            f"{emit(instruction.left)}, {emit(instruction.right)}, '{loc}')"
+        )
     elif guarded and isinstance(expr, CascadeCall):
         return emit(expr.expr)
     elif guarded and isinstance(expr, TypeTest):
-        contract = contract_for(expr, expr.annotation, field=True)
+        instruction = contract_for(expr, None, instruction_type=TypeTestInstruction)
+        contract, readiness = contract_for(instruction, None)
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        return (
-            f"__typeTest({emit(expr.value)}, {json.dumps(contract)}, {json.dumps(loc)})"
-        )
+        value = emit(instruction.value)
+        if readiness is not None:
+            return (
+                f"__fountainTypeTest({value}, {json.dumps(contract)}, "
+                f"{json.dumps(loc)}, () => {readiness})"
+            )
+        return f"__typeTest({value}, {json.dumps(contract)}, {json.dumps(loc)})"
     elif guarded and isinstance(expr, GuardExpr):
-        return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
+        instruction = contract_for(
+            expr, None, instruction_type=GuardExpressionInstruction
+        )
+        return f"(__truth({emit(instruction.condition)}) ? {emit(instruction.value)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        fallback = "value" if isinstance(expr, PipeExpr) else "stage"
+        instruction = contract_for(expr, None, instruction_type=PipelineInstruction)
+        fallback = "value" if instruction.return_input else "stage"
         # The two argument expressions are evaluated once, left-to-right.
         return (
             "((value, stage) => typeof stage === 'function' "
             f"? __call(stage, [value], '{loc}') : {fallback})"
-            f"({emit(expr.left)}, {emit(expr.right)})"
+            f"({emit(instruction.value)}, {emit(instruction.stage)})"
         )
     elif isinstance(expr, BinaryOp):
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=BinaryInstruction)
+            operator = instruction.operator
+            left_operand, right_operand = instruction.left, instruction.right
+        else:
+            operator = expr.op
+            left_operand, right_operand = expr.left, expr.right
         op_map = {
             TokenType.PLUS: "+",
             TokenType.MINUS: "-",
@@ -3106,33 +3281,50 @@ def _js_expression_value(
             TokenType.AND: "&&",
             TokenType.OR: "||",
         }
-        if expr.op not in op_map:
-            raise ValueError(f"JS target does not support operator {expr.op.name}")
-        left, right = emit(expr.left), emit(expr.right)
-        if expr.op in {TokenType.AND, TokenType.OR}:
+        if operator not in op_map:
+            raise ValueError(f"JS target does not support operator {operator.name}")
+        left, right = emit(left_operand), emit(right_operand)
+        if operator in {TokenType.AND, TokenType.OR}:
             choice = (
                 f"__truth(v) ? {right} : v"
-                if expr.op is TokenType.AND
+                if operator is TokenType.AND
                 else f"__truth(v) ? v : {right}"
             )
             return f"((v) => {choice})({left})"
-        return f"__binary({json.dumps(op_map[expr.op])}, {left}, {right})"
+        return f"__binary({json.dumps(op_map[operator])}, {left}, {right})"
     elif isinstance(expr, UnaryOp):
-        if expr.op == TokenType.MINUS:
-            return f"__neg({emit(expr.operand)})"
-        if expr.op == TokenType.NOT:
-            return f"(!__truth({emit(expr.operand)}))"
-        raise ValueError(f"JS target does not support unary operator {expr.op.name}")
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=UnaryInstruction)
+            operator, operand = instruction.operator, instruction.operand
+        else:
+            operator, operand = expr.op, expr.operand
+        if operator == TokenType.MINUS:
+            return f"__neg({emit(operand)})"
+        if operator == TokenType.NOT:
+            return f"(!__truth({emit(operand)}))"
+        raise ValueError(f"JS target does not support unary operator {operator.name}")
     elif isinstance(expr, (CallExpr, NewExpr)):
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=CallInstruction)
+            target = instruction.callee
+            callee = (
+                (names or {}).get(target, _js_name(target))
+                if isinstance(target, str)
+                else emit(target)
+            )
+            args = ", ".join(emit(arg) for arg in instruction.arguments)
+            loc = f"{expr.span[0]}:{expr.span[1]}"
+            names_arg = (
+                f", {json.dumps(instruction.argument_names)}"
+                if instruction.argument_names
+                else ""
+            )
+            return f"__call({callee}, [{args}], '{loc}'{names_arg})"
         if isinstance(expr, NewExpr):
             callee = (names or {}).get(expr.class_name, _js_name(expr.class_name))
         else:
             callee = emit(expr.callee)
-        args = ", ".join(emit(a) for a in expr.args)
-        if guarded:
-            loc = f"{expr.span[0]}:{expr.span[1]}"
-            names_arg = f", {json.dumps(expr.arg_names)}" if expr.arg_names else ""
-            return f"__call({callee}, [{args}], '{loc}'{names_arg})"
+        args = ", ".join(emit(arg) for arg in expr.args)
         return f"{callee}({args})"
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
@@ -3142,7 +3334,16 @@ def _js_receiver_parameter(params):
 
 
 def _js_parameter_defaults(
-    stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+    stmt,
+    lines,
+    prefix,
+    binding,
+    names,
+    parameter_names,
+    param_bindings,
+    required,
+    *,
+    contract_for,
 ):
     # Each thunk sees the declaring scope and only the earlier parameters.
     defaults = []
@@ -3152,7 +3353,12 @@ def _js_parameter_defaults(
             zip(parameter_names[:index], param_bindings[:index], strict=True)
         )
         previous = ", ".join(param_bindings[:index])
-        expression = _js_expression(default, {**(names or {}), **earlier}, guarded=True)
+        expression = _js_expression(
+            default,
+            {**(names or {}), **earlier},
+            guarded=True,
+            contract_for=contract_for,
+        )
         lines.append(f"{prefix}const {thunk} = ({previous}) => {expression};")
         defaults.append((param_bindings[index], thunk, previous))
     return defaults
@@ -3218,7 +3424,15 @@ def _js_function(
         names = {**(names or {}), "this": receiver, receiver_name or "this": receiver}
         contracts = {**contracts, "this": None, receiver_name or "this": None}
     defaults = _js_parameter_defaults(
-        stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+        stmt,
+        lines,
+        prefix,
+        binding,
+        names,
+        parameter_names,
+        param_bindings,
+        required,
+        contract_for=contract_for,
     )
     capture = "__captureMode(" if guarded else ""
     lines.append(f"{prefix}const {binding} = {capture}function({params}) {{")
@@ -3365,7 +3579,7 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
     inner = prefix + "  "
     loc = f"{stmt.span[0]}:{stmt.span[1]}"
     index = contract_for(stmt, None, use_module_index=True)
-    tag = f"fountain:{stmt.name}@{index}:{loc}"
+    tag = _js_fountain_tag(stmt, index)
     receiver = f"__receiver_{stmt.span[0]}_{stmt.span[1]}"
     initializer = next(
         (method for method in stmt.methods if method.name == "init"), None
@@ -3386,6 +3600,7 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
             parameter_names,
             param_bindings,
             required,
+            contract_for=contract_for,
         )
         if initializer
         else []
@@ -3457,6 +3672,11 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
     lines.append(
         f"{prefix}__callParameters.set({binding}, [{json.dumps(parameter_names)}, {required}]);"
     )
+    readiness = contract_for(stmt, None, use_fountain_readiness=True)
+    if readiness is not None:
+        # Keep this marker in the declaring scope, including anonymous bodies.
+        lines.append(f"{prefix}const {readiness} = true;")
+        lines.append(f"{prefix}__typeTestNominals.add({json.dumps(tag)});")
     if contract_for(stmt, None, use_callable_metadata=True):
         signature = [
             "Callable",
@@ -3606,16 +3826,23 @@ def _js_stmt(
         if completion is not None:
             lines.append(f"{prefix}{remember}{binding};")
     elif isinstance(stmt, LoopControlStmt) and contracts is not None:
+        instruction = contract_for(stmt, None, instruction_type=LoopTransferInstruction)
         if loop_result is not None:
             lines.append(f"{prefix}{loop_result} = null;")
-        lines.append(f"{prefix}{stmt.operation};")
+        lines.append(f"{prefix}{instruction.operation};")
     elif isinstance(stmt, ReturnStmt):
         if not in_function:
             raise ValueError("JS target rejects top-level return")
-        val = emit(stmt.value) if stmt.value else "null"
+        value = (
+            contract_for(stmt, None, instruction_type=ReturnInstruction).value
+            if contracts is not None
+            else stmt.value
+        )
+        val = emit(value) if value is not None else "null"
         lines.append(f"{prefix}return {val};")
     elif isinstance(stmt, YieldStmt) and contracts is not None:
-        lines.append(f"{prefix}yield {emit(stmt.value)};")
+        instruction = contract_for(stmt, None, instruction_type=YieldInstruction)
+        lines.append(f"{prefix}yield {emit(instruction.value)};")
     elif contracts is not None and isinstance(stmt, ImportStmt):
         instruction = contract_for(stmt, None, instruction_type=ImportModule)
         binding = _js_name(instruction.binding)
@@ -3623,103 +3850,121 @@ def _js_stmt(
             f"{prefix}const {binding} = __importStdlib({json.dumps(instruction.requested_path)});"
         )
     elif isinstance(stmt, VariableDecl):
-        # The initializer still sees the previous lexical binding.
-        if contracts is not None and stmt.init_expr is None:
-            message = json.dumps(
-                f"'strict' module requires '{stmt.name}' to be initialized"
+        if contracts is not None:
+            declaration = contract_for(stmt, None, instruction_type=DeclareVariable)
+            name, initializer, mutable = (
+                declaration.name,
+                declaration.initializer,
+                declaration.mutable,
             )
+            contract = (
+                contract_for(declaration, None)
+                if names is not None
+                else contracts.get(name)
+            )
+        else:
+            name, initializer, mutable = stmt.name, stmt.init_expr, stmt.is_mut
+            contract = None
+
+        # The initializer still sees the previous lexical binding.
+        if contracts is not None and initializer is None:
+            message = json.dumps(f"'strict' module requires '{name}' to be initialized")
             lines.append(f"{prefix}if (__strict) throw new Error({message});")
-        binding = _js_name(stmt.name)
-        contract = contracts.get(stmt.name) if contracts is not None else None
-        recursive = isinstance(stmt.init_expr, LambdaExpr)
+        binding = _js_name(name)
+        recursive = isinstance(initializer, LambdaExpr)
         if names is not None:
             binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
-            contract = contract_for(
-                stmt,
-                stmt.var_type,
-                field=stmt.init_expr is None and stmt.var_type is not None,
-            )
             if recursive:
                 # The callable body can see this binding when invoked.
-                names[stmt.name] = binding
-                contracts[stmt.name] = contract
-        value = emit(stmt.init_expr) if stmt.init_expr is not None else "null"
+                names[name] = binding
+                contracts[name] = contract
+        value = emit(initializer) if initializer is not None else "null"
         if names is not None and not recursive:
-            names[stmt.name] = binding
-            contracts[stmt.name] = contract
-        if contracts is not None and stmt.init_expr is not None:
+            names[name] = binding
+            contracts[name] = contract
+        if contracts is not None and initializer is not None:
             value = bind_expression(value, contract, stmt.span)
-        kind = "let" if stmt.is_mut else "const"
+        kind = "let" if mutable else "const"
         lines.append(f"{prefix}{kind} {binding} = {value};")
+    elif contracts is not None and isinstance(stmt, AssignStmt):
+        assignment = contract_for(stmt, None, instruction_type=AssignValue)
+        destination = assignment.destination
+        value = emit(assignment.value)
+        if isinstance(destination, Identifier):
+            value = bind_expression(value, contracts.get(destination.name), stmt.span)
+            target = _js_expression(destination, names)
+            lines.append(f"{prefix}{remember}{target} = {value};")
+        elif isinstance(destination, MemberDestination):
+            receiver = emit(destination.receiver)
+            name = json.dumps(destination.name)
+            lines.append(
+                f"{prefix}{remember}__setMember({value}, {receiver}, {name}, '{loc}');"
+            )
+        else:
+            assert isinstance(destination, IndexDestination)
+            receiver = emit(destination.receiver)
+            key = emit(destination.key)
+            lines.append(
+                f"{prefix}{remember}__set({value}, {receiver}, {key}, '{loc}');"
+            )
     elif isinstance(stmt, AssignStmt) and isinstance(stmt.target, Identifier):
         value = emit(stmt.value)
-        if contracts is not None:
-            value = bind_expression(value, contracts.get(stmt.target.name), stmt.span)
         target = _js_expression(stmt.target, names)
         lines.append(f"{prefix}{remember}{target} = {value};")
-    elif (
-        contracts is not None
-        and isinstance(stmt, AssignStmt)
-        and isinstance(stmt.target, MemberAccess)
-    ):
-        member = stmt.target
-        name = json.dumps(member.member)
-        lines.append(
-            f"{prefix}{remember}__setMember({emit(stmt.value)}, {emit(member.obj)}, {name}, '{loc}');"
-        )
-    elif (
-        contracts is not None
-        and isinstance(stmt, AssignStmt)
-        and isinstance(stmt.target, Subscript)
-    ):
-        indexed = stmt.target
-        lines.append(
-            f"{prefix}{remember}__set({emit(stmt.value)}, {emit(indexed.obj)}, {emit(indexed.index)}, '{loc}');"
-        )
     elif contracts is not None and isinstance(stmt, IfStmt):
-        lines.append(f"{prefix}if (__truth({emit(stmt.condition)})) {{")
-        scoped(stmt.then_block)
-        if stmt.else_block is not None:
+        instruction = contract_for(stmt, None, instruction_type=BranchInstruction)
+        lines.append(f"{prefix}if (__truth({emit(instruction.condition)})) {{")
+        scoped(instruction.then_body)
+        if instruction.else_body is not None:
             lines.append(f"{prefix}}} else {{")
-            scoped(stmt.else_block)
+            scoped(instruction.else_body)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, MatchStmt):
-        use_payload = bool(stmt.bindings) or contract_for(
-            stmt, None, use_payload_enums=True
-        )
+        instruction = contract_for(stmt, None, instruction_type=MatchInstruction)
+        use_payload = any(
+            case.bindings is not None for case in instruction.cases
+        ) or contract_for(stmt, None, use_payload_enums=True)
         lines.append(f"{prefix}{{")
         if use_payload:
             patterns = json.dumps(
                 [
                     (
-                        label,
-                        len(stmt.bindings[label]) if label in stmt.bindings else None,
+                        case.label,
+                        len(case.bindings) if case.bindings is not None else None,
                     )
-                    for label, _ in stmt.cases
+                    for case in instruction.cases
                 ]
             )
             lines.append(
                 f"{prefix}  const [__matched, __payload] = __matchPayloadEnum("
-                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {patterns}, '{loc}');"
+                f"{emit(instruction.subject)}, {emit(instruction.constructor)}, {patterns}, '{loc}');"
             )
         else:
-            labels = json.dumps([label for label, _ in stmt.cases])
+            labels = json.dumps([case.label for case in instruction.cases])
             lines.append(
                 f"{prefix}  const __matched = __matchEnum("
-                f"{emit(stmt.subject)}, {emit(stmt.constructor)}, {labels}, '{loc}');"
+                f"{emit(instruction.subject)}, {emit(instruction.constructor)}, {labels}, '{loc}');"
             )
-        for index, (label, block) in enumerate(stmt.cases):
+        for index, case in enumerate(instruction.cases):
             branch = "if" if index == 0 else "else if"
-            lines.append(f"{prefix}  {branch} (__matched === {json.dumps(label)}) {{")
-            scoped(block, level=indent + 2, payload_names=stmt.bindings.get(label, ()))
+            lines.append(
+                f"{prefix}  {branch} (__matched === {json.dumps(case.label)}) {{"
+            )
+            scoped(
+                case.body,
+                level=indent + 2,
+                payload_names=tuple(name for name, _ in case.bindings or ()),
+            )
             lines.append(f"{prefix}  }}")
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, WhileStmt):
-        lines.append(f"{prefix}while (__truth({emit(stmt.condition)})) {{")
+        instruction = contract_for(stmt, None, instruction_type=WhileInstruction)
+        lines.append(f"{prefix}while (__truth({emit(instruction.condition)})) {{")
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, transfer_slot=completion)
+        scoped(instruction.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, CStyleForStmt):
+        instruction = contract_for(stmt, None, instruction_type=CStyleForInstruction)
         # A JS for update runs after the guest finally blocks on continue.
         # It uses the loop-header scope, including the initializer binding.
         loop_names = dict(names or {})
@@ -3733,9 +3978,9 @@ def _js_stmt(
             "in_generator": in_generator,
         }
         lines.append(f"{prefix}{{")
-        _js_stmt(stmt.initializer, lines, indent + 1, **context)
+        _js_stmt(instruction.initializer, lines, indent + 1, **context)
         condition = _js_expression(
-            stmt.condition,
+            instruction.condition,
             loop_names,
             guarded=True,
             contracts=loop_contracts,
@@ -3743,11 +3988,13 @@ def _js_stmt(
             pure=pure,
         )
         lines.append(f"{prefix}  for (; __truth({condition}); (() => {{")
-        _js_stmt(stmt.update, lines, indent + 2, completion=completion, **context)
+        _js_stmt(
+            instruction.update, lines, indent + 2, completion=completion, **context
+        )
         lines.append(f"{prefix}  }})()) {{")
         lines.append(f"{prefix}    __step('{loc}');")
         _js_stmt_body(
-            stmt.body,
+            instruction.body,
             lines,
             indent + 2,
             completion=completion,
@@ -3756,34 +4003,36 @@ def _js_stmt(
         )
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ForStmt):
+        instruction = contract_for(stmt, None, instruction_type=ForEachInstruction)
         binding = f"__loop_{stmt.span[0]}_{stmt.span[1]}"
         lines.append(
-            f"{prefix}for (const {binding} of __iterate({emit(stmt.iterable)}, '{loc}')) {{"
+            f"{prefix}for (const {binding} of __iterate({emit(instruction.iterable)}, '{loc}')) {{"
         )
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, stmt.variable.name, binding, transfer_slot=completion)
+        scoped(instruction.body, instruction.binding, binding, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, TimesStmt):
+        instruction = contract_for(stmt, None, instruction_type=TimesInstruction)
         remaining = f"__remaining_{stmt.span[0]}_{stmt.span[1]}"
-        count = f"__timesCount({emit(stmt.count)}, '{loc}')"
+        count = f"__timesCount({emit(instruction.count)}, '{loc}')"
         lines.append(
             f"{prefix}for (let {remaining} = {count}; {remaining} > 0n; --{remaining}) {{"
         )
         lines.append(f"{prefix}  __step('{loc}');")
-        scoped(stmt.body, transfer_slot=completion)
+        scoped(instruction.body, transfer_slot=completion)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, BlockStmt):
         lines.append(f"{prefix}{{")
         scoped(stmt)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, SpillageStmt):
-        start = "try " if stmt.handlers else ""
+        instruction = contract_for(stmt, None, instruction_type=SpillageInstruction)
+        handler = instruction.handler
+        start = "try " if handler is not None else ""
         lines.append(f"{prefix}{start}{{")
-        scoped(stmt.body)
-        if stmt.handlers:
-            # Match the reference interpreter: the first handler catches
-            # all ordinary failures, and its binding is local to that block.
-            name, handler = stmt.handlers[0]
+        scoped(instruction.body)
+        if handler is not None:
+            name = handler.binding
             lines.append(f"{prefix}}} catch (__caught) {{")
             closing = " || __cursor.closing" if in_generator else ""
             lines.append(
@@ -3794,13 +4043,14 @@ def _js_stmt(
             binding = f"__error_{stmt.span[0]}_{stmt.span[1]}"
             if name is not None:
                 lines.append(f"{prefix}  const {binding} = __caughtValue(__caught);")
-            scoped(handler, name, binding)
+            scoped(handler.body, name, binding)
         lines.append(f"{prefix}}}")
     elif contracts is not None and isinstance(stmt, CleanupStmt):
+        instruction = contract_for(stmt, None, instruction_type=CleanupInstruction)
         skip = f"__skip_cleanup_{stmt.span[0]}_{stmt.span[1]}"
         lines.append(f"{prefix}let {skip} = false;")
         lines.append(f"{prefix}try {{")
-        scoped(stmt.body)
+        scoped(instruction.body)
         lines.extend(
             [
                 f"{prefix}}} catch (__caught) {{",
@@ -3811,10 +4061,16 @@ def _js_stmt(
             ]
         )
         # Finalizer expressions do not replace the body's implicit result.
-        scoped(stmt.finalizer, result_slot=None, level=indent + 2, generator_body=False)
+        scoped(
+            instruction.finalizer,
+            result_slot=None,
+            level=indent + 2,
+            generator_body=False,
+        )
         lines.extend([f"{prefix}  }}", f"{prefix}}}"])
     elif contracts is not None and isinstance(stmt, ThrowStmt):
-        lines.append(f"{prefix}__raiseGuest({emit(stmt.value)});")
+        instruction = contract_for(stmt, None, instruction_type=ThrowInstruction)
+        lines.append(f"{prefix}__raiseGuest({emit(instruction.value)});")
     elif contracts is not None and isinstance(stmt, SipStmt):
         if pure:
             raise ValueError("I/O ('sip') is not allowed in a 'pure' module")

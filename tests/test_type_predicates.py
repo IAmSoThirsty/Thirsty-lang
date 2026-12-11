@@ -2,7 +2,7 @@
 
 import pytest
 
-from utf.thirsty_lang.cli import _check_source
+from utf.thirsty_lang.cli import _check_source, _transpile_to_js
 from utf.thirsty_lang.formatter import format
 
 from .test_branch_narrowing import run_both
@@ -96,6 +96,80 @@ pour process(Convert(increase))
         )
 
 
+def test_fountain_predicates_use_lexical_declarations(tmp_path):
+    run_both(
+        tmp_path,
+        """fountain Cell { value: Int = 3 }
+type Outer = Cell
+glass inspect(input: Any) -> Bool {
+    fountain Cell { value: Int = 5 }
+    drink local = new Cell()
+    pour local is Cell
+    pour local is Outer
+    pour Cell is Cell
+    thirsty (input is Outer) { pour input.value }
+    return input is Cell
+}
+pour new Cell() is Outer
+pour inspect(new Cell())
+""",
+        "True\nTrue\nFalse\nFalse\n3\nFalse\n",
+    )
+
+
+def test_imported_fountain_predicates_refine_and_use_default_arguments(tmp_path):
+    source = write(
+        tmp_path / "cells.thirsty",
+        "fountain Cell { value: Int = 7 }\nglass make() -> Cell { return new Cell() }\n",
+    )
+    entry = write(
+        tmp_path / "entry.thirsty",
+        """import "cells.thirsty" as first
+import "cells.thirsty" as second
+drink Local = first.Cell
+glass inspect(item: Any, accepted: Bool = item is Local) -> Bool {
+    thirsty (item is Local) { pour item.value }
+    return accepted
+}
+pour inspect(first.make())
+pour inspect(second.make())
+pour first.Cell is Local
+""",
+    )
+    policy = policy_file(tmp_path, source)
+    artifact = build(tmp_path, entry, policy)
+    for program in (entry, artifact):
+        run(tmp_path, program, policy, output="7\nTrue\nFalse\nFalse\n")
+
+
+def test_fountain_predicates_in_anonymous_bodies_keep_local_readiness(tmp_path):
+    run_both(
+        tmp_path,
+        """glass earlier() -> Int { return 11 }
+drink probe = glass() -> Bool {
+    fountain Cell {}
+    return new Cell() is Cell
+}
+drink produce = glass*() -> Unfold[Bool] {
+    fountain Value {}
+    yield new Value() is Value
+}
+pour earlier()
+pour probe()
+for witness in produce() { pour witness }
+""",
+        "11\nTrue\nTrue\n",
+    )
+
+
+def test_direct_js_transpilation_collects_fountain_tests_after_validation():
+    program, errors, _ = _check_source("fountain Cell {}\npour new Cell() is Cell")
+    assert not errors
+    code = _transpile_to_js(program, policy="when true => ALLOW\n")
+    assert "const __fountainReady_" in code
+    assert " => __fountainReady_" in code
+
+
 def test_immutable_branch_and_fallthrough_refine_known_alternatives(tmp_path):
     run_both(
         tmp_path,
@@ -123,6 +197,11 @@ pour narrowed(3.5)
     [
         ("pour [1] is Reservoir[Int]\n", "scalar or a declared nominal type"),
         ("pour 7 is UnknownType\n", "Unknown type"),
+        (
+            "fountain Cell {}\n"
+            "glass f(x: Any) { thirsty (x is Cell) { drink bad: Int = x } }",
+            "cannot assign Cell",
+        ),
         (
             "glass f(x: Any) { thirsty (x is String) { drink bad: Int = x } }",
             "cannot assign String",
@@ -208,4 +287,42 @@ def test_nominal_probe_before_initialization_fails_closed_on_both_hosts(tmp_path
         "",
         code=1,
         error="has not been initialized",
+    )
+
+
+def test_fountain_probe_before_initialization_still_evaluates_operand_once(tmp_path):
+    run_both(
+        tmp_path,
+        'glass observe() -> Int { pour "operand"; return 7 }\n'
+        "glass inspect() -> Bool { return observe() is Later }\n"
+        "pour inspect()\nfountain Later {}\n",
+        "operand\n",
+        code=1,
+        error="has not been initialized",
+    )
+
+
+def test_fountain_predicate_rejects_an_effectful_default():
+    _, diagnostics, _ = _check_source(
+        "fountain Cell {}\n"
+        'glass read() -> Int { pour "effect"; return 1 }\n'
+        "glass inspect(matched: Bool = read() is Cell) -> Bool { return matched }\n"
+    )
+    assert any(
+        "Parameter defaults must be data expressions" in item.message
+        for item in diagnostics
+    )
+
+
+def test_nominal_metadata_does_not_require_type_facts_for_omitted_handlers(tmp_path):
+    run_both(
+        tmp_path,
+        """glass gate() requires (glass() {
+    spillage { throw "ordinary" }
+    error { return true }
+    error { return 1 is Unknown }
+})() { return 1 }
+pour gate()
+""",
+        "1\n",
     )

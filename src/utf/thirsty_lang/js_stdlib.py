@@ -158,9 +158,12 @@ def json_response(operation: str, value: object, schema: object = None) -> bytes
         except (ValueError, RecursionError) as error:
             raise GuestOperationError(str(error)) from error
     elif operation == "json-stringify":
-        result = codec["stringify"](_json_value(value, encode=False))
-        if len(result.encode("utf-8")) > JSON_TEXT_LIMIT:
+        text = codec["stringify"](_json_value(value, encode=False))
+        if not isinstance(text, str):
+            raise TypeError("Reference JSON codec returned a non-string result")
+        if len(text.encode("utf-8")) > JSON_TEXT_LIMIT:
             raise GuestOperationError("JSON text exceeds the 1 MiB Node limit")
+        result = text
     else:
         raise ValueError("Unknown JSON operation")
     response = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
