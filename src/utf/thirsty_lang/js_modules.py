@@ -10,13 +10,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from utf.thirsty_lang.ast import ImportStmt, Program
-from utf.thirsty_lang.checker import Checker
+from utf.thirsty_lang.checked_ir import CheckedModuleIR, check_module_ir
 from utf.thirsty_lang.js_input import file_parts, read_file_bytes
 from utf.thirsty_lang.package_catalog import PREFIX, is_source_import
 from utf.thirsty_lang.package_manager import content_integrity
 from utf.thirsty_lang.shield_profile import module_shield
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
-from utf.thirsty_lang.typesys import ModuleType, Type
+from utf.thirsty_lang.typesys import ModuleType
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.module_system import LockedImports
@@ -31,8 +31,7 @@ class SourceModule:
     digest: str
     imports: dict[int, int] = field(default_factory=dict)
     source_integrity: str = ""
-    annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None
-    alias_annotations: dict[tuple[int, str], Type] = field(default_factory=dict)
+    checked_ir: CheckedModuleIR | None = None
 
     @property
     def path(self) -> str:
@@ -191,18 +190,7 @@ def check_source_types(modules: list[SourceModule]) -> None:
             statement: exports[dependency]
             for statement, dependency in module.imports.items()
         }
-        resolved: dict[tuple[int, str], dict[str, Type]] = {}
-        checker = Checker(
-            source_imports=import_types,
-            annotation_leaves=resolved,
-            alias_annotations=module.alias_annotations,
+        module.checked_ir = check_module_ir(
+            module.program, name=module.path, source_imports=import_types
         )
-        diagnostics = checker.check_all(module.program)
-        if diagnostics:
-            details = "\n".join(
-                f"{module.path}:{issue.span[0]}:{issue.span[1]}: {issue.format()}"
-                for issue in diagnostics
-            )
-            raise ValueError(f"Source type check failed\n{details}")
-        module.annotation_leaves = resolved
-        exports[index] = checker.module_type(module.path)
+        exports[index] = module.checked_ir.exports

@@ -3341,6 +3341,12 @@ entry program's Node execution limits.
 
 ### Type-check a local module graph
 
+Governed Node builds use checker-resolved annotations when they emit runtime
+contracts. Each imported module instance retains its own nominal type
+identities. A callable's checked effect bound travels with its emitted
+function, including an explicitly empty bound. Runtime checks still apply
+the caller's authority and the active TARL policy.
+
 `thirsty check FILE` reads the entry source and its module-scope local
 dependencies as data. It uses the portable source path rules and limits
 described above and reports diagnostics with the responsible file, line and

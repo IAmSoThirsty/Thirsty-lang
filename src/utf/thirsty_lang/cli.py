@@ -2149,7 +2149,7 @@ def _transpile_to_js(
     call_fields: set[str] = set()
     closure_tags: dict[int, str] = {}
     nominal_initializations: list[tuple[int, str]] = []
-    if modules and modules[0].annotation_leaves is not None:
+    if modules and modules[0].checked_ir is not None:
         for index, module in enumerate(modules):
             closure_tags.update(_js_nominal_tags(module.program, index))
     if policy is not None:
@@ -2298,6 +2298,7 @@ def _emit_js_module(
     payload_enums=False,
 ):
     """Emit declarations and effects into the entry or a fresh module scope."""
+    from utf.thirsty_lang.checked_ir import check_module_ir
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.generator_support import generator_paths
     from utf.thirsty_lang.js_host import collection_contract
@@ -2309,7 +2310,7 @@ def _emit_js_module(
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import BytesType, TupleType, Type, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -2519,24 +2520,11 @@ def _emit_js_module(
                 validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
-    resolved: dict[tuple[int, str], dict[str, Type]] = {}
-    alias_annotations: dict[tuple[int, str], Type] = {}
-    source_leaves = modules[index].annotation_leaves if modules else None
-    if source_leaves is not None:
-        resolved = source_leaves
-        alias_annotations = modules[index].alias_annotations
-    elif (
-        nominal_tags
-        or type_aliases
-        or TypeTest in runtime_features
-        or ClassDecl in runtime_features
-    ):
-        from utf.thirsty_lang.checker import Checker
-
-        if Checker(
-            annotation_leaves=resolved, alias_annotations=alias_annotations
-        ).check_all(ast):
-            raise ValueError("Governed JS type declarations must pass type checking")
+    checked = None
+    if guarded:
+        checked = modules[index].checked_ir if modules else check_module_ir(ast)
+        if checked is None or checked.program is not ast:
+            raise ValueError("Governed JavaScript requires the checked module instance")
 
     def contract_for(
         stmt,
@@ -2544,6 +2532,7 @@ def _emit_js_module(
         *,
         field=False,
         use_callable_metadata=False,
+        use_effect_bound=False,
         use_payload_enums=False,
         use_module_index=False,
     ):
@@ -2553,10 +2542,17 @@ def _emit_js_module(
             return callables
         if use_payload_enums:
             return payload_enums
+        if use_effect_bound:
+            assert checked is not None
+            return checked.declared_effects(stmt)
+        descriptor = (
+            checked.resolve_annotation(stmt, annotation)
+            if checked is not None and annotation is not None
+            else None
+        )
         contract = collection_contract(
             annotation,
-            leaves=resolved.get((id(stmt), annotation)),
-            expanded_alias=alias_annotations.get((id(stmt), annotation)),
+            checked_type=descriptor,
             nominal_tags=closure_tags or nominal_tags,
             field=field,
         )
@@ -3195,7 +3191,6 @@ def _js_function(
     stmt, lines, indent, *, binding, contracts, names, contract_for, pure, receiver=None
 ):
     """Lower a callable in its current lexical and authority context."""
-    from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.js_host import bind_expression
 
     prefix = "  " * indent
@@ -3340,13 +3335,9 @@ def _js_function(
             lines.append(f"{prefix}  return __checkedResult;")
         else:
             lines.append(f"{prefix}  return {checked};")
-    effects = (
-        stmt.effects
-        if isinstance(stmt, (FunctionDecl, GovernedFunctionDecl, GeneratorExpr))
-        else None
-    )
+    effects = contract_for(stmt, None, use_effect_bound=True) if guarded else None
     if effects is not None:
-        bounds = json.dumps(sorted(checked_effects(effects) or ()))
+        bounds = json.dumps(sorted(effects))
         lines.append(f"{prefix}}}, {bounds});")
     else:
         lines.append(prefix + ("});" if guarded else "};"))

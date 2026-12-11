@@ -260,10 +260,14 @@ class Checker:
         annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None,
         alias_annotations: dict[tuple[int, str], Type] | None = None,
         source_imports: dict[int, ModuleType] | None = None,
+        resolved_annotations: dict[tuple[int, str], Type] | None = None,
+        callable_effects: dict[int, EffectBound | None] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
         self._alias_annotations = alias_annotations
+        self._resolved_annotations = resolved_annotations
+        self._callable_effects = callable_effects
         self._type_aliases: dict[str, TypeAlias] = {}
         self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
@@ -323,6 +327,10 @@ class Checker:
         )
 
         self.errors = BoundedDiagnostics()
+        if self._resolved_annotations is not None:
+            self._resolved_annotations.clear()
+        if self._callable_effects is not None:
+            self._callable_effects.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -792,6 +800,8 @@ class Checker:
                 self._annotation_leaves[key] = leaves
             if used_alias and self._alias_annotations is not None:
                 self._alias_annotations[key] = result
+            if self._resolved_annotations is not None and not provisional:
+                self._resolved_annotations[key] = result
             return result
         except UnknownTypeName as exc:
             self.errors.append(make_error("E026", span=node.span, detail=str(exc)))
@@ -887,6 +897,8 @@ class Checker:
         if isinstance(expr, GeneratorExpr):
             item_type = self._check_generator_item_type(expr, return_type)
             bound = checked_effects(expr.effects)
+        if self._callable_effects is not None:
+            self._callable_effects[id(expr)] = bound
         first_default = len(expr.params) - len(expr.defaults)
         signature = FunctionType(
             param_types,
@@ -983,6 +995,8 @@ class Checker:
             else None
         )
         bound = None if isinstance(stmt, MorphDef) else checked_effects(stmt.effects)
+        if self._callable_effects is not None:
+            self._callable_effects[id(stmt)] = bound
         # Recursive calls use the complete signature, including optional arguments.
         binding_scope.bindings[stmt.name] = {
             "type": FunctionType(
@@ -1016,6 +1030,11 @@ class Checker:
         previous_bound = self._effect_bound
         self._effect_bound = intersect_effects(previous_bound, bound)
         if isinstance(stmt, GovernedFunctionDecl):
+            if (
+                self._resolved_annotations is not None
+                or self._callable_effects is not None
+            ):
+                self._collect_governed_predicate_facts(stmt, ret_type)
             # The exit contract binds result in this environment after the body.
             self.scope.pending_bindings.add("result")
         try:
@@ -1025,6 +1044,31 @@ class Checker:
             self.current_function_return_type = old_return_type
             self._generator_item_type = old_item_type
             self.exit_scope()
+
+    def _collect_governed_predicate_facts(
+        self, stmt: GovernedFunctionDecl, result_type: Type
+    ) -> None:
+        # Predicate values and effects are still admitted at the runtime boundary.
+        # Resolve typed syntax for lowering without turning a runtime verdict
+        # into a new static check or applying predicate facts to the body.
+        previous_errors = self.errors
+        previous_shapes = self._literal_shapes
+        self.errors = []
+        self._literal_shapes = {}
+        self.enter_scope(deferred=True)
+        try:
+            for predicate in (stmt.requires_expr, stmt.invariant_expr):
+                if predicate is not None:
+                    self._check_expr(predicate)
+            if stmt.ensures_expr is not None:
+                self.scope.declare(
+                    "result", {"type": result_type, "is_mut": False, "kind": "result"}
+                )
+                self._check_expr(stmt.ensures_expr)
+        finally:
+            self.exit_scope()
+            self._literal_shapes = previous_shapes
+            self.errors = previous_errors
 
     def _check_parameter_default(self, default: Expr, expected: Type) -> None:
         actual = self._check_expr(default)
