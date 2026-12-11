@@ -2706,13 +2706,16 @@ glass label(input: Any) -> String {
 ```
 
 Supported targets are `Any`, `Bool`, `Bytes`, `Decimal`, `Float`, `Int`, `Range`,
-`String`, `Void`, and declared enums, structs, and interfaces. A type alias can
+`String`, `Void`, and declared enums, structs, interfaces, and fountains. A type alias can
 resolve to any supported target. An integer satisfies a `Float` test under
 the existing numeric widening rule. Boolean values have their own native
 representation. `Void` tests for `none`. Nominal tests compare the initialized
-declaration identity, including across source imports.
+declaration identity, including across source imports. For a fountain, an
+instance satisfies a test against the declaration that created it. Testing an
+uninitialized fountain declaration raises a runtime error.
 
 The test leaves writable contracts and the value itself untouched.
+An effect-free parameter default can test the type of an earlier argument.
 Typed collections, `Result`, `Quenched`, `Callable`, and other generic
 wrappers are outside this test contract. Ordinary evaluation of the operand
 still follows its declared effect bounds and policy. The standalone JS and

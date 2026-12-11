@@ -813,7 +813,7 @@ The implementation precedence, lowest to highest, is:
 9. member access, calls, and subscripts
 
 On the reference interpreter and governed Node, `value is Type` checks a
-portable scalar or an initialized enum, struct, or interface. A success
+portable scalar or an initialized enum, struct, interface, or fountain. A success
 can narrow an immutable binding before a typed operation. See
 [runtime type tests](GENERAL_PURPOSE_LANGUAGE.md#runtime-type-tests).
 

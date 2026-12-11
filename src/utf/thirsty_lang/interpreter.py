@@ -361,10 +361,16 @@ class Environment:
             return self.source_origins.get(name)
         return self.parent.source_origin(name) if self.parent else None
 
-    def annotation_binding(self, name: str, *, contract_only: bool = False) -> object:
+    def annotation_binding(
+        self,
+        name: str,
+        *,
+        contract_only: bool = False,
+        require_initialized: bool = False,
+    ) -> object:
         pending = self.pending_nominals.get(name)
         if pending is not None:
-            if isinstance(pending, ClassDecl):
+            if isinstance(pending, ClassDecl) and not require_initialized:
                 # Contracts may identify a declaration before its value exists.
                 return pending
             if contract_only and not (
@@ -381,7 +387,11 @@ class Environment:
                 )
             return value
         return (
-            self.parent.annotation_binding(name, contract_only=contract_only)
+            self.parent.annotation_binding(
+                name,
+                contract_only=contract_only,
+                require_initialized=require_initialized,
+            )
             if self.parent
             else None
         )
@@ -2102,8 +2112,12 @@ class Interpreter:
             )
 
     @staticmethod
-    def _annotation_leaf(name: str, environment: Environment) -> Type | None:
-        binding = environment.annotation_binding(name)
+    def _annotation_leaf(
+        name: str, environment: Environment, *, require_initialized: bool = False
+    ) -> Type | None:
+        binding = environment.annotation_binding(
+            name, require_initialized=require_initialized
+        )
         imported_member = environment.source_origin(name) == "member"
         layout = Interpreter._enum_layout(binding)
         if layout is not None:
@@ -2137,6 +2151,7 @@ class Interpreter:
         *,
         check_scalars=False,
         record_field=False,
+        require_initialized=False,
     ) -> Type | None:
         if not annotation:
             return None
@@ -2177,7 +2192,9 @@ class Interpreter:
         try:
             descriptor = type_from_name(
                 annotation,
-                lambda name: Interpreter._annotation_leaf(name, environment),
+                lambda name: Interpreter._annotation_leaf(
+                    name, environment, require_initialized=require_initialized
+                ),
                 require_known=True,
                 resolve_alias=environment.type_alias,
             )
@@ -3692,7 +3709,9 @@ class Interpreter:
             return value
         elif isinstance(expr, TypeTest):
             value = self._evaluate(expr.value)
-            target = self._container_type(expr.annotation, self.env, check_scalars=True)
+            target = self._container_type(
+                expr.annotation, self.env, check_scalars=True, require_initialized=True
+            )
             if not isinstance(target, TYPE_TEST_TARGETS):
                 raise TypeError(f"Unsupported runtime type test: {expr.annotation}")
             return matches_runtime_type(value, target)

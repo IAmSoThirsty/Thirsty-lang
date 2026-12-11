@@ -444,7 +444,11 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 adds compiler diagnostics and document outlines to M6. It uses the installed
 CLI and checks editor buffers without opening their import targets.
 
-M3 now includes explicit [interface implementations](GENERAL_PURPOSE_LANGUAGE.md#interface-contracts)
+M3 now includes [runtime fountain type tests](GENERAL_PURPOSE_LANGUAGE.md#runtime-type-tests)
+on the reference and governed Node hosts. They use the same nominal declaration
+identity as fountain annotations and refine immutable bindings on proven branches.
+
+M3 also includes explicit [interface implementations](GENERAL_PURPOSE_LANGUAGE.md#interface-contracts)
 on the reference and governed Node hosts. Calls check arguments and results
 and retain caller, construction, and defining effect restrictions. The C10
 rejection describes the earlier parser-only interface form.

@@ -630,6 +630,7 @@ TYPE_TEST_TARGETS = (
     EnumType,
     StructType,
     InterfaceType,
+    FountainType,
 )
 
 

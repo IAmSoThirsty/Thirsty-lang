@@ -2759,7 +2759,9 @@ class Checker:
                 return ErrorType()
             declaration = (
                 target.declaration_id
-                if isinstance(target, (EnumType, InterfaceType, StructType))
+                if isinstance(
+                    target, (EnumType, InterfaceType, StructType, FountainType)
+                )
                 else None
             )
             self._type_guards[id(expr)] = TypeGuard(

@@ -429,6 +429,19 @@ function __typeTest(value, expected, loc) {
 )
 
 
+_FOUNTAIN_TYPE_TEST_RUNTIME = """
+function __fountainTypeTest(value, expected, loc, readReadiness) {
+  try {
+    readReadiness();
+  } catch (error) {
+    if (!(error instanceof ReferenceError)) throw error;
+    throw new TypeError(loc + ': nominal type has not been initialized');
+  }
+  return __typeTest(value, expected, loc);
+}
+"""
+
+
 def host_prelude(
     policy: str,
     *,
@@ -449,6 +462,7 @@ def host_prelude(
     binary: bool = False,
     enum_matches: bool = False,
     type_tests: bool = False,
+    fountain_type_tests: bool = False,
     payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
@@ -489,7 +503,11 @@ def host_prelude(
                 else ""
             ),
         )
-        .replace("/*__TYPE_TEST_RUNTIME__*/", _TYPE_TEST_RUNTIME if type_tests else "")
+        .replace(
+            "/*__TYPE_TEST_RUNTIME__*/",
+            (_TYPE_TEST_RUNTIME if type_tests or fountain_type_tests else "")
+            + (_FOUNTAIN_TYPE_TEST_RUNTIME if fountain_type_tests else ""),
+        )
         .replace("/*__FOUNTAIN_DISPLAY__*/", FOUNTAIN_DISPLAY if fountains else "")
         .replace("/*__FOUNTAIN_EQUALITY__*/", FOUNTAIN_EQUALITY if fountains else "")
         .replace(

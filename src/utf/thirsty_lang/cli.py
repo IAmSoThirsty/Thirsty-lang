@@ -2176,9 +2176,22 @@ def _transpile_to_js(
     call_fields: set[str] = set()
     closure_tags: dict[int, str] = {}
     nominal_initializations: list[tuple[int, str]] = []
-    if modules and modules[0].checked_ir is not None:
-        for index, module in enumerate(modules):
-            closure_tags.update(_js_nominal_tags(module.program, index))
+    fountain_tests: set[int] = set()
+    module_metadata = []
+    for index, program in enumerate(programs):
+        checked = None
+        tags: dict[int, str] = {}
+        if guarded:
+            if modules:
+                checked = modules[index].checked_ir
+                if checked is None or checked.program is not program:
+                    raise ValueError(
+                        "Governed JavaScript requires the checked module instance"
+                    )
+            tags, tested_fountains = _js_nominal_metadata(program, index, checked)
+            closure_tags.update(tags)
+            fountain_tests.update(tested_fountains)
+        module_metadata.append((checked, tags))
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -2205,6 +2218,8 @@ def _transpile_to_js(
                     call_fields,
                     closure_tags,
                     nominal_initializations,
+                    fountain_tests,
+                    *module_metadata[index],
                     callables=callables,
                     payload_enums=payload_enums,
                 )
@@ -2224,6 +2239,8 @@ def _transpile_to_js(
             call_fields,
             closure_tags,
             nominal_initializations,
+            fountain_tests,
+            *module_metadata[0],
             callables=callables,
             payload_enums=payload_enums,
         )
@@ -2252,6 +2269,7 @@ def _transpile_to_js(
             binary=BINARY_MODULE in imported_paths,
             enum_matches=MatchStmt in runtime_features,
             type_tests=TypeTest in runtime_features,
+            fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
@@ -2301,8 +2319,10 @@ def _transpile_to_js(
     return "\n".join(lines)
 
 
-def _js_nominal_tags(ast, index: int) -> dict[int, str]:
+def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[int]]:
     import dataclasses
+
+    from utf.thirsty_lang.typesys import FountainType
 
     prefix = f"{index}:" if index else ""
     tags = {
@@ -2314,10 +2334,17 @@ def _js_nominal_tags(ast, index: int) -> dict[int, str]:
     # Their contracts use the same module/declaration tag as their factories.
     pending = [ast]
     visited = set()
+    tested_fountains: set[int] = set()
     while pending:
         node = pending.pop()
         if isinstance(node, ClassDecl):
             tags[id(node)] = _js_fountain_tag(node, index)
+        if checked is not None and isinstance(node, TypeTest):
+            # This walk also sees recovery handlers that lowering may omit.
+            # Actual predicate emission still requires a resolved annotation.
+            target = checked.annotations.get((id(node), node.annotation))
+            if isinstance(target, FountainType):
+                tested_fountains.add(id(target.declaration_id))
         if id(node) in visited:
             continue
         visited.add(id(node))
@@ -2331,11 +2358,15 @@ def _js_nominal_tags(ast, index: int) -> dict[int, str]:
             )
         elif isinstance(node, (list, tuple)):
             pending.extend(node)
-    return tags
+    return tags, tested_fountains
 
 
 def _js_fountain_tag(stmt: ClassDecl, index: int) -> str:
     return f"fountain:{stmt.name}@{index}:{stmt.span[0]}:{stmt.span[1]}"
+
+
+def _js_fountain_readiness(stmt: ClassDecl) -> str:
+    return f"__fountainReady_{stmt.span[0]}_{stmt.span[1]}"
 
 
 def _emit_js_module(
@@ -2348,12 +2379,14 @@ def _emit_js_module(
     call_fields,
     closure_tags,
     nominal_initializations,
+    fountain_tests,
+    checked,
+    nominal_tags,
     *,
     callables=False,
     payload_enums=False,
 ):
     """Emit declarations and effects into the entry or a fresh module scope."""
-    from utf.thirsty_lang.checked_ir import check_module_ir
     from utf.thirsty_lang.effect_bounds import checked_effects
     from utf.thirsty_lang.effect_instructions import ImportModule
     from utf.thirsty_lang.generator_support import generator_paths
@@ -2366,7 +2399,7 @@ def _emit_js_module(
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, FountainType, TupleType, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -2438,7 +2471,6 @@ def _emit_js_module(
     functions = {s.name for s in ast.stmts if type(s) is FunctionDecl}
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
     type_aliases = {id(stmt) for stmt in ast.stmts if isinstance(stmt, TypeAliasDecl)}
-    nominal_tags = _js_nominal_tags(ast, index) if guarded else {}
 
     visited = 0
     runtime_features: set[type] = set()
@@ -2576,11 +2608,14 @@ def _emit_js_module(
                 validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
-    checked = None
-    if guarded:
-        checked = modules[index].checked_ir if modules else check_module_ir(ast)
-        if checked is None or checked.program is not ast:
-            raise ValueError("Governed JavaScript requires the checked module instance")
+    if guarded and checked is None:
+        # Direct AST callers get backend validation before diagnostics from
+        # the checker. Source-closure callers already provide checked modules.
+        from utf.thirsty_lang.checked_ir import check_module_ir
+
+        checked = check_module_ir(ast)
+        _, tested_fountains = _js_nominal_metadata(ast, index, checked)
+        fountain_tests.update(tested_fountains)
 
     def contract_for(
         stmt,
@@ -2592,7 +2627,11 @@ def _emit_js_module(
         instruction_type=None,
         use_payload_enums=False,
         use_module_index=False,
+        type_test=False,
+        use_fountain_readiness=False,
     ):
+        if use_fountain_readiness:
+            return _js_fountain_readiness(stmt) if id(stmt) in fountain_tests else None
         if use_module_index:
             return index
         if use_callable_metadata:
@@ -2638,6 +2677,14 @@ def _emit_js_module(
                 if part[0] == "Tuple":
                     runtime_features.add(TupleType)
                 pending.extend(part[1:])
+        if type_test:
+            readiness = None
+            if isinstance(descriptor, FountainType):
+                declaration = descriptor.declaration_id
+                assert isinstance(declaration, ClassDecl)
+                if id(declaration) in nominal_tags:
+                    readiness = _js_fountain_readiness(declaration)
+            return contract, readiness
         return contract
 
     def bindings(statements):
@@ -3139,8 +3186,15 @@ def _js_expression_value(
     elif guarded and isinstance(expr, CascadeCall):
         return emit(expr.expr)
     elif guarded and isinstance(expr, TypeTest):
-        contract = contract_for(expr, expr.annotation, field=True)
+        contract, readiness = contract_for(
+            expr, expr.annotation, field=True, type_test=True
+        )
         loc = f"{expr.span[0]}:{expr.span[1]}"
+        if readiness is not None:
+            return (
+                f"__fountainTypeTest({emit(expr.value)}, {json.dumps(contract)}, "
+                f"{json.dumps(loc)}, () => {readiness})"
+            )
         return (
             f"__typeTest({emit(expr.value)}, {json.dumps(contract)}, {json.dumps(loc)})"
         )
@@ -3220,7 +3274,16 @@ def _js_receiver_parameter(params):
 
 
 def _js_parameter_defaults(
-    stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+    stmt,
+    lines,
+    prefix,
+    binding,
+    names,
+    parameter_names,
+    param_bindings,
+    required,
+    *,
+    contract_for,
 ):
     # Each thunk sees the declaring scope and only the earlier parameters.
     defaults = []
@@ -3230,7 +3293,12 @@ def _js_parameter_defaults(
             zip(parameter_names[:index], param_bindings[:index], strict=True)
         )
         previous = ", ".join(param_bindings[:index])
-        expression = _js_expression(default, {**(names or {}), **earlier}, guarded=True)
+        expression = _js_expression(
+            default,
+            {**(names or {}), **earlier},
+            guarded=True,
+            contract_for=contract_for,
+        )
         lines.append(f"{prefix}const {thunk} = ({previous}) => {expression};")
         defaults.append((param_bindings[index], thunk, previous))
     return defaults
@@ -3296,7 +3364,15 @@ def _js_function(
         names = {**(names or {}), "this": receiver, receiver_name or "this": receiver}
         contracts = {**contracts, "this": None, receiver_name or "this": None}
     defaults = _js_parameter_defaults(
-        stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+        stmt,
+        lines,
+        prefix,
+        binding,
+        names,
+        parameter_names,
+        param_bindings,
+        required,
+        contract_for=contract_for,
     )
     capture = "__captureMode(" if guarded else ""
     lines.append(f"{prefix}const {binding} = {capture}function({params}) {{")
@@ -3464,6 +3540,7 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
             parameter_names,
             param_bindings,
             required,
+            contract_for=contract_for,
         )
         if initializer
         else []
@@ -3535,6 +3612,11 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
     lines.append(
         f"{prefix}__callParameters.set({binding}, [{json.dumps(parameter_names)}, {required}]);"
     )
+    readiness = contract_for(stmt, None, use_fountain_readiness=True)
+    if readiness is not None:
+        # Keep this marker in the declaring scope, including anonymous bodies.
+        lines.append(f"{prefix}const {readiness} = true;")
+        lines.append(f"{prefix}__typeTestNominals.add({json.dumps(tag)});")
     if contract_for(stmt, None, use_callable_metadata=True):
         signature = [
             "Callable",
