@@ -451,11 +451,18 @@ def host_prelude(
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
+    fountains: bool = False,
     combines: bool = False,
     local_sources: bool = False,
     governed_calls: frozenset[str] | None = None,
     context_schema: ContextSchema | None = None,
 ) -> str:
+    from utf.thirsty_lang.js_fountains import (
+        FOUNTAIN_DISPLAY,
+        FOUNTAIN_EQUALITY,
+        FOUNTAIN_MEMBER,
+        fountain_runtime,
+    )
     from utf.thirsty_lang.js_governed import governed_runtime
     from utf.thirsty_lang.js_policy import validate_js_policy
 
@@ -478,6 +485,8 @@ def host_prelude(
             ),
         )
         .replace("/*__TYPE_TEST_RUNTIME__*/", _TYPE_TEST_RUNTIME if type_tests else "")
+        .replace("/*__FOUNTAIN_DISPLAY__*/", FOUNTAIN_DISPLAY if fountains else "")
+        .replace("/*__FOUNTAIN_EQUALITY__*/", FOUNTAIN_EQUALITY if fountains else "")
         .replace(
             "/*__CHUNK_REPLY__*/", "op === 'read-file-chunk' || " if file_chunks else ""
         )
@@ -596,6 +605,8 @@ def host_prelude(
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB.replace(
+            "/*__FOUNTAIN_MEMBER__*/", FOUNTAIN_MEMBER if fountains else ""
+        ).replace(
             "/*__SOURCE_MEMBER_READ__*/",
             (
                 "  const exports = __sourceExports.get(value);\n"
@@ -618,8 +629,11 @@ def host_prelude(
         + (_INTERFACE_RUNTIME if interfaces else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
+        + (fountain_runtime(callables=callables) if fountains else "")
         + (
-            governed_runtime(governed_calls, payload_enums=payload_enums)
+            governed_runtime(
+                governed_calls, payload_enums=payload_enums, fountains=fountains
+            )
             if governed_calls is not None
             else ""
         )
@@ -1165,7 +1179,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -1180,7 +1194,7 @@ function __displayNominal(value, nominal, active) {
 function __equalNominal(left, right) {
   if (!left || !right || left.tag !== right.tag) return false;
   if (left === right) return true;
-/*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
+/*__FOUNTAIN_EQUALITY__*//*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
   for (const [name, value] of left.record) {
     __step('struct equality');
     const other = right.record.get(name);

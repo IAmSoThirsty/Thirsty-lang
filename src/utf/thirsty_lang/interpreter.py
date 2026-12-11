@@ -387,6 +387,9 @@ class FountainInstance:
         for method in cls_decl.methods:
             self.methods[method.name] = method
 
+    def __repr__(self) -> str:
+        return f"<{self.cls_decl.name} fountain>"
+
     def get_field(self, name: str) -> object:
         if name in self.fields:
             return self.fields[name]
@@ -399,7 +402,7 @@ class FountainInstance:
                     spec[1] for spec in self.cls_decl.fields if spec[0] == name
                 )
                 self.interpreter._accept_container(
-                    value, annotation, self.declaration_env
+                    value, annotation, self.declaration_env, check_scalars=True
                 )
             self.fields[name] = value
         else:
@@ -2261,11 +2264,14 @@ class Interpreter:
 
     def _execute_class_decl(self, stmt: ClassDecl) -> object:
         declaration_env = self.env
+        field_names = tuple(field[0] for field in stmt.fields)
+        if len(set(field_names)) != len(field_names):
+            raise TypeError("Duplicate fountain field")
         initializers = [method for method in stmt.methods if method.name == "init"]
         if any(isinstance(method, GeneratorDecl) for method in initializers):
             raise TypeError("A fountain initializer cannot be a generator")
         native_identity = self._restrictions.native_values.register(
-            stmt, "fountain", stmt.name, tuple(field[0] for field in stmt.fields)
+            stmt, "fountain", stmt.name, field_names
         )
 
         def constructor(*args):

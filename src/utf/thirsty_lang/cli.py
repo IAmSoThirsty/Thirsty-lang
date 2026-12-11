@@ -23,6 +23,7 @@ from utf.thirsty_lang.ast import (
     BoolLiteral,
     CallExpr,
     CascadeCall,
+    ClassDecl,
     CleanupStmt,
     CombineExpr,
     ComprehensionClause,
@@ -2202,6 +2203,7 @@ def _transpile_to_js(
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
+            fountains=ClassDecl in runtime_features,
             combines=CombineExpr in runtime_features,
             local_sources=len(modules) > 1,
             context_schema=context_schema,
@@ -2306,6 +2308,7 @@ def _emit_js_module(
             {
                 CStyleForStmt,
                 CascadeCall,
+                ClassDecl,
                 CleanupStmt,
                 CombineExpr,
                 CondenseExpr,
@@ -2353,6 +2356,7 @@ def _emit_js_module(
 
     visited = 0
     runtime_features: set[type] = set()
+    method_receivers: dict[int, str] = {}
 
     def validate_calls(node, depth=0):
         nonlocal visited
@@ -2372,9 +2376,30 @@ def _emit_js_module(
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
+        if isinstance(node, ClassDecl):
+            runtime_features.add(ClassDecl)
+            field_names = [field[0] for field in node.fields]
+            method_names = [method.name for method in node.methods]
+            if len(set(field_names + method_names)) != len(field_names) + len(
+                method_names
+            ):
+                raise ValueError("Governed Node requires unambiguous fountain members")
+            for method in node.methods:
+                receiver = _js_receiver_parameter(method.params) or "this"
+                method_receivers[id(method)] = receiver
+                if method.name == "init":
+                    if isinstance(method, GeneratorDecl):
+                        raise ValueError("A fountain initializer cannot be a generator")
+                    validate_defaults(
+                        method.defaults,
+                        len(method.params),
+                        unavailable=("this", receiver),
+                    )
         if isinstance(node, GovernedFunctionDecl):
             runtime_features.add(GovernedFunctionDecl)
             call_fields.update(name for name, _ in node.params if name != "result")
+            if id(node) in method_receivers:
+                call_fields.add(method_receivers[id(node)])
         if isinstance(node, ImportStmt) and (
             id(node) not in imports
             or (node.module_path not in NODE_MODULES and id(node) not in local_imports)
@@ -2435,6 +2460,7 @@ def _emit_js_module(
                     VariableDecl,
                     FunctionDecl,
                     GovernedFunctionDecl,
+                    ClassDecl,
                     ImportStmt,
                     EnumDecl,
                     InterfaceDecl,
@@ -2465,7 +2491,12 @@ def _emit_js_module(
     if source_leaves is not None:
         resolved = source_leaves
         alias_annotations = modules[index].alias_annotations
-    elif nominal_tags or type_aliases or TypeTest in runtime_features:
+    elif (
+        nominal_tags
+        or type_aliases
+        or TypeTest in runtime_features
+        or ClassDecl in runtime_features
+    ):
         from utf.thirsty_lang.checker import Checker
 
         if Checker(
@@ -2480,7 +2511,10 @@ def _emit_js_module(
         field=False,
         use_callable_metadata=False,
         use_payload_enums=False,
+        use_module_index=False,
     ):
+        if use_module_index:
+            return index
         if use_callable_metadata:
             return callables
         if use_payload_enums:
@@ -2569,13 +2603,13 @@ def _emit_js_module(
             lines.append(f"const {_js_name(stmt.name)} = {definition}({args});")
             nominal_initializations.append((len(lines), nominal_tags[id(stmt)]))
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
-            index = local_imports[id(stmt)]
-            path = json.dumps(modules[index].path)
-            integrity = json.dumps(modules[index].source_integrity)
+            dependency_index = local_imports[id(stmt)]
+            path = json.dumps(modules[dependency_index].path)
+            integrity = json.dumps(modules[dependency_index].source_integrity)
             binding = _js_name(stmt.alias or stmt.module_path)
             lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
             lines.append(
-                f"const {binding} = __importSource({path}, {integrity}, __sourceModule{index});"
+                f"const {binding} = __importSource({path}, {integrity}, __sourceModule{dependency_index});"
             )
         else:
             _js_stmt(
@@ -2603,6 +2637,7 @@ def _emit_js_exports(ast, lines):
                 VariableDecl,
                 FunctionDecl,
                 GovernedFunctionDecl,
+                ClassDecl,
                 MorphDef,
                 EnumDecl,
                 InterfaceDecl,
@@ -3066,22 +3101,13 @@ def _js_expression_value(
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
 
-def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for, pure):
-    """Lower a callable in its current lexical and authority context."""
-    from utf.thirsty_lang.effect_bounds import checked_effects
-    from utf.thirsty_lang.js_host import bind_expression
+def _js_receiver_parameter(params):
+    return params[0][0] if params and params[0][0] in ("self", "this") else None
 
-    prefix = "  " * indent
-    guarded = contracts is not None
-    governed = isinstance(stmt, GovernedFunctionDecl)
-    parameter_names = [name for name, _ in stmt.params]
-    param_bindings = [_js_name(name) for name in parameter_names]
-    params = ", ".join(param_bindings)
-    required = len(param_bindings) - len(stmt.defaults)
-    record_signature = guarded and contract_for(stmt, None, use_callable_metadata=True)
-    if len(parameter_names) != len(set(parameter_names)):
-        raise ValueError("JS target rejects duplicate parameter names")
 
+def _js_parameter_defaults(
+    stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+):
     # Each thunk sees the declaring scope and only the earlier parameters.
     defaults = []
     for index, default in enumerate(stmt.defaults, required):
@@ -3093,9 +3119,12 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         expression = _js_expression(default, {**(names or {}), **earlier}, guarded=True)
         lines.append(f"{prefix}const {thunk} = ({previous}) => {expression};")
         defaults.append((param_bindings[index], thunk, previous))
+    return defaults
 
-    capture = "__captureMode(" if guarded else ""
-    lines.append(f"{prefix}const {binding} = {capture}function({params}) {{")
+
+def _js_initialize_parameters(
+    lines, prefix, param_bindings, required, defaults, *, effect_free=False
+):
     if defaults:
         lines.append(
             f"{prefix}  if (arguments.length < {required} || arguments.length > {len(param_bindings)}) "
@@ -3106,9 +3135,66 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             f"{prefix}  if (arguments.length !== {len(param_bindings)}) throw new Error('Argument count mismatch');"
         )
     for param, thunk, previous in defaults:
-        lines.append(
-            f"{prefix}  if ({param} === undefined) {param} = {thunk}({previous});"
-        )
+        evaluate = f"{thunk}({previous})"
+        if effect_free:
+            evaluate = f"__inMode(false, false, () => {evaluate}, new Set())"
+        lines.append(f"{prefix}  if ({param} === undefined) {param} = {evaluate};")
+
+
+def _js_parameter_contracts(stmt, params, lines, prefix, contract_for):
+    contracts = {
+        name: contract_for(stmt, annotation, field=True) if annotation else None
+        for name, annotation in params
+    }
+    arguments = [
+        f"[{_js_name(name)}, {json.dumps(contract)}]"
+        for name, contract in contracts.items()
+        if contract is not None
+    ]
+    if arguments:
+        loc = f"{stmt.span[0]}:{stmt.span[1]}"
+        lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
+    return contracts
+
+
+def _js_function(
+    stmt, lines, indent, *, binding, contracts, names, contract_for, pure, receiver=None
+):
+    """Lower a callable in its current lexical and authority context."""
+    from utf.thirsty_lang.effect_bounds import checked_effects
+    from utf.thirsty_lang.js_host import bind_expression
+
+    prefix = "  " * indent
+    guarded = contracts is not None
+    governed = isinstance(stmt, GovernedFunctionDecl)
+    receiver_name = (
+        _js_receiver_parameter(stmt.params) if receiver is not None else None
+    )
+    explicit = stmt.params[1:] if receiver_name else stmt.params
+    parameter_names = [name for name, _ in explicit]
+    param_bindings = [_js_name(name) for name in parameter_names]
+    params = ", ".join(param_bindings)
+    required = len(param_bindings) - len(stmt.defaults)
+    record_signature = guarded and contract_for(stmt, None, use_callable_metadata=True)
+    if len(parameter_names) != len(set(parameter_names)):
+        raise ValueError("JS target rejects duplicate parameter names")
+
+    if receiver is not None:
+        names = {**(names or {}), "this": receiver, receiver_name or "this": receiver}
+        contracts = {**contracts, "this": None, receiver_name or "this": None}
+    defaults = _js_parameter_defaults(
+        stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+    )
+    capture = "__captureMode(" if guarded else ""
+    lines.append(f"{prefix}const {binding} = {capture}function({params}) {{")
+    _js_initialize_parameters(
+        lines,
+        prefix,
+        param_bindings,
+        required,
+        defaults,
+        effect_free=receiver is not None,
+    )
 
     local = None
     body_names = None
@@ -3120,18 +3206,11 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             **(names or {}),
             **dict(zip(parameter_names, param_bindings, strict=True)),
         }
-        arguments = []
-        for name, annotation in stmt.params:
-            contract = (
-                contract_for(stmt, annotation, field=True) if annotation else None
-            )
-            local[name] = contract
-            param_contracts.append(contract or "Any")
-            if contract is not None:
-                arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
-        if arguments:
-            loc = f"{stmt.span[0]}:{stmt.span[1]}"
-            lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
+        annotations = _js_parameter_contracts(
+            stmt, explicit, lines, prefix, contract_for
+        )
+        local.update(annotations)
+        param_contracts = [annotation or "Any" for annotation in annotations.values()]
         if not isinstance(stmt, MorphDef) and stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
@@ -3154,7 +3233,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         return "[" + ", ".join(parts) + "]"
 
     if governed:
-        # Snapshot parameters only. A later exit snapshot binds the reserved
+        # Snapshot the receiver and declared arguments. A later exit snapshot binds the reserved
         # result in the declaration environment, outside all body scopes.
         assert body_names is not None and local is not None
         predicate_names = dict(body_names)
@@ -3163,9 +3242,11 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             lines.append(
                 f"{prefix}  __failTerminal('Governance denied: reserved result parameter', 2);"
             )
+        entry_bindings = list(zip(parameter_names, param_bindings, strict=True))
+        if receiver is not None:
+            entry_bindings.insert(0, (receiver_name or "this", receiver))
         entries = ", ".join(
-            f"[{json.dumps(name)}, {param}]"
-            for name, param in zip(parameter_names, param_bindings, strict=True)
+            f"[{json.dumps(name)}, {param}]" for name, param in entry_bindings
         )
         lines.append(f"{prefix}  const __governedArguments = new Map([{entries}]);")
         entry = predicates("entry", predicate_names, predicate_types)
@@ -3245,6 +3326,113 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             lines.append(
                 f"{prefix}__callableSignatures.set({binding}, {json.dumps(signature)});"
             )
+
+
+def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for, pure):
+    """Lower a private receiver and its bound methods inside a captured constructor."""
+    prefix = "  " * indent
+    inner = prefix + "  "
+    loc = f"{stmt.span[0]}:{stmt.span[1]}"
+    index = contract_for(stmt, None, use_module_index=True)
+    tag = f"fountain:{stmt.name}@{index}:{loc}"
+    receiver = f"__receiver_{stmt.span[0]}_{stmt.span[1]}"
+    initializer = next(
+        (method for method in stmt.methods if method.name == "init"), None
+    )
+    params = initializer.params if initializer else []
+    if _js_receiver_parameter(params):
+        params = params[1:]
+    parameter_names = [name for name, _ in params]
+    param_bindings = [_js_name(name) for name in parameter_names]
+    required = len(params) - (len(initializer.defaults) if initializer else 0)
+    defaults = (
+        _js_parameter_defaults(
+            initializer,
+            lines,
+            prefix,
+            binding,
+            names,
+            parameter_names,
+            param_bindings,
+            required,
+        )
+        if initializer
+        else []
+    )
+
+    # Keep constructor formal bindings separate from the declaring scope seen
+    # by field defaults and methods, including when names overlap.
+    constructor_args = ", ".join(param_bindings)
+    lines.append(f"{prefix}const {binding} = __captureMode(function (...__provided) {{")
+    if initializer:
+        lines.append(f"{inner}const __completed = (function({constructor_args}) {{")
+        _js_initialize_parameters(
+            lines, inner, param_bindings, required, defaults, effect_free=True
+        )
+        constructor_types = _js_parameter_contracts(
+            initializer, params, lines, inner, contract_for
+        )
+        lines.append(f"{inner}  return [{constructor_args}];")
+        lines.append(f"{inner}}})(...__provided);")
+    else:
+        _js_initialize_parameters(lines, prefix, [], 0, [])
+        constructor_types = {}
+
+    fields = [
+        (field[0], contract_for(stmt, field[1], field=True)) for field in stmt.fields
+    ]
+    entries = ", ".join(json.dumps(part) for part in (stmt.name, tag, fields, loc))
+    lines.append(f"{inner}const {receiver} = __newFountain({entries});")
+    call_init = None
+    for slot, method in enumerate(stmt.methods):
+        function = f"__method_{slot}"
+        _js_function(
+            method,
+            lines,
+            indent + 1,
+            binding=function,
+            contracts=contracts,
+            names=names,
+            contract_for=contract_for,
+            pure=pure,
+            receiver=receiver,
+        )
+        lines.append(
+            f"{inner}__addFountainMethod({receiver}, {json.dumps(method.name)}, {function}, '{loc}');"
+        )
+        if method is initializer:
+            call_init = function
+    field_names = {**(names or {}), "this": receiver}
+    for field in stmt.fields:
+        default = field[2] if len(field) > 2 else None
+        if default is not None:
+            value = _js_expression(
+                default,
+                field_names,
+                guarded=True,
+                contracts=contracts,
+                contract_for=contract_for,
+                pure=pure,
+            )
+            lines.append(
+                f"{inner}__setMember({value}, {receiver}, {json.dumps(field[0])}, '{loc}');"
+            )
+    if call_init is not None:
+        lines.append(f"{inner}__call({call_init}, __completed, '{loc}');")
+    lines.append(f"{inner}return {receiver};")
+    lines.append(f"{prefix}}});")
+    lines.append(
+        f"{prefix}__callParameters.set({binding}, [{json.dumps(parameter_names)}, {required}]);"
+    )
+    if contract_for(stmt, None, use_callable_metadata=True):
+        signature = [
+            "Callable",
+            "Any",
+            *(t or "Any" for t in constructor_types.values()),
+        ]
+        lines.append(
+            f"{prefix}__callableSignatures.set({binding}, {json.dumps(signature)});"
+        )
 
 
 def _js_stmt(
@@ -3350,6 +3538,24 @@ def _js_stmt(
             names[stmt.name] = binding
             contracts[stmt.name] = None
         _js_function(
+            stmt,
+            lines,
+            indent,
+            binding=binding,
+            contracts=contracts,
+            names=names,
+            contract_for=contract_for,
+            pure=pure,
+        )
+        if completion is not None:
+            lines.append(f"{prefix}{remember}{binding};")
+    elif isinstance(stmt, ClassDecl) and contracts is not None:
+        binding = _js_name(stmt.name)
+        if names is not None:
+            binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            names[stmt.name] = binding
+            contracts[stmt.name] = None
+        _js_fountain(
             stmt,
             lines,
             indent,

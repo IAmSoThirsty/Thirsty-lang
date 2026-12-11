@@ -631,9 +631,10 @@ supply suspended bodies with `glass*` and `yield` on both hosts. They
 reuse `Unfold[T]` delivery checks and run each resumption under the active
 limits and effect restrictions. Both hosts close entered generator cleanup
 frames on ordinary traversal exit. A terminal denial or stop prevents the
-remaining guest finalizers from running. The reference host supports fountain
-generator methods with the existing receiver, argument, effect and cleanup rules.
-Portable fountain compilation and a general iterator protocol remain open.
+remaining guest finalizers from running. The reference and governed Node hosts
+support fountains, including generator methods, mutable typed fields, named
+constructor arguments, detached receivers, and TARL checks over receiver fields.
+The general iterator protocol remains open.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause

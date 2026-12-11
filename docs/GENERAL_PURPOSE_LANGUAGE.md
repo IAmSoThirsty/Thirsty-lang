@@ -1162,7 +1162,7 @@ pour [item for item in values(count: 2)]
 With `write stdout` allowed, this prints `[10, 11]` on both hosts. The producer
 body starts when the comprehension asks for its first item.
 
-On the reference host, a fountain can declare a generator method. Use
+On the reference and governed Node hosts, a fountain can declare a generator method. Use
 `this` or an explicit leading `self` to access the receiver. The bound
 method can be saved or passed as a callback. A call checks its arguments
 and captures the receiver and argument values. Each traversal starts with
@@ -1188,11 +1188,22 @@ counter.start = 20
 pour [value for value in values]
 ~~~
 
-The reference host prints `[10, 11]` and `[20, 21]` with stdout allowed.
+Both hosts print `[10, 11]` and `[20, 21]` with stdout allowed.
 The method's effect bound, the restrictions captured by the instance and
 producer call, and the consumer's restrictions all apply to pulls and
 finalizers. The `init` method must finish synchronously and cannot be a
-generator. Governed Node builds currently reject fountain declarations.
+generator.
+
+Fountains use the same constructor and method rules on both hosts.
+A constructor checks its arguments before evaluating field defaults, then
+runs the synchronous initializer. Detached methods retain their receiver and
+its construction restrictions. A governed method supplies its receiver to
+TARL under the leading receiver name (usually `self`) or under `this`.
+For example, a policy can match `self.fields.status` when a method uses `self`.
+A fountain uses identity equality and displays as `<Name fountain>`.
+Field names must be unique within a fountain. Annotated fields check
+assignments, including when the value is dynamic. An unset field starts at `none`.
+Use a policy-bound Node build to compile fountains.
 
 ## Exhaustive enum dispatch
 

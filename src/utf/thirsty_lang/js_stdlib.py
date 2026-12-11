@@ -202,7 +202,7 @@ function __member(value, name, loc) {
     }
   }
   const nominal = __nominalValues.get(value);
-  if (nominal?.record) {
+/*__FOUNTAIN_MEMBER__*/  if (nominal?.record) {
     if (!nominal.record.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
     return nominal.record.get(name);
   }

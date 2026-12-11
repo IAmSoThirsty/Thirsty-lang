@@ -657,13 +657,16 @@ ordinary parameter, with the actual receiver separately bound and included as
 and strings support indexed reads; lists and dictionaries support assignment
 where appropriate. Bounds and invalid index types are checked.
 
-On the reference host, declare a fountain generator method with
+On both the reference and governed Node hosts, declare a fountain generator method with
 `glass* name(...) -> Unfold[T]` and use `yield` to produce an item.
 The method call binds the receiver and checks its arguments. Each
 traversal runs a fresh activation and reads the receiver's live fields.
 Entered cleanup runs on ordinary exit, with the method, caller and
 consumer effect restrictions in force. An `init` method cannot be a
-generator. Governed Node builds currently reject fountain declarations.
+generator. A method with a governance contract supplies its receiver under
+the explicit receiver name or `this`. Constructors validate supplied arguments
+before field default expressions run. Assigning a value to an annotated field
+checks the annotation. An unset field still starts at `none`.
 
 The M3.5 checker distinguishes struct/enum constructors from their instances
 using `ConstructorType`. Aliases and collection selections retain that identity;

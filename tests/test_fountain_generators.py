@@ -1,4 +1,4 @@
-"""Check suspended fountain methods through the installed reference host."""
+"""Check suspended fountain methods through both installed hosts."""
 
 import pytest
 
@@ -6,17 +6,14 @@ from utf.thirsty_lang.cli import _check_source
 from utf.thirsty_lang.formatter import format_program
 from utf.thirsty_lang.interpreter import Interpreter
 
+from .test_function_effect_bounds import compile_program, run_both
 from .test_js_source_modules import launch, write
 
 OUTPUT = 'when action == "write" and target == "stdout" => ALLOW\nwhen true => DENY\n'
 
 
 def run_method(root, text, **expected):
-    program = write(root / "methods.thirsty", text)
-    policy = write(root / "methods.tarl", OUTPUT)
-    return launch(
-        root, "run", program, "--policy", policy, "--authority", "tester", **expected
-    )
+    run_both(root, *compile_program(root, text, OUTPUT), **expected)
 
 
 def test_bound_generator_method_replays_with_live_receiver_and_lexical_scope(tmp_path):
@@ -129,11 +126,12 @@ def test_generator_initializer_rejected_by_source_checker_and_runtime():
         Interpreter().interpret(program)
 
 
-def test_node_build_refuses_fountains_with_generator_methods(tmp_path):
+def test_standalone_js_refuses_fountains(tmp_path):
     program = write(
         tmp_path / "methods.thirsty",
         "fountain Series { glass* values() { yield 1 } }",
     )
-    policy = write(tmp_path / "methods.tarl", OUTPUT)
-    launch(tmp_path, "build", program, "--policy", policy, code=1, error="ClassDecl")
+    launch(
+        tmp_path, "build", program, "--allow-governance-loss", code=1, error="ClassDecl"
+    )
     assert not program.with_suffix(".js").exists()

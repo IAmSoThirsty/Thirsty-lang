@@ -1149,7 +1149,8 @@ class Checker:
         for field_spec in stmt.fields:
             fname, ftype = field_spec[0], field_spec[1]
             t = self._resolve_type(ftype, stmt) if ftype else AnyType()
-            members.declare(fname, {"type": t, "is_mut": True, "kind": "field"})
+            if not members.declare(fname, {"type": t, "is_mut": True, "kind": "field"}):
+                self.errors.append(make_error("E010", span=stmt.span, name=fname))
             default_expr = field_spec[2] if len(field_spec) > 2 else None
             if default_expr is not None:
                 actual = self._check_expr(default_expr)
