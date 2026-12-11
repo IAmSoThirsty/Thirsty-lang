@@ -9,9 +9,11 @@ from utf.thirsty_lang.ast import Expr, Program, Stmt
 from utf.thirsty_lang.checker import Checker
 from utf.thirsty_lang.effect_bounds import EffectBound
 from utf.thirsty_lang.effect_instructions import EffectInstruction
+from utf.thirsty_lang.invocation_instructions import InvocationInstruction
 from utf.thirsty_lang.typesys import ModuleType, Type
 
 InstructionT = TypeVar("InstructionT", bound=EffectInstruction)
+InvocationT = TypeVar("InvocationT", bound=InvocationInstruction)
 
 
 @dataclass(frozen=True)
@@ -23,6 +25,7 @@ class CheckedModuleIR:
     annotations: Mapping[tuple[int, str], Type]
     effect_bounds: Mapping[int, EffectBound | None]
     effect_instructions: Mapping[int, EffectInstruction]
+    invocation_instructions: Mapping[int, InvocationInstruction]
 
     def resolve_annotation(self, node: Stmt | Expr, spelling: str) -> Type:
         try:
@@ -47,6 +50,17 @@ class CheckedModuleIR:
             )
         return instruction
 
+    def invocation_instruction(
+        self, node: Expr, kind: type[InvocationT]
+    ) -> InvocationT:
+        instruction = self.invocation_instructions.get(id(node))
+        if not isinstance(instruction, kind):
+            raise ValueError(
+                f"Missing checked {kind.__name__} instruction at "
+                f"{node.span[0]}:{node.span[1]}"
+            )
+        return instruction
+
 
 def check_module_ir(
     program: Program,
@@ -58,11 +72,13 @@ def check_module_ir(
     annotations: dict[tuple[int, str], Type] = {}
     effect_bounds: dict[int, EffectBound | None] = {}
     effect_instructions: dict[int, EffectInstruction] = {}
+    invocation_instructions: dict[int, InvocationInstruction] = {}
     checker = Checker(
         source_imports=source_imports,
         resolved_annotations=annotations,
         callable_effects=effect_bounds,
         effect_instructions=effect_instructions,
+        invocation_instructions=invocation_instructions,
     )
     diagnostics = checker.check_all(program)
     if diagnostics:
@@ -77,4 +93,5 @@ def check_module_ir(
         MappingProxyType(annotations),
         MappingProxyType(effect_bounds),
         MappingProxyType(effect_instructions),
+        MappingProxyType(invocation_instructions),
     )

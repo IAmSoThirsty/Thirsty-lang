@@ -32,6 +32,7 @@ from utf.thirsty_lang.ast import (
     DictComprehension,
     DictLiteral,
     EnumDecl,
+    Expr,
     ExprStmt,
     FloatLiteral,
     ForStmt,
@@ -79,6 +80,10 @@ from utf.thirsty_lang.ast import (
 from utf.thirsty_lang.call_arguments import validate_defaults
 from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
+from utf.thirsty_lang.invocation_instructions import (
+    CallInstruction,
+    PipelineInstruction,
+)
 from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
 from utf.thirsty_lang.sequences import MAX_REPEATED_SEQUENCE_UNITS
 from utf.thirsty_lang.shield_profile import (
@@ -2549,6 +2554,8 @@ def _emit_js_module(
             return checked.declared_effects(stmt)
         if instruction_type is not None:
             assert checked is not None
+            if isinstance(stmt, Expr):
+                return checked.invocation_instruction(stmt, instruction_type)
             return checked.effect_instruction(stmt, instruction_type)
         descriptor = (
             checked.resolve_annotation(stmt, annotation)
@@ -3083,12 +3090,13 @@ def _js_expression_value(
         return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
         loc = f"{expr.span[0]}:{expr.span[1]}"
-        fallback = "value" if isinstance(expr, PipeExpr) else "stage"
+        instruction = contract_for(expr, None, instruction_type=PipelineInstruction)
+        fallback = "value" if instruction.return_input else "stage"
         # The two argument expressions are evaluated once, left-to-right.
         return (
             "((value, stage) => typeof stage === 'function' "
             f"? __call(stage, [value], '{loc}') : {fallback})"
-            f"({emit(expr.left)}, {emit(expr.right)})"
+            f"({emit(instruction.value)}, {emit(instruction.stage)})"
         )
     elif isinstance(expr, BinaryOp):
         op_map = {
@@ -3124,15 +3132,27 @@ def _js_expression_value(
             return f"(!__truth({emit(expr.operand)}))"
         raise ValueError(f"JS target does not support unary operator {expr.op.name}")
     elif isinstance(expr, (CallExpr, NewExpr)):
+        if guarded:
+            instruction = contract_for(expr, None, instruction_type=CallInstruction)
+            target = instruction.callee
+            callee = (
+                (names or {}).get(target, _js_name(target))
+                if isinstance(target, str)
+                else emit(target)
+            )
+            args = ", ".join(emit(arg) for arg in instruction.arguments)
+            loc = f"{expr.span[0]}:{expr.span[1]}"
+            names_arg = (
+                f", {json.dumps(instruction.argument_names)}"
+                if instruction.argument_names
+                else ""
+            )
+            return f"__call({callee}, [{args}], '{loc}'{names_arg})"
         if isinstance(expr, NewExpr):
             callee = (names or {}).get(expr.class_name, _js_name(expr.class_name))
         else:
             callee = emit(expr.callee)
-        args = ", ".join(emit(a) for a in expr.args)
-        if guarded:
-            loc = f"{expr.span[0]}:{expr.span[1]}"
-            names_arg = f", {json.dumps(expr.arg_names)}" if expr.arg_names else ""
-            return f"__call({callee}, [{args}], '{loc}'{names_arg})"
+        args = ", ".join(emit(arg) for arg in expr.args)
         return f"{callee}({args})"
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 

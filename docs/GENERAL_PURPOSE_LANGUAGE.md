@@ -3346,7 +3346,10 @@ contracts. Each imported module instance retains its own nominal type
 identities. A callable's checked effect bound travels with its emitted
 function, including an explicitly empty bound. The checker supplies the typed
 `pour` value, `sip` destination and import binding to the Node emitter. Runtime
-checks still apply the caller's authority and the active TARL policy.
+checks still apply the caller's authority and the active TARL policy. Calls
+and constructors keep their original argument order, including named
+arguments. Both pipeline operators keep their run-time fallback when the
+stage value is not callable.
 
 `thirsty check FILE` reads the entry source and its module-scope local
 dependencies as data. It uses the portable source path rules and limits

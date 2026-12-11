@@ -107,6 +107,11 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.invocation_instructions import (
+    CallInstruction,
+    InvocationInstruction,
+    PipelineInstruction,
+)
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
@@ -269,6 +274,7 @@ class Checker:
         resolved_annotations: dict[tuple[int, str], Type] | None = None,
         callable_effects: dict[int, EffectBound | None] | None = None,
         effect_instructions: dict[int, EffectInstruction] | None = None,
+        invocation_instructions: dict[int, InvocationInstruction] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
@@ -276,6 +282,7 @@ class Checker:
         self._resolved_annotations = resolved_annotations
         self._callable_effects = callable_effects
         self._effect_instructions = effect_instructions
+        self._invocation_instructions = invocation_instructions
         self._type_aliases: dict[str, TypeAlias] = {}
         self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
@@ -341,6 +348,8 @@ class Checker:
             self._callable_effects.clear()
         if self._effect_instructions is not None:
             self._effect_instructions.clear()
+        if self._invocation_instructions is not None:
+            self._invocation_instructions.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -1053,6 +1062,7 @@ class Checker:
             if (
                 self._resolved_annotations is not None
                 or self._callable_effects is not None
+                or self._invocation_instructions is not None
             ):
                 self._collect_governed_predicate_facts(stmt, ret_type)
             # The exit contract binds result in this environment after the body.
@@ -2028,6 +2038,51 @@ class Checker:
         self._unsupported(expr.obj, "Indexing requires a sequence or dictionary")
         return ErrorType()
 
+    def _check_invocation(
+        self,
+        expr: CallExpr | NewExpr,
+        callee: Expr | str,
+        callee_type: Type,
+        argument_types: list[Type],
+    ) -> Type:
+        result = self._check_call_signature(
+            callee_type, expr.args, argument_types, expr, callee
+        )
+        if self._invocation_instructions is not None:
+            self._invocation_instructions[id(expr)] = CallInstruction(
+                callee,
+                callee_type,
+                tuple(expr.args),
+                tuple(argument_types),
+                expr.arg_names,
+                result,
+            )
+        return result
+
+    def _check_pipeline_invocation(self, expr: PipeExpr | PipelineExpr) -> Type:
+        value_type = self._check_expr(expr.left)
+        stage_type = self._check_expr(expr.right)
+        return_input = isinstance(expr, PipeExpr)
+        alternatives = []
+        for stage in _alternatives(stage_type):
+            if isinstance(stage, (FunctionType, ConstructorType, FunctionUnionType)):
+                result = self._check_call_signature(
+                    stage, [expr.left], [value_type], expr, expr.right
+                )
+            elif isinstance(stage, TaskType) or (
+                return_input and isinstance(stage, AnyType)
+            ):
+                result = AnyType()
+            else:
+                result = value_type if return_input else stage
+            alternatives.append(result)
+        result = _join_types(alternatives)
+        if self._invocation_instructions is not None:
+            self._invocation_instructions[id(expr)] = PipelineInstruction(
+                expr.left, value_type, expr.right, stage_type, return_input, result
+            )
+        return result
+
     def _check_call_signature(self, callee_type, args, arg_types, call, callee) -> Type:
         """Validate one invocation against every possible known callable."""
         if isinstance(callee_type, ValueChoiceType):
@@ -2515,30 +2570,9 @@ class Checker:
                 )
             callee_type = self._check_expr(expr.callee)
             arg_types = [self._check_expr(arg) for arg in expr.args]
-            return self._check_call_signature(
-                callee_type, expr.args, arg_types, expr, expr.callee
-            )
-        elif isinstance(expr, PipeExpr):
-            left_type = self._check_expr(expr.left)
-            right_type = self._check_expr(expr.right)
-            return _join_types(
-                [
-                    (
-                        self._check_call_signature(
-                            item, [expr.left], [left_type], expr, expr.right
-                        )
-                        if isinstance(
-                            item, (FunctionType, ConstructorType, FunctionUnionType)
-                        )
-                        else (
-                            AnyType()
-                            if isinstance(item, (AnyType, TaskType))
-                            else left_type
-                        )
-                    )
-                    for item in _alternatives(right_type)
-                ]
-            )
+            return self._check_invocation(expr, expr.callee, callee_type, arg_types)
+        elif isinstance(expr, (PipeExpr, PipelineExpr)):
+            return self._check_pipeline_invocation(expr)
         elif isinstance(expr, GuardExpr):
             self._check_condition(expr.condition)
             yes, _ = self._guard_facts(expr.condition)
@@ -2664,45 +2698,25 @@ class Checker:
             return self._check_expr(expr.expr)
         elif isinstance(expr, NewExpr):
             argument_types = [self._check_expr(arg) for arg in expr.args]
-            if self._reject_pending_capture(expr.class_name, expr):
-                return ErrorType()
-            info = self.scope.lookup(expr.class_name)
-            if info is None:
+            pending = self._reject_pending_capture(expr.class_name, expr)
+            info = None if pending else self.scope.lookup(expr.class_name)
+            if info is None and not pending:
                 self.errors.append(
                     make_error("E011", span=expr.span, name=expr.class_name)
                 )
-                return ErrorType()
-            return self._check_call_signature(
-                info.get("type", AnyType()),
-                expr.args,
-                argument_types,
-                expr,
-                expr.class_name,
+            # The ordinary diagnostics above still reject an invalid use.
+            # Predicate facts must also represent unreachable error-typed operands.
+            callee_type = (
+                info.get("type", AnyType()) if info is not None else ErrorType()
+            )
+            return self._check_invocation(
+                expr, expr.class_name, callee_type, argument_types
             )
         elif isinstance(expr, CascadeCall):
             # Cascade waits for completion and yields the expression's value.
             return self._check_expr(expr.expr)
         elif isinstance(expr, SymbolExpr):
             return StringType()
-        elif isinstance(expr, PipelineExpr):
-            left_type = self._check_expr(expr.left)
-            right_type = self._check_expr(expr.right)
-            return _join_types(
-                [
-                    (
-                        self._check_call_signature(
-                            item, [expr.left], [left_type], expr, expr.right
-                        )
-                        if isinstance(
-                            item, (FunctionType, ConstructorType, FunctionUnionType)
-                        )
-                        else AnyType()
-                        if isinstance(item, TaskType)
-                        else item
-                    )
-                    for item in _alternatives(right_type)
-                ]
-            )
         elif isinstance(expr, CombineExpr):
             lt = self._check_expr(expr.left)
             rt = self._check_expr(expr.right)

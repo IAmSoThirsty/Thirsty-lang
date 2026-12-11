@@ -8,8 +8,14 @@ import pytest
 from utf.thirsty_lang import checked_ir, cli, js_host
 from utf.thirsty_lang.checked_ir import check_module_ir
 from utf.thirsty_lang.effect_instructions import ImportModule, ReadStdin, WriteStdout
+from utf.thirsty_lang.invocation_instructions import (
+    CallInstruction,
+    PipelineInstruction,
+)
 from utf.thirsty_lang.js_modules import check_source_types, compile_source_closure
 from utf.thirsty_lang.typesys import (
+    AnyType,
+    FunctionType,
     IntType,
     ModuleType,
     ReservoirType,
@@ -159,3 +165,101 @@ def test_governed_emitter_requires_each_checked_effect_instruction(
         ValueError, match=f"Missing checked {kind.__name__} instruction"
     ):
         cli._compile_governed_js(program, source, "when true => ALLOW" + chr(10))
+
+
+_INVOCATIONS = """fountain Jar { drink count: Int = 0 }
+glass add(value: Int, step: Int = 1) -> Int effects [] { return value + step }
+drink named = add(step: 2, value: 3)
+drink erased: Any = add
+drink dynamic = erased(5)
+drink made = new Jar()
+drink lhs = 2 | "stage"
+drink rhs = 2 -> "stage"
+"""
+
+
+def test_invocation_facts_preserve_argument_order_types_and_fallbacks():
+    program, errors, _ = cli._parse_source(_INVOCATIONS)
+    assert not errors
+    checked = check_module_ir(program)
+    named = checked.invocation_instruction(program.stmts[2].init_expr, CallInstruction)
+    dynamic = checked.invocation_instruction(
+        program.stmts[4].init_expr, CallInstruction
+    )
+    constructor = checked.invocation_instruction(
+        program.stmts[5].init_expr, CallInstruction
+    )
+    pipe = checked.invocation_instruction(
+        program.stmts[6].init_expr, PipelineInstruction
+    )
+    pipeline = checked.invocation_instruction(
+        program.stmts[7].init_expr, PipelineInstruction
+    )
+    assert tuple(arg.value for arg in named.arguments) == (2, 3)
+    assert named.argument_names == ("step", "value")
+    assert all(isinstance(arg_type, IntType) for arg_type in named.argument_types)
+    assert isinstance(named.callee_type, FunctionType)
+    assert named.callee_type.effects == frozenset()
+    assert isinstance(named.result_type, IntType)
+    assert isinstance(dynamic.callee_type, AnyType)
+    assert isinstance(dynamic.result_type, AnyType)
+    assert constructor.callee == "Jar"
+    assert constructor.arguments == ()
+    assert pipe.return_input and isinstance(pipe.result_type, IntType)
+    assert not pipeline.return_input and isinstance(pipeline.stage_type, StringType)
+    assert isinstance(pipeline.result_type, StringType)
+    assert isinstance(checked.invocation_instructions, MappingProxyType)
+
+
+@pytest.mark.parametrize(
+    ("statement", "kind"),
+    [
+        (2, CallInstruction),
+        (5, CallInstruction),
+        (6, PipelineInstruction),
+        (7, PipelineInstruction),
+    ],
+)
+def test_node_build_rejects_missing_checked_invocations(monkeypatch, statement, kind):
+    program, errors, source = cli._parse_source(_INVOCATIONS)
+    assert not errors
+    module = check_module_ir(program)
+    facts = dict(module.invocation_instructions)
+    del facts[id(program.stmts[statement].init_expr)]
+    without_instruction = replace(
+        module, invocation_instructions=MappingProxyType(facts)
+    )
+    monkeypatch.setattr(
+        checked_ir, "check_module_ir", lambda _program: without_instruction
+    )
+
+    with pytest.raises(
+        ValueError, match=f"Missing checked {kind.__name__} instruction"
+    ):
+        cli._compile_governed_js(program, source, "when true => ALLOW" + chr(10))
+
+
+@pytest.mark.parametrize(
+    ("flag", "code", "output"), [("true", 0, "1" + chr(10)), ("false", 2, "")]
+)
+def test_unknown_constructor_in_contract_preserves_runtime_short_circuit(
+    tmp_path, flag, code, output
+):
+    text = (
+        f"glass gate() requires {flag} or (new Missing()) {{ return 1 }}"
+        + chr(10)
+        + "pour gate()"
+        + chr(10)
+    )
+    source, artifact, policy = compile_program(
+        tmp_path, text, "when true => ALLOW" + chr(10)
+    )
+    run_both(
+        tmp_path,
+        source,
+        artifact,
+        policy,
+        code=code,
+        output=output,
+        error="Governance denied" if code else None,
+    )
