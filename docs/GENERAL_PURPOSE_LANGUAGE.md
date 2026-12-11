@@ -1714,9 +1714,56 @@ services were not contacted to establish these results.
 - Lock v2 hashes manifest, actual local source, bundled runtime source, and
   Python version. Run `thirsty lock` explicitly after intended changes and use
   `thirsty run --locked source.thirsty`. Legacy locks fail verification. Local
-  source and bundled stdlib resolve; a remote registry does not yet exist.
-  A lock is integrity evidence relative to its trusted baseline, not proof that
-  an attacker-controlled replacement lock or runtime should be trusted.
+  source and bundled stdlib resolve through v2. Projects with a local package
+  catalog use v3. A lock records content integrity relative to its trusted
+  baseline. Trust in the lock and the runtime comes from the operator.
+
+### Offline package catalogs
+
+A project can keep versioned packages as individual .thirsty source files
+under a dedicated catalog directory. For example, put the line
+`drink value: Int = 42` followed by a line feed in
+`vendor/counter/1.2.0/main.thirsty`. Then use this catalog in `vendor/catalog.toml`.
+
+~~~toml
+[packages.counter."1.2.0"]
+source = "counter/1.2.0/main.thirsty"
+integrity = "sha256-b20fcb1aba750712ff36e692d7f96b348d1f9de1cabffa8c871ee91cb779fea4"
+~~~
+
+The parent project declares its requirements in `thirsty.toml`.
+
+~~~toml
+[registry]
+catalog = "vendor/catalog.toml"
+
+[dependencies]
+counter = { registry = true, version = ">=1.0.0,<2.0.0" }
+~~~
+
+Run `thirsty lock`. The resolver chooses one version per package and considers
+the transitive requirements in each release's .dependencies table. It
+tries newer releases first and backtracks when requirements conflict. A
+requirement accepts a stable MAJOR.MINOR.PATCH, *, or a comma-separated set
+of comparisons using ==, >, >=, <, and <=. The search has a fixed budget.
+The resulting lock records the selected paths, digests, and dependency
+edges. Sources for unselected releases stay outside the lock.
+
+~~~thirsty
+import "pkg::counter" as counter
+pour counter.value
+~~~
+
+Use `thirsty run --locked` on the reference host. Use `thirsty build --locked --policy` and `thirsty run-js --locked` for
+governed Node. Both hosts authorize import against the selected source's
+canonical path in TARL. Output still needs write stdout. Source in the
+catalog uses a declared `pkg::` import for another package. Project code can
+import a registry package declared in its own manifest.
+
+The locked hosts use the selected local source files and verify their
+digests. The catalog is needed to resolve a new lock. Existing locks can
+run offline without consulting the catalog. Remote download, publication,
+and registry signature infrastructure remain separate work.
 
 ### Portable SQLite snapshot queries
 

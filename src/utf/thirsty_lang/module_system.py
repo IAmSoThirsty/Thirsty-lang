@@ -1769,14 +1769,35 @@ class LockedImports:
             if violations:
                 names = ", ".join(str(item["name"]) for item in violations)
                 raise ValueError(
-                    f"integrity check failed: {names}; regenerate lockfile v2"
+                    f"integrity check failed: {names}; regenerate thirsty.lock"
                 )
+            self.catalog = manager.verified_catalog
             serialized = json.dumps(
                 self.lock, sort_keys=True, separators=(",", ":"), allow_nan=False
             )
             self.fingerprint = content_integrity(serialized.encode("utf-8"))
         except (OSError, ValueError, TypeError) as exc:
             raise ImportError(f"Lockfile check failed: {exc}") from exc
+
+    def package_source(self, requester: Path | None, name: str) -> Path:
+        if self.catalog is None:
+            raise ImportError("Package imports require a verified registry lock")
+        parts = (
+            requester.relative_to(self.root).parts if requester is not None else None
+        )
+        return self.root.joinpath(*self.catalog.import_parts(parts, name))
+
+    def check_source_route(self, requester: Path | None, target: Path) -> None:
+        """Keep catalog sources on their declared package-import edges."""
+        if self.catalog is None:
+            return
+        for path in (requester, target):
+            if (
+                path is not None
+                and path.is_relative_to(self.root)
+                and self.catalog.is_reserved(path.relative_to(self.root).parts)
+            ):
+                raise ImportError("Catalog sources require a declared pkg:: import")
 
     def source_integrity(self, candidate: Path) -> str:
         """Look up the recorded digest for an already canonical source path."""
@@ -1794,6 +1815,7 @@ class LockedImports:
         from utf.thirsty_lang.package_manager import content_integrity
 
         candidate = (self.root / path).resolve()
+        self.check_source_route(None, candidate)
         expected = self.source_integrity(candidate)
         name = candidate.relative_to(self.root).as_posix()
         try:
@@ -1857,7 +1879,7 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
     """
     Resolve an import path string to a module object.
     Handles 'thirst::module' syntax for stdlib modules.
-    When locked=True, verifies a v2 content lock before resolving and carries
+    When locked=True, verifies the content lock before resolving and carries
     the lock context through transitive source imports.
     """
     lock_context = LockedImports(".") if locked else None
@@ -1891,8 +1913,9 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
 
+        entry = Path(path_str).resolve()
         if lock_context:
-            source = lock_context.read_source(path_str)
+            source = lock_context.read_source(entry)
         else:
             source = read_source_text(path_str)
         lexer = Lexer(source)
@@ -1909,10 +1932,10 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
                 f"Failed to import '{path_str}': {diagnostics[0].format()}"
             )
         interp = Interpreter()
-        from pathlib import Path
-
-        interp.source_directory = Path(path_str).resolve().parent
+        interp.source_directory = entry.parent
         if lock_context:
+            if lock_context.catalog is not None:
+                interp._import_stack = (entry,)
             interp.set_locked(lock_context)
         baseline = set(interp.env.vars)  # builtins to exclude from the module
         interp.interpret(ast)

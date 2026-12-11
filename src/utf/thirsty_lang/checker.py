@@ -1690,9 +1690,13 @@ class Checker:
             )
 
     def _check_import_stmt(self, stmt: ImportStmt):
+        from utf.thirsty_lang.package_catalog import PREFIX, is_source_import
+
         alias = stmt.alias or stmt.module_path
         descriptor: Type = AnyType()
-        if self._source_imports is not None and stmt.module_path.endswith(".thirsty"):
+        if stmt.module_path.startswith(PREFIX) and stmt.alias is None:
+            self._unsupported(stmt, "Package imports require an explicit alias")
+        if self._source_imports is not None and is_source_import(stmt.module_path):
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")

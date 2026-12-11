@@ -1,8 +1,7 @@
 """Local dependency management with versioned, content-bound lockfiles.
 
-There is no remote registry resolver. A dependency must identify a bundled
-stdlib namespace or a project-local .thirsty source file. Lockfile v1 digests
-were hashes of labels; they are intentionally rejected as content evidence.
+Dependencies may refer to bundled stdlib, project source, or a local versioned
+package catalog. Older lockfile v1 digests do not identify actual source bytes.
 """
 
 import hashlib
@@ -11,9 +10,13 @@ import os
 import platform
 import tomllib
 from pathlib import Path
-from typing import Any
+from tempfile import NamedTemporaryFile
+from typing import TYPE_CHECKING, Any
 
 from utf.thirsty_lang.source_limits import read_source_bytes
+
+if TYPE_CHECKING:
+    from utf.thirsty_lang.package_catalog import LockedCatalog
 
 LOCKFILE_VERSION = 2
 
@@ -49,16 +52,20 @@ def runtime_integrity() -> str:
     return content_integrity(content)
 
 
-def project_sources(root: Path) -> dict[str, str]:
+def project_sources(root: Path, excluded: tuple[str, ...] = ()) -> dict[str, str]:
     """Hash local source inventory, excluding hidden/generated environments."""
     sources = {}
+    excluded_names = tuple(part.casefold() for part in excluded)
     for directory, children, files in os.walk(root, followlinks=False):
+        directory_parts = Path(directory).relative_to(root).parts
         children[:] = sorted(
             child
             for child in children
             if not child.startswith(".")
             and child not in {"build", "dist", "__pycache__"}
             and not (Path(directory) / child).is_symlink()
+            and tuple(part.casefold() for part in (*directory_parts, child))
+            != excluded_names
         )
         for filename in sorted(files):
             path = Path(directory) / filename
@@ -100,6 +107,7 @@ class PackageManager:
         self.lock_path = os.path.join(project_root, "thirsty.lock")
         self.manifest: dict = {}
         self.lock: dict = {}
+        self.verified_catalog: LockedCatalog | None = None
 
     def parse_manifest(self, path: str | None = None) -> dict:
         if path:
@@ -162,6 +170,14 @@ class PackageManager:
         }
 
     def generate_lock(self, dependencies: dict | None = None) -> dict:
+        from utf.thirsty_lang.package_catalog import (
+            CATALOG_LOCK_VERSION,
+            catalog_path,
+            read_package_source,
+            registry_dependencies,
+            resolve_catalog,
+        )
+
         if dependencies is None:
             dependencies = self.manifest.get("dependencies", {})
         if not isinstance(dependencies, dict):
@@ -169,23 +185,69 @@ class PackageManager:
         root = Path(self.project_root).resolve()
         runtime = runtime_integrity()
         manifest = Path(self.manifest_path)
+        manifest_bytes = manifest.read_bytes() if manifest.exists() else None
+        registry = catalog_path(self.manifest)
+        direct = registry_dependencies(dependencies)
+        if direct and registry is None:
+            raise ValueError("Registry dependencies require a catalog in thirsty.toml")
+        catalog = None
+        packages = {}
         entries = {
             name: self._dependency_entry(name, spec, runtime)
             for name, spec in dependencies.items()
+            if name not in direct
         }
-        sources = project_sources(root)
-        for entry in entries.values():
+        if registry is not None:
+            if manifest_bytes is None:
+                raise ValueError("Registry resolution requires a saved thirsty.toml")
+            current = tomllib.loads(manifest_bytes.decode("utf-8"))
+            if (
+                catalog_path(current) != registry
+                or current.get("dependencies", {}) != dependencies
+            ):
+                raise ValueError(
+                    "Registry or dependencies differ from the saved thirsty.toml"
+                )
+            catalog, catalog_digest = resolve_catalog(root, registry, direct)
+            for name, release in catalog.selected.items():
+                read_package_source(root, release)
+                packages[name] = release.lock_entry()
+            for name in direct:
+                entries[name] = catalog.selected[name].local_entry()
+            for name, entry in entries.items():
+                if name not in direct and catalog.is_reserved(
+                    tuple(entry["resolved"].split("/"))
+                ):
+                    raise ValueError(
+                        "A project-local dependency cannot use the catalog directory"
+                    )
+        sources = project_sources(root, registry[:-1] if registry else ())
+        for entry in (*entries.values(), *packages.values()):
             if not entry["resolved"].startswith("thirst::"):
                 sources[entry["resolved"]] = entry["integrity"]
         self.lock = {
-            "lockfile_version": LOCKFILE_VERSION,
+            "lockfile_version": CATALOG_LOCK_VERSION
+            if catalog is not None
+            else LOCKFILE_VERSION,
             "runtime_integrity": runtime,
             "manifest_integrity": (
-                content_integrity(manifest.read_bytes()) if manifest.exists() else None
+                content_integrity(manifest_bytes)
+                if manifest_bytes is not None
+                else None
             ),
-            "dependencies": entries,
-            "sources": sources,
+            "dependencies": dict(sorted(entries.items()))
+            if catalog is not None
+            else entries,
+            "sources": dict(sorted(sources.items()))
+            if catalog is not None
+            else sources,
         }
+        if registry is not None:
+            self.lock["registry"] = {
+                "catalog": "/".join(registry),
+                "integrity": catalog_digest,
+            }
+            self.lock["packages"] = packages
         return self.lock
 
     def _compute_integrity(self, name: str, version: str) -> str:
@@ -196,15 +258,37 @@ class PackageManager:
     def write_lock(self, path: str | None = None) -> bool:
         if path:
             self.lock_path = path
+        target = Path(self.lock_path)
+        temporary = None
         try:
-            Path(self.lock_path).write_text(
-                json.dumps(self.lock, indent=2) + "\n", encoding="utf-8"
-            )
+            with NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=target.parent,
+                prefix=f".{target.name}.",
+                delete=False,
+            ) as stream:
+                temporary = Path(stream.name)
+                stream.write(json.dumps(self.lock, indent=2) + "\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, target)
+            temporary = None
             return True
         except OSError:
             return False
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
     def verify_integrity(self) -> list[dict]:
+        from utf.thirsty_lang.package_catalog import (
+            CATALOG_LOCK_VERSION,
+            read_locked_catalog,
+            read_package_source,
+        )
+
+        self.verified_catalog = None
         violations = []
         root = Path(self.project_root).resolve()
 
@@ -214,7 +298,11 @@ class PackageManager:
                     {"name": name, "expected": expected, "computed": computed}
                 )
 
-        if self.lock.get("lockfile_version") != LOCKFILE_VERSION:
+        version = self.lock.get("lockfile_version")
+        if type(version) is not int or version not in (
+            LOCKFILE_VERSION,
+            CATALOG_LOCK_VERSION,
+        ):
             return [
                 {
                     "name": "lockfile_version",
@@ -225,10 +313,11 @@ class PackageManager:
         runtime = runtime_integrity()
         mismatch("runtime", self.lock.get("runtime_integrity"), runtime)
         manifest = Path(self.manifest_path)
+        manifest_bytes = manifest.read_bytes() if manifest.exists() else None
         mismatch(
             "manifest",
             self.lock.get("manifest_integrity"),
-            content_integrity(manifest.read_bytes()) if manifest.exists() else None,
+            content_integrity(manifest_bytes) if manifest_bytes is not None else None,
         )
         sources = self.lock.get("sources")
         deps = self.lock.get("dependencies")
@@ -240,7 +329,34 @@ class PackageManager:
                     "computed": "invalid",
                 }
             ]
+        try:
+            local_manifest = tomllib.loads((manifest_bytes or b"").decode("utf-8"))
+            if version == LOCKFILE_VERSION and "registry" in local_manifest:
+                raise ValueError("A registry manifest requires lockfile version 3")
+            catalog = (
+                read_locked_catalog(self.lock, local_manifest)
+                if version == CATALOG_LOCK_VERSION
+                else None
+            )
+        except ValueError as error:
+            mismatch("registry", "valid locked package graph", str(error))
+            return violations
+        checked_packages: dict[str, str | None] = {}
+        if catalog is not None:
+            for package, release in catalog.selected.items():
+                name = "/".join(release.path)
+                mismatch(name, release.integrity, sources.get(name))
+                try:
+                    read_package_source(root, release)
+                    checked_packages[name] = release.integrity
+                except (OSError, ValueError) as error:
+                    mismatch(package, release.integrity, str(error))
+                    checked_packages[name] = None
         for name, expected in sources.items():
+            if catalog is not None and catalog.is_reserved(tuple(name.split("/"))):
+                if name not in checked_packages:
+                    mismatch(name, "selected package source", "unselected")
+                continue
             path = (root / name).resolve()
             if not path.is_relative_to(root) or not path.is_file():
                 mismatch(name, expected, None)
@@ -263,6 +379,10 @@ class PackageManager:
                 from utf.thirsty_lang.module_system import STDLIB_MODULES
 
                 computed = runtime if target in STDLIB_MODULES else None
+            elif catalog is not None and catalog.is_reserved(tuple(target.split("/"))):
+                computed = (
+                    checked_packages.get(target) if name in catalog.direct else None
+                )
             else:
                 path = (root / target).resolve()
                 computed = (
@@ -279,6 +399,8 @@ class PackageManager:
                         }
                     )
             mismatch(name, entry.get("integrity"), computed)
+        if not violations:
+            self.verified_catalog = catalog
         return violations
 
     def add_dependency(self, name: str, version_spec: str = "*") -> bool:

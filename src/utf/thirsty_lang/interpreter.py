@@ -1833,7 +1833,9 @@ class Interpreter:
             wrapped[name] = self._bind_callable(guarded)
         return wrapped
 
-    def _import_thirsty_file(self, path: str) -> _SourceNamespace:
+    def _import_thirsty_file(
+        self, path: str, *, package: bool = False
+    ) -> _SourceNamespace:
         """Import a ``.thirsty`` source file under the caller's governance.
 
         Run source on a child interpreter sharing live caller restrictions and
@@ -1849,10 +1851,10 @@ class Interpreter:
         global ``ModuleCache`` to avoid reusing closures under another binding.
         """
         with self._execution_domain.importing_source() as budget:
-            return self._load_thirsty_file(path, budget)
+            return self._load_thirsty_file(path, budget, package=package)
 
     def _load_thirsty_file(
-        self, path: str, budget: SourceImportBudget
+        self, path: str, budget: SourceImportBudget, *, package: bool = False
     ) -> _SourceNamespace:
         from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
@@ -1862,7 +1864,13 @@ class Interpreter:
         source_path = Path(path)
         if not source_path.is_absolute():
             source_path = Path(self.source_directory) / source_path
-        source_path = source_path.resolve()
+        locks = self._active_import_locks()
+        requester = self._import_stack[-1] if self._import_stack else None
+        if not package:
+            source_path = source_path.resolve()
+            for locked in locks:
+                if type(locked) is LockedImports:
+                    locked.check_source_route(requester, source_path)
         name = str(source_path)
         cyclic = source_path in self._import_stack
         expected_digest = None
@@ -1884,6 +1892,10 @@ class Interpreter:
                     raise ImportError("active import locks disagree about source bytes")
                 expected_digest = digest
 
+        if package:
+            if not locks:
+                raise ImportError("Package imports require a verified registry lock")
+            check_inventory(name)
         guarded_name = self._gate_capability(
             "import",
             name,
@@ -1892,14 +1904,13 @@ class Interpreter:
         )
         if cyclic:
             raise ImportError(f"Cyclic file import: {source_path}")
-        if guarded_name is not None:
+        if guarded_name is not None or package:
             source = self._invoke(
                 read_guarded_source, source_path, expected_digest, budget=budget
             )
         else:
             if not source_path.is_file():
                 raise ImportError(f"File not found: {path}")
-            locks = self._active_import_locks()
             if locks:
                 checked_sources = []
                 for locked in locks:
@@ -1965,17 +1976,40 @@ class Interpreter:
         }
         return _SourceNamespace(MappingProxyType(exports))
 
+    def _import_package(self, name: str) -> _SourceNamespace:
+        locks = self._active_import_locks()
+        if not locks:
+            raise ImportError("Package imports require a verified registry lock")
+        requester = self._import_stack[-1] if self._import_stack else None
+        choices = set()
+        for locked in locks:
+            if type(locked) is not LockedImports:
+                raise ImportError("Package imports require a verified registry lock")
+            choices.add(locked.package_source(requester, name))
+        if len(choices) != 1:
+            raise ImportError("Active import locks disagree about the package source")
+        return self._import_thirsty_file(str(choices.pop()), package=True)
+
     def _execute_import(self, stmt: ImportStmt) -> object:
+        from utf.thirsty_lang.package_catalog import PREFIX
+
         try:
             module: object
-            if stmt.module_path.endswith(".thirsty"):
+            if stmt.module_path.startswith(PREFIX):
+                if stmt.alias is None:
+                    raise ImportError("Package imports require an explicit alias")
+                module = self._import_package(stmt.module_path)
+            elif stmt.module_path.endswith(".thirsty"):
                 module = self._import_thirsty_file(stmt.module_path)
             else:
                 self._gate_capability("import", stmt.module_path)
                 for locked in self._active_import_locks():
                     self._invoke(locked.verify_stdlib, stmt.module_path)
                 module = self._invoke(resolve_import, stmt.module_path)
-            module = self._wrap_imported_module_capabilities(stmt.module_path, module)
+            if not isinstance(module, _SourceNamespace):
+                module = self._wrap_imported_module_capabilities(
+                    stmt.module_path, module
+                )
             alias = stmt.alias or stmt.module_path
             self.env.define(alias, module, is_mut=False)
             return module

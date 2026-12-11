@@ -673,6 +673,12 @@ zero-argument `iterate` method supplies an `Unfold`, either by yielding items or
 returning a producer. The method and receiver restrictions stay active during
 the traversal, including when the returned producer was created elsewhere.
 
+A project can keep a local catalog of versioned source dependencies. Its catalog hashes each release and
+records requirements. `thirsty lock` selects a compatible graph and seals
+it in a v3 lock. Locked programs import packages with `import "pkg::counter" as counter`.
+Use an explicit alias and grant import on the selected file's canonical
+path. See the general-purpose guide for the catalog and manifest format.
+
 The M3.5 checker distinguishes struct/enum constructors from their instances
 using `ConstructorType`. Aliases and collection selections retain that identity;
 known aliases can also resolve nominal instance annotations. Ordinary calls and

@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING
 from utf.thirsty_lang.ast import ImportStmt, Program
 from utf.thirsty_lang.checker import Checker
 from utf.thirsty_lang.js_input import file_parts, read_file_bytes
+from utf.thirsty_lang.package_catalog import PREFIX, is_source_import
 from utf.thirsty_lang.package_manager import content_integrity
 from utf.thirsty_lang.shield_profile import module_shield
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
@@ -55,6 +56,7 @@ def _dependency_parts(parent: tuple[str, ...], name: str) -> tuple[str, ...]:
 
 def read_locked_source(path: Path, lock: LockedImports) -> str:
     """Check the exact source consumed, through the project's held directory handles."""
+    lock.check_source_route(None, path)
     return _read_locked_source_bytes(path, lock).decode("utf-8")
 
 
@@ -83,22 +85,43 @@ def compile_source_closure(
         entry = entry.resolve()
     else:
         lock.source_integrity(entry)
-    directory = entry.parent
-    root = SourceModule((entry.name,), program, "")
+    directory = (
+        lock.root if lock is not None and lock.catalog is not None else entry.parent
+    )
+    entry_parts = entry.relative_to(directory).parts
+    if lock is not None:
+        lock.check_source_route(None, entry)
+    root = SourceModule(entry_parts, program, "")
     modules = [root]
     sources: dict[tuple[str, ...], tuple[Program, str, int, str]] = {}
     budget = SourceImportBudget()
 
     def visit(owner: SourceModule, stack: tuple[tuple[str, ...], ...]) -> None:
         for stmt in owner.program.stmts:
-            if isinstance(stmt, ImportStmt) and stmt.module_path.endswith(".thirsty"):
+            if isinstance(stmt, ImportStmt) and is_source_import(stmt.module_path):
                 with budget.importing():
                     expand(owner, stmt, stack)
 
     def expand(
         owner: SourceModule, stmt: ImportStmt, stack: tuple[tuple[str, ...], ...]
     ) -> None:
-        parts = _dependency_parts(owner.parts[:-1], stmt.module_path)
+        requester = directory.joinpath(*owner.parts)
+        if stmt.module_path.startswith(PREFIX):
+            if stmt.alias is None:
+                raise ValueError("Package imports require an explicit alias")
+            if lock is None:
+                raise ValueError(
+                    "Package imports require --locked and a verified registry lock"
+                )
+            parts = (
+                lock.package_source(requester, stmt.module_path)
+                .relative_to(directory)
+                .parts
+            )
+        else:
+            parts = _dependency_parts(owner.parts[:-1], stmt.module_path)
+            if lock is not None:
+                lock.check_source_route(requester, directory.joinpath(*parts))
         key = tuple(os.path.normcase(part) for part in parts)
         if key in stack:
             raise ValueError(f"Cyclic local source import: {'/'.join(parts)}")
@@ -142,7 +165,7 @@ def compile_source_closure(
         modules.append(dependency)
         visit(dependency, (*stack, key))
 
-    visit(root, ((os.path.normcase(entry.name),),))
+    visit(root, (tuple(os.path.normcase(part) for part in entry_parts),))
     return directory, modules
 
 

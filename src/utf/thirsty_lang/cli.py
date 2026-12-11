@@ -1015,6 +1015,7 @@ result
             sys.exit(1)
         try:
             if locked_imports is not None:
+                locked_imports.check_source_route(None, Path(file_path).resolve())
                 source = locked_imports.read_source(file_path)
             else:
                 source = read_source_text(file_path)
@@ -1066,7 +1067,10 @@ result
             sys.exit(1)
         interpreter.set_path_guard(path_roots)
     if not args.demo:
-        interpreter.source_directory = Path(file_path).resolve().parent
+        entry_path = Path(file_path).resolve()
+        interpreter.source_directory = entry_path.parent
+        if locked_imports is not None and locked_imports.catalog is not None:
+            interpreter._import_stack = (entry_path,)
     if locked_imports is not None:
         interpreter.set_locked(locked_imports)
         print(
@@ -1885,8 +1889,10 @@ def _checked_node_entry(path: Path, lock, *, check_source_graph: bool = False):
 
 
 def _has_local_imports(ast) -> bool:
+    from utf.thirsty_lang.package_catalog import is_source_import
+
     return any(
-        isinstance(stmt, ImportStmt) and stmt.module_path.endswith(".thirsty")
+        isinstance(stmt, ImportStmt) and is_source_import(stmt.module_path)
         for stmt in ast.stmts
     )
 
@@ -4270,12 +4276,13 @@ def _emit_manifest(
         programs = (
             (item.program for item in source_modules) if source_modules else (ast,)
         )
+        from utf.thirsty_lang.package_catalog import is_source_import
+
         modules = {
             stmt.module_path
             for program in programs
             for stmt in program.stmts
-            if isinstance(stmt, ImportStmt)
-            and not stmt.module_path.endswith(".thirsty")
+            if isinstance(stmt, ImportStmt) and not is_source_import(stmt.module_path)
         }
         dependencies = {module.path: module for module in source_modules[1:]}
         targets = set(modules)
