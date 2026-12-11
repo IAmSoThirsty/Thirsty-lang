@@ -1313,8 +1313,10 @@ class Interpreter:
         collect: Callable[[], None],
     ) -> None:
         clauses = comprehension_clauses(expr)
+        count = 0
 
         def evaluate_clause(index: int) -> None:
+            nonlocal count
             clause = clauses[index]
             iterable = self._iteration_source(self._evaluate(clause.iterable))
             with managed_iteration(iterable) as cursor:
@@ -1329,7 +1331,9 @@ class Interpreter:
                         ):
                             continue
                         if index + 1 == len(clauses):
+                            self._execution_domain.check_comprehension_entry(count)
                             collect()
+                            count += 1
                         else:
                             evaluate_clause(index + 1)
                     finally:

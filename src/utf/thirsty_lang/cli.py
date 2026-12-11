@@ -183,6 +183,11 @@ def _add_execution_limit_options(parser, *, node=False):
         type=int,
         help="Maximum bytes of guest stdin per run (default: 1048576)",
     )
+    parser.add_argument(
+        "--max-comprehension-entries",
+        type=int,
+        help=f"Maximum entries per comprehension (default: {MAX_SEQUENCE_RESULT_UNITS})",
+    )
 
 
 def _execution_limits(args):
@@ -194,6 +199,7 @@ def _execution_limits(args):
             "max_call_depth",
             "max_stdout_bytes",
             "max_stdin_bytes",
+            "max_comprehension_entries",
         )
         if (value := getattr(args, name, None)) is not None
     }
@@ -1048,6 +1054,7 @@ result
                 "max_call_depth",
                 "max_stdout_bytes",
                 "max_stdin_bytes",
+                "max_comprehension_entries",
                 "policy",
                 "context_schema",
                 "authority",
@@ -1114,7 +1121,11 @@ result
 
     shield = module_shield(ast)
     if shield is not None:
-        for name in ("max_stdout_bytes", "max_stdin_bytes"):
+        for name in (
+            "max_stdout_bytes",
+            "max_stdin_bytes",
+            "max_comprehension_entries",
+        ):
             if getattr(args, name, None) is not None:
                 option = name.replace("_", "-")
                 raise ValueError(f"--{option} requires a non-shield module")
@@ -1812,6 +1823,7 @@ def cmd_run_js(args):
                 "timeout_seconds",
                 "max_stdout_bytes",
                 "max_stdin_bytes",
+                "max_comprehension_entries",
             )
         ):
             raise ValueError(
@@ -3208,16 +3220,29 @@ def _js_expression_value(
             )
         loop = "".join(loops)
         close = "} " * len(loops)
-        if isinstance(instruction, DictComprehensionInstruction):
+        limit = (
+            "const __limit = Number(process.env.THIRSTY_JS_MAX_COMPREHENSION_ENTRIES "
+            "?? __repeatSequenceLimit); "
+            "if (!Number.isSafeInteger(__limit) || __limit < 0 || __limit > __repeatSequenceLimit) "
+            "throw new RangeError('Invalid comprehension entry limit'); "
+        )
+        dictionary = isinstance(instruction, DictComprehensionInstruction)
+        size = "__entries" if dictionary else "__items.length"
+        guard = (
+            f"if ({size} >= __limit) "
+            "throw new RangeError('Comprehension result limit exceeded'); "
+        )
+        if dictionary:
             key = emit_iteration(instruction.key)
             value = emit_iteration(instruction.value)
             return (
-                f"__dict((function* () {{ {loop}yield [() => {key}, () => {value}]; "
+                f"__dict((function* () {{ {limit}let __entries = 0; {loop}{{ {guard}"
+                f"__entries++; yield [() => {key}, () => {value}]; }} "
                 f"{close}}})(), '{loc}')"
             )
         return (
-            "(() => { const __items = []; "
-            f"{loop}__items.push({emit_iteration(instruction.projection)}); "
+            f"(() => {{ {limit}const __items = []; "
+            f"{loop}{{ {guard}__items.push({emit_iteration(instruction.projection)}); }} "
             f"{close}return __items; }})()"
         )
     elif guarded and isinstance(expr, LambdaExpr):

@@ -732,6 +732,7 @@ def launch_verified(
         THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
         THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
+        THIRSTY_JS_MAX_COMPREHENSION_ENTRIES=str(limits.max_comprehension_entries),
     )
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
@@ -809,6 +810,7 @@ def _verified_node(
         "THIRSTY_JS_AUDIT_DB",
         "THIRSTY_JS_REQUIRE_AUDIT",
         "THIRSTY_JS_MAX_STDOUT_BYTES",
+        "THIRSTY_JS_MAX_COMPREHENSION_ENTRIES",
         "THIRSTY_JS_LAUNCH_BINDING",
     }
     env = {

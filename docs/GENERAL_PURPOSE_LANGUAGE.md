@@ -953,6 +953,9 @@ This prints `5` and `3` when policy admits the import and stdout writes.
 
 On the reference and governed Node hosts, a comprehension builds a fresh
 reservoir from an iterable. The optional `thirsty` clause filters entries.
+The hosts can limit the number of produced entries with
+[`--max-comprehension-entries`](EXECUTION_CONTROL.md#comprehension-entry-limits).
+The same limit applies to dictionary comprehensions.
 
 ```thirsty
 drink values = [1, 4, 6]

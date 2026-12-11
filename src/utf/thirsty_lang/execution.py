@@ -9,6 +9,7 @@ from math import isfinite
 from threading import RLock, get_ident
 from time import monotonic
 
+from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
 
 
@@ -46,6 +47,7 @@ class ExecutionLimits:
     max_call_depth: int = 64
     max_stdout_bytes: int = 1_048_576
     max_stdin_bytes: int = 1_048_576
+    max_comprehension_entries: int = MAX_SEQUENCE_RESULT_UNITS
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
@@ -56,6 +58,11 @@ class ExecutionLimits:
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value < 2**63:
                 raise ValueError(f"{name} must be a nonnegative signed 64-bit Int")
+        count = self.max_comprehension_entries
+        if type(count) is not int or not 0 <= count <= MAX_SEQUENCE_RESULT_UNITS:
+            raise ValueError(
+                f"max_comprehension_entries must be an Int from 0 to {MAX_SEQUENCE_RESULT_UNITS}"
+            )
         value = self.timeout_seconds
         try:
             valid_time = type(value) in (int, float) and value > 0 and isfinite(value)
@@ -79,6 +86,7 @@ class _ExecutionRun:
         self.stdout_bytes = 0
         self.stdin_bytes = 0
         self.source_imports = SourceImportBudget()
+        self.max_comprehension_entries = MAX_SEQUENCE_RESULT_UNITS
         self.max_steps: int | None = None
         self.max_call_depth: int | None = None
         self.max_stdout_bytes: int | None = None
@@ -133,6 +141,9 @@ class _ExecutionRun:
                 if self.max_stdin_bytes is not None:
                     stdin_limit = min(self.max_stdin_bytes, stdin_limit)
                 self.max_stdin_bytes = stdin_limit
+                self.max_comprehension_entries = min(
+                    self.max_comprehension_entries, limits.max_comprehension_entries
+                )
                 deadline = self.started + limits.timeout_seconds
                 self.deadline = min(self.deadline or deadline, deadline)
             # A tighter definer limit accounts for work already done by callers.
@@ -279,6 +290,17 @@ class ExecutionDomain:
                 # records before allocating an encoded copy.
                 run.check_stdout(len(record))
                 run.check_stdout(len(record.encode("utf-8")), reserve=True)
+
+    def check_comprehension_entry(self, count: int) -> None:
+        """Refuse another result before evaluating its projection."""
+        run = _CURRENT_RUN.get()
+        limit = (
+            self.limits.max_comprehension_entries
+            if run is None
+            else run.max_comprehension_entries
+        )
+        if count >= limit:
+            raise ValueError("Comprehension result limit exceeded")
 
     def stdin_remaining(self) -> int:
         """Stop an admitted read before touching stdin if its byte allowance is spent."""
