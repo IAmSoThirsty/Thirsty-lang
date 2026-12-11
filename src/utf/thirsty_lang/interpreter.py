@@ -2163,6 +2163,28 @@ class Interpreter:
             self.env = previous
         return values
 
+    def _make_generator_value(
+        self,
+        body: Stmt,
+        defining_env: Environment,
+        bindings: dict[str, object],
+        suspensions: set[int],
+        return_type: str | None,
+    ) -> object:
+        from utf.thirsty_lang.generator_execution import generator_body
+
+        def start(check):
+            scope = defining_env.enter_scope()
+            for name, value in bindings.items():
+                scope.define(name, value, is_mut=False)
+            open_body = partial(generator_body, self, body, scope, suspensions)
+            return GeneratorCursor(open_body, self._bind_callable, check)
+
+        open_cursor = self._bind_callable(start)
+        return self._accept_container(
+            UnfoldValue(open_cursor), return_type, defining_env, check_scalars=True
+        )
+
     def _make_closure(
         self,
         params,
@@ -2184,19 +2206,11 @@ class Interpreter:
             args = self._complete_arguments(name, params, defaults, args, def_env)
             self._accept_arguments(params, args, def_env, check_scalars=True)
             if suspensions is not None:
-                from utf.thirsty_lang.generator_execution import generator_body
-
-                def start(check):
-                    scope = def_env.enter_scope()
-                    for (pname, _), value in zip(params, args, strict=True):
-                        scope.define(pname, value, is_mut=False)
-                    open_body = partial(generator_body, self, body, scope, suspensions)
-                    return GeneratorCursor(open_body, self._bind_callable, check)
-
-                open_cursor = self._bind_callable(start)
-
-                return self._accept_container(
-                    UnfoldValue(open_cursor), return_type, def_env, check_scalars=True
+                bindings = {
+                    pname: value for (pname, _), value in zip(params, args, strict=True)
+                }
+                return self._make_generator_value(
+                    body, def_env, bindings, suspensions, return_type
                 )
             old_env = self.env
             self.env = def_env.enter_scope()
@@ -2248,6 +2262,8 @@ class Interpreter:
     def _execute_class_decl(self, stmt: ClassDecl) -> object:
         declaration_env = self.env
         initializers = [method for method in stmt.methods if method.name == "init"]
+        if any(isinstance(method, GeneratorDecl) for method in initializers):
+            raise TypeError("A fountain initializer cannot be a generator")
         native_identity = self._restrictions.native_values.register(
             stmt, "fountain", stmt.name, tuple(field[0] for field in stmt.fields)
         )
@@ -3399,6 +3415,26 @@ class Interpreter:
             (receiver_name, this_obj) if this_obj is not None else None,
         )
         self._accept_arguments(params, args, declaration_env, check_scalars=True)
+        if isinstance(func_decl, GeneratorDecl):
+            from utf.thirsty_lang.generator_support import generator_paths
+
+            bindings = {
+                pname: value for (pname, _), value in zip(params, args, strict=True)
+            }
+            bindings["this"] = this_obj
+            if receiver_name is not None:
+                bindings[receiver_name] = this_obj
+            suspensions = generator_paths(func_decl.body)
+            with _execution_scope(
+                (self._execution_frame(checked_effects(func_decl.effects)),)
+            ):
+                return self._make_generator_value(
+                    func_decl.body,
+                    declaration_env,
+                    bindings,
+                    suspensions,
+                    func_decl.return_type,
+                )
         self.env = declaration_env.enter_scope()
         # Bind the receiver for fountain methods. Two conventions are supported:
         #   * the `this` keyword (no receiver parameter declared), and

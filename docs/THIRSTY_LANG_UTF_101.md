@@ -657,6 +657,14 @@ ordinary parameter, with the actual receiver separately bound and included as
 and strings support indexed reads; lists and dictionaries support assignment
 where appropriate. Bounds and invalid index types are checked.
 
+On the reference host, declare a fountain generator method with
+`glass* name(...) -> Unfold[T]` and use `yield` to produce an item.
+The method call binds the receiver and checks its arguments. Each
+traversal runs a fresh activation and reads the receiver's live fields.
+Entered cleanup runs on ordinary exit, with the method, caller and
+consumer effect restrictions in force. An `init` method cannot be a
+generator. Governed Node builds currently reject fountain declarations.
+
 The M3.5 checker distinguishes struct/enum constructors from their instances
 using `ConstructorType`. Aliases and collection selections retain that identity;
 known aliases can also resolve nominal instance annotations. Ordinary calls and

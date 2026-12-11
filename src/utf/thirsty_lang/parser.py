@@ -775,12 +775,12 @@ class Parser:
         while not self._check(TokenType.RBRACE) and not self._is_at_end():
             if self._check(TokenType.GLASS):
                 method = self._parse_function_decl()
-                if isinstance(method, GeneratorDecl):
+                if isinstance(method, GeneratorDecl) and method.name == "init":
                     self.errors.append(
                         make_error(
                             "E901",
                             span=method.span,
-                            detail="Declare generators as named functions outside fountains",
+                            detail="A fountain initializer cannot be a generator",
                         )
                     )
                 methods.append(method)

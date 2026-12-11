@@ -1160,8 +1160,39 @@ pour [item for item in values(count: 2)]
 ```
 
 With `write stdout` allowed, this prints `[10, 11]` on both hosts. The producer
-body starts when the comprehension asks for its first item. Fountain
-generator methods remain future work.
+body starts when the comprehension asks for its first item.
+
+On the reference host, a fountain can declare a generator method. Use
+`this` or an explicit leading `self` to access the receiver. The bound
+method can be saved or passed as a callback. A call checks its arguments
+and captures the receiver and argument values. Each traversal starts with
+fresh local bindings and reads the live fields of that same receiver.
+
+~~~thirsty
+fountain Counter {
+    drink start: Int = 10
+
+    glass* values(self, count: Int = 3) -> Unfold[Int] effects [] {
+        drink mut offset = 0
+        refill (offset < count) {
+            yield self.start + offset
+            offset = offset + 1
+        }
+    }
+}
+
+drink counter = new Counter()
+drink values = counter.values(count: 2)
+pour [value for value in values]
+counter.start = 20
+pour [value for value in values]
+~~~
+
+The reference host prints `[10, 11]` and `[20, 21]` with stdout allowed.
+The method's effect bound, the restrictions captured by the instance and
+producer call, and the consumer's restrictions all apply to pulls and
+finalizers. The `init` method must finish synchronously and cannot be a
+generator. Governed Node builds currently reject fountain declarations.
 
 ## Exhaustive enum dispatch
 
