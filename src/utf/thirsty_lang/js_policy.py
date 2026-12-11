@@ -53,14 +53,18 @@ from utf.thirsty_lang.js_crypto import COMPUTE as CRYPTO_COMPUTE
 from utf.thirsty_lang.js_crypto import ENTROPY_OPS, RANDOM_BYTES, UUID4, crypto_response
 from utf.thirsty_lang.js_governed import MAX_CALL_FIELDS, decode_governed_snapshot
 from utf.thirsty_lang.js_input import (
+    READ_FILE_CHUNK,
     READ_TARGETS,
     canonical_exists,
+    decode_file_chunk_offset,
     decode_file_hex,
     environment_key,
+    file_chunk_limit,
     file_parts,
     list_canonical_directory,
     read_file,
     read_file_bytes,
+    read_file_chunk,
     read_limit,
     text_input,
 )
@@ -339,8 +343,10 @@ def _serve(
                 keys.add("source_integrity")
         elif private_json and op not in CLOCK_TARGETS and op != UUID4:
             keys.add("value")
-            if op in {"read-file", "read-bytes"}:
+            if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
                 keys.add("limit")
+                if op == READ_FILE_CHUNK:
+                    keys.add("offset")
             elif op == "read-env":
                 keys.add("fallback")
             elif op == "write-file":
@@ -380,7 +386,7 @@ def _serve(
         parts: tuple[str, ...] = ()
         metadata_path = ""
         limit = 0
-        input_root: Path | None = None
+        input_root: Path
         env_key = fallback = file_text = ""
         file_bytes = b""
         directory_only = False
@@ -464,11 +470,21 @@ def _serve(
         elif op in READ_TARGETS:
             operation_module, prefix = READ_TARGETS[op]
             action = "read"
-            if op in {"read-file", "read-bytes"}:
-                parts = file_parts(request["value"])
-                limit = read_limit(request["limit"])
+            if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
+                try:
+                    parts = file_parts(request["value"])
+                except ValueError:
+                    if op != READ_FILE_CHUNK:
+                        raise
+                    print("Invalid file chunk path", file=stderr)
+                    return GUEST_OPERATION_FAILED
+                if op == READ_FILE_CHUNK:
+                    offset = decode_file_chunk_offset(request["offset"])
+                    limit = file_chunk_limit(request["limit"])
+                else:
+                    limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
-                if op == "read-bytes":
+                if op in {"read-bytes", READ_FILE_CHUNK}:
                     try:
                         input_root = Path.cwd()
                     except OSError:
@@ -709,6 +725,8 @@ def _serve(
                     data = text_input(read_file(parts, limit))
                 elif op == "read-bytes":
                     data = read_file_bytes(parts, limit, root=input_root).hex()
+                elif op == READ_FILE_CHUNK:
+                    data = read_file_chunk(parts, offset, limit, root=input_root).hex()
                 elif op == "read-env":
                     data = text_input(os.environ.get(env_key, fallback))
                 elif op == "file-exists":

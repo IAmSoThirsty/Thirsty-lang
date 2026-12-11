@@ -40,7 +40,7 @@ def _validate_native(value: dict[str, Any]) -> int:
         raise ValueError("Invalid governed native identity")
     identity = {"profile", "kind", "name"}
     payload = set(value) - {NATIVE_MARKER}
-    if kind in {"struct", "enum", "enum_payload"}:
+    if kind in {"struct", "fountain", "enum", "enum_payload"}:
         if (
             set(metadata) != identity | {"scope_id", "declaration_id"}
             or type(metadata.get("scope_id")) is not str
@@ -49,7 +49,11 @@ def _validate_native(value: dict[str, Any]) -> int:
             or not metadata["declaration_id"]
         ):
             raise ValueError("Invalid governed native declaration")
-        if kind == "struct" and payload == {"fields"} and type(value["fields"]) is dict:
+        if (
+            kind in {"struct", "fountain"}
+            and payload == {"fields"}
+            and type(value["fields"]) is dict
+        ):
             return 0
         if kind == "enum" and payload == {"variant"} and type(value["variant"]) is str:
             return 0
@@ -174,7 +178,7 @@ def previous_governed_projections(expected: str) -> tuple[str, ...]:
 
 
 def governed_runtime(
-    call_fields: frozenset[str], *, payload_enums: bool = False
+    call_fields: frozenset[str], *, payload_enums: bool = False, fountains: bool = False
 ) -> str:
     """Embed the exact policy inventory and reference projection bounds."""
     if len(call_fields) > MAX_CALL_FIELDS:
@@ -190,6 +194,7 @@ def governed_runtime(
         + _RUNTIME.replace("/*__GOVERNED_BINARY_STATE__*/", _BINARY_STATE)
         .replace("/*__GOVERNED_BINARY_VALUE__*/", _BINARY_VALUE)
         .replace("/*__GOVERNED_TUPLE_VALUE__*/", _TUPLE_VALUE)
+        .replace("/*__GOVERNED_FOUNTAIN__*/", _FOUNTAIN_VALUE if fountains else "")
         .replace(
             "/*__GOVERNED_ENUM_PAYLOAD__*/",
             _ENUM_PAYLOAD_VALUE if payload_enums else "",
@@ -229,6 +234,11 @@ _TUPLE_VALUE = r"""      const tuple = __immutableSequences.get(item);
       }
 """
 
+
+_FOUNTAIN_VALUE = """      if (nominal?.kind === 'fountain') {
+        return native('fountain', nominal.name, [['fields', nominal.record]], depth, nominal.tag);
+      }
+"""
 
 _ENUM_PAYLOAD_VALUE = r"""      if (nominal?.kind === 'enum_payload') {
         const {fieldNames, items} = nominal;
@@ -325,7 +335,7 @@ function __governedProjection(values) {
         ], depth);
       }
       const nominal = __nominalValues.get(item);
-/*__GOVERNED_ENUM_PAYLOAD__*/      if (nominal?.kind === 'range') {
+/*__GOVERNED_FOUNTAIN__*//*__GOVERNED_ENUM_PAYLOAD__*/      if (nominal?.kind === 'range') {
         return native('range', nominal.name, nominal.record, depth);
       }
       if (nominal?.kind === 'enum') {

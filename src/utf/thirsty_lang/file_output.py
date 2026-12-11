@@ -286,16 +286,18 @@ def write_bytes_atomic(
     data: bytes,
     *,
     root: Path | None = None,
+    replace_existing: bool = True,
     before_publish: Callable[[], None] | None = None,
     authorize_path: Callable[[str], None] | None = None,
     publication: PublicationBoundary | None = None,
 ) -> int:
-    """Publish bounded native Bytes and report their byte count."""
+    """Publish bounded native Bytes with optional create-only semantics."""
     return _write_atomic(
         path,
         data,
         binary=True,
         root=root,
+        replace_existing=replace_existing,
         before_publish=before_publish,
         authorize_path=authorize_path,
         publication=publication,
@@ -311,6 +313,7 @@ def _write_atomic(
     before_publish: Callable[[], None] | None,
     authorize_path: Callable[[str], None] | None,
     publication: PublicationBoundary | None,
+    replace_existing: bool = True,
 ) -> int:
     parts = output_parts(path)
     root = Path.cwd() if root is None else root
@@ -327,6 +330,8 @@ def _write_atomic(
     with _parent(root, parts[:-1]) as (directory, dir_fd):
         target = directory / parts[-1]
         exists = _existing_file(target, expected, dir_fd)
+        if exists and not replace_existing:
+            raise FileExistsError(f"File already exists: {expected}")
         staged = directory / f"{_STAGE_PREFIX}{uuid4().hex}"
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         fd = os.open(staged, flags, 0o600, dir_fd=dir_fd)

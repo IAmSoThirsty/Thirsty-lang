@@ -39,6 +39,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -69,6 +70,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -156,7 +158,8 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         def _fmt_field(spec):
             n, t = spec[0], spec[1]
             default = spec[2] if len(spec) > 2 else None
-            line = f"{INDENT * (indent + 1)}drink {n}: {t}"
+            annotation = f": {t}" if t else ""
+            line = f"{INDENT * (indent + 1)}drink {n}{annotation}"
             if default is not None:
                 line += f" = {format_expr(default)}"
             return line
@@ -164,7 +167,10 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         fields_str = "\n".join(_fmt_field(f) for f in node.fields)
         body_parts = [p for p in [fields_str, methods] if p]
         body = "\n".join(body_parts)
-        return f"{prefix}fountain {node.name} {{\n{body}\n{prefix}}}"
+        protocol = (
+            " implements Iterable" if isinstance(node, IterableFountainDecl) else ""
+        )
+        return f"{prefix}fountain {node.name}{protocol} {{\n{body}\n{prefix}}}"
 
     elif isinstance(node, IfStmt):
         cond = format_expr(node.condition, 0)
@@ -522,6 +528,11 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 
     elif isinstance(node, Identifier):
         return node.name
+
+    elif isinstance(node, TypeTest):
+        # The contextual operator must stay on the same source line as its value.
+        result = f"{format_expr(node.value, 5)} is {node.annotation}"
+        return f"({result})" if precedence > 5 else result
 
     elif isinstance(node, BinaryOp):
         prec_map = {

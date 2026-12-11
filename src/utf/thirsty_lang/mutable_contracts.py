@@ -84,7 +84,10 @@ def _refine(old: Type, new: Type) -> Type:
     raise TypeError(f"incompatible writable contracts {old} and {new}")
 
 
-def _matches(value: Any, expected: Type) -> bool:
+def matches_runtime_type(value: Any, expected: Type) -> bool:
+    """Test the native representation without binding a writable contract."""
+    if isinstance(expected, AnyType):
+        return True
     if isinstance(expected, FunctionType):
         if type(value) not in (PythonFunction, PythonEnumType):
             return False
@@ -256,7 +259,7 @@ class MutableContracts:
                 if isinstance(expected.item_type, AnyType):
                     return
             elif not isinstance(expected, _CONTAINER):
-                if not _matches(value, expected):
+                if not matches_runtime_type(value, expected):
                     raise TypeError(f"typed value requires {expected}")
                 return
             elif type(value) is not (

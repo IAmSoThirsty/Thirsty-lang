@@ -434,7 +434,7 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |
 | M2: usable data/application foundation | M1; collections, dictionary literals, enums/structs, binary/text conversion, real bounded network, practical application example | End-to-end .thirsty programs, malformed data controls, capability denial before effect, cleanup on failures |
 | M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, diagnostics and debugger | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
-| M4: one complete portable execution target | M3; typed/effect-aware IR, reference semantics, resource accounting, cancellation, scheduler ownership and deterministic teardown. Ordinary governed Node runs now have host-selected step, call-depth and elapsed-time limits, including teardown of their policy subprocesses. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
+| M4: one complete portable execution target | M3; governed Node lowers runtime contracts, declared effect bounds, and typed `pour`, `sip` and import instructions from checked module facts. Broader instruction-level typed/effect-aware IR, resource accounting, cancellation, scheduler ownership and deterministic teardown remain open. Ordinary governed Node runs have host-selected step, call-depth and elapsed-time limits. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
 | M5: practical standard library and interoperability | M3-M4; paths and atomic I/O, decimal/statistics/date/time, async streams, TLS/DNS, serialization schemas, constrained Python/FFI adapter | Real integration fixtures; permission and error tests; defined ownership/encoding/cancellation across every foreign boundary |
 | M6: distribution and ecosystem | M4-M5; package identity, artifact signatures, resolver constraints, transitive lock graph, isolated dependency builds, language server and documentation tooling | Reproducible clean installation, offline locked operation, malicious package tests, upgrade/rollback compatibility corpus |
 | M7: sustained usefulness | M2 onward; CLI automation, report processing, small local services, database programs and package consumers | Maintained applications; published reproducible benchmarks with workload/hardware/version data; compatibility policy |
@@ -498,6 +498,9 @@ governed function proofs include the result projection. The shared checker
 [refines branch types](GENERAL_PURPOSE_LANGUAGE.md#type-narrowing-in-branches)
 for immutable optional and Result values, including short-circuit conditions
 and facts shared by every path that reaches the next statement.
+[Runtime type tests](GENERAL_PURPOSE_LANGUAGE.md#runtime-type-tests) let both
+hosts check portable scalar and nominal identities before using dynamic input.
+The same branch rules refine an immutable value after a proven test.
 [Definite assignment](GENERAL_PURPOSE_LANGUAGE.md#definite-assignment)
 uses the same continuation paths to prove an actual write. Core keeps
 observable none at declaration, and both hosts check writes to delayed typed
@@ -537,6 +540,11 @@ record fixtures use module-scope structs, enums and constructor aliases
 with the same checked fields on both hosts. They exercise writes through
 `Any`, declaration identity in shared collections, and stdout denial.
 
+
+[Positioned binary file reads](GENERAL_PURPOSE_LANGUAGE.md#positioned-binary-file-reads)
+let an application process a large regular file in bounded windows. Both
+hosts reauthorize the selected path for each read and charge for returned
+bytes. This extends M5 I/O to chunked processing of regular files.
 
 The governed Node compiler supports module-scope local source imports on
 Windows and Linux. It verifies the complete source closure at launch and
@@ -608,8 +616,7 @@ support and deterministic replay of live inputs remain separate work.
 [Lazy integer ranges](GENERAL_PURPOSE_LANGUAGE.md#lazy-integer-ranges) add
 a replayable iterator source for loops and both comprehension forms on the
 reference and governed Node hosts. The bounds are typed and immutable, the
-import is governed, and all advances share the execution budget. Guest-
-defined iterator protocols remain open.
+import is governed, and all advances share the execution budget.
 
 [Lazy producers](GENERAL_PURPOSE_LANGUAGE.md#lazy-producers-with-thirstiter)
 let a guest supply a step function and state to loops and comprehensions on
@@ -623,8 +630,13 @@ supply suspended bodies with `glass*` and `yield` on both hosts. They
 reuse `Unfold[T]` delivery checks and run each resumption under the active
 limits and effect restrictions. Both hosts close entered generator cleanup
 frames on ordinary traversal exit. A terminal denial or stop prevents the
-remaining guest finalizers from running. A general iterator protocol and
-fountain generator methods remain open.
+remaining guest finalizers from running. The reference and governed Node hosts
+support fountains, including generator methods, mutable typed fields, named
+constructor arguments, detached receivers, and TARL checks over receiver fields.
+The [fountain iteration protocol](GENERAL_PURPOSE_LANGUAGE.md#iterating-over-a-fountain)
+lets a guest-defined fountain supply an `Unfold` to loops and comprehensions on
+both hosts. The factory and receiver restrictions cover the entire traversal,
+including a producer created outside the fountain.
 
 [Structured loop transfers](GENERAL_PURPOSE_LANGUAGE.md#leaving-or-skipping-a-loop)
 give for and refill loops local break and continue on both hosts. Three-clause
@@ -783,7 +795,7 @@ the caller's control.
 | Native profile portability, complete call receipts, and policy namespace migration | Requires separate follow-up work | Define explicit external native adapters and authenticated declaration/code bindings, composite entry/exit receipts, and literal-key/argument/result namespace semantics; preserve current TARL paths meanwhile. |
 | Core declarations without initializers could be read at their declared type before a write | Fixed in local development | Core retains the initial none value. The shared checker tracks definite assignment through lexical scopes and continuing branches, and both hosts validate typed writes. |
 | PSIA / governance prototype services are excluded from the shipped `utf` package, require undeclared FastAPI/Pydantic/uvicorn, and contain simulated signatures/automatic or keyword-based decisions | Environment/dependency issue and separate follow-up | Keep outside the language authority path. Before activation, replace fake verdict/evidence paths, declare an optional dependency group, require authentication and broker integration, add service tests. No service was started in this task. |
-| No complete TLS/DNS socket layer or remote package resolver | Requires separate follow-up work | M5/M6; numeric socket endpoints and local/stdlib package resolution fail explicitly outside supported scope. |
+| No complete TLS/DNS standard library or hosted catalog discovery | Requires separate follow-up work | M5/M6; an explicit host command can fetch publisher-signed package sources from a selected HTTPS mirror. Locked builds and execution remain offline. Catalog distribution, publisher registration, and automatic key rotation remain open. |
 | Active imports honor caller/definer locks, but an already injected foreign callable has no proven defining-source identity | Requires separate follow-up work | M6 code-provenance binding for host adapters/callables, including source/runtime identity and active lock authorization. Keep Python embedding trusted until that boundary is specified and verified. |
 | No complete compiled backend or Python ecosystem compatibility | Requires separate follow-up work | M3-M6 conformance and interoperability plan above. |
 | Windows cannot exercise POSIX private-key permission enforcement | Environment/platform issue | Linux release CI is recorded for 0.9.0; repeat the relevant Linux validation for later changes and preserve each platform's skip separately from pass. |

@@ -29,6 +29,7 @@ from utf.thirsty_lang.js_sqlite_snapshot import SQLITE_SNAPSHOT_RUNTIME
 from utf.thirsty_lang.js_statistics import RUNTIME as STATISTICS_RUNTIME
 from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
 from utf.thirsty_lang.js_stdlib import (
+    FILE_CHUNK_RUNTIME,
     GUEST_OPERATION_FAILED,
     JSON_INTEGER_DIGITS,
     JSON_TEXT_LIMIT,
@@ -267,6 +268,7 @@ def collection_contract(
     *,
     leaves: dict[str, Type] | None = None,
     expanded_alias: Type | None = None,
+    checked_type: Type | None = None,
     nominal_tags: dict[int, str] | None = None,
     field: bool = False,
 ) -> _CollectionContract | str | None:
@@ -324,7 +326,7 @@ def collection_contract(
 
     if annotation.count("[") > 64:
         raise ValueError("Governed JS collection annotation nesting limit exceeded")
-    descriptor = expanded_alias
+    descriptor = checked_type if checked_type is not None else expanded_alias
     if descriptor is None:
         try:
             descriptor = type_from_name(
@@ -409,6 +411,23 @@ function __combine(operator, left, right, loc) {
 """
 
 
+_TYPE_TEST_RUNTIME = (
+    """
+const __typeTestNominals = new Set();
+function __typeTest(value, expected, loc) {
+  if (!Array.isArray(expected)) return __matches(value, expected);
+  const tag = expected[1];
+  if (tag !== """
+    + json.dumps(RANGE_TAG)
+    + """ && !__typeTestNominals.has(tag)) {
+    throw new TypeError(loc + ': nominal type has not been initialized');
+  }
+  return __nominalValues.get(value)?.tag === tag;
+}
+"""
+)
+
+
 def host_prelude(
     policy: str,
     *,
@@ -421,21 +440,33 @@ def host_prelude(
     callables: bool = False,
     interfaces: bool = False,
     bytes_contracts: bool = False,
+    file_chunks: bool = False,
     tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     tscgb: bool = False,
     binary: bool = False,
     enum_matches: bool = False,
+    type_tests: bool = False,
     payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
     generators: bool = False,
+    fountains: bool = False,
+    fountain_iterables: bool = False,
     combines: bool = False,
     local_sources: bool = False,
     governed_calls: frozenset[str] | None = None,
     context_schema: ContextSchema | None = None,
 ) -> str:
+    from utf.thirsty_lang.js_fountains import (
+        FOUNTAIN_DISPLAY,
+        FOUNTAIN_EQUALITY,
+        FOUNTAIN_ITERATION,
+        FOUNTAIN_MEMBER,
+        ITERABLE_FOUNTAIN_RUNTIME,
+        fountain_runtime,
+    )
     from utf.thirsty_lang.js_governed import governed_runtime
     from utf.thirsty_lang.js_policy import validate_js_policy
 
@@ -456,6 +487,19 @@ def host_prelude(
                 if context_schema is not None
                 else ""
             ),
+        )
+        .replace("/*__TYPE_TEST_RUNTIME__*/", _TYPE_TEST_RUNTIME if type_tests else "")
+        .replace("/*__FOUNTAIN_DISPLAY__*/", FOUNTAIN_DISPLAY if fountains else "")
+        .replace("/*__FOUNTAIN_EQUALITY__*/", FOUNTAIN_EQUALITY if fountains else "")
+        .replace(
+            "/*__FOUNTAIN_ITERATION__*/",
+            FOUNTAIN_ITERATION if fountain_iterables else "",
+        )
+        .replace(
+            "/*__CHUNK_REPLY__*/", "op === 'read-file-chunk' || " if file_chunks else ""
+        )
+        .replace(
+            "/*__CHUNK_HEX__*/", " || op === 'read-file-chunk'" if file_chunks else ""
         )
         .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
         .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
@@ -569,6 +613,8 @@ def host_prelude(
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
         + NODE_STDLIB.replace(
+            "/*__FOUNTAIN_MEMBER__*/", FOUNTAIN_MEMBER if fountains else ""
+        ).replace(
             "/*__SOURCE_MEMBER_READ__*/",
             (
                 "  const exports = __sourceExports.get(value);\n"
@@ -577,6 +623,7 @@ def host_prelude(
                 else ""
             ),
         )
+        + (FILE_CHUNK_RUNTIME if file_chunks else "")
         + (CSV_RUNTIME if csv else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (STATISTICS_RUNTIME if statistics else "")
@@ -590,8 +637,12 @@ def host_prelude(
         + (_INTERFACE_RUNTIME if interfaces else "")
         + (UNFOLD_RUNTIME if unfolds else "")
         + (GENERATOR_RUNTIME if generators else "")
+        + (fountain_runtime(callables=callables) if fountains else "")
+        + (ITERABLE_FOUNTAIN_RUNTIME if fountain_iterables else "")
         + (
-            governed_runtime(governed_calls, payload_enums=payload_enums)
+            governed_runtime(
+                governed_calls, payload_enums=payload_enums, fountains=fountains
+            )
             if governed_calls is not None
             else ""
         )
@@ -920,7 +971,7 @@ function __broker(op, fields = {}) {
   const input = Buffer.from(JSON.stringify(request), 'utf8');
   const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
-    op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
+    /*__CHUNK_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
     op === 'remove-entry' || op === 'governed-call' || op === 'validate-governed-context' ||
     op === 'clock-now' || op === 'clock-epoch-ms' ||
@@ -978,7 +1029,7 @@ function __brokerResult(op, reply, result) {
         }
         return value;
       }
-      if (op === 'read-bytes') {
+      if (op === 'read-bytes'/*__CHUNK_HEX__*/) {
         if (typeof value !== 'string' || value.length % 2 !== 0 ||
             value.length > 2 * __inputLimit || /[^0-9a-f]/.test(value)) {
           throw new Error('Invalid binary file reply');
@@ -1026,7 +1077,7 @@ function __matches(value, type) {
     default: throw new TypeError('Unknown collection contract');
   }
 }
-/*__CALLABLE_RUNTIME__*/function __contractName(contract) {
+/*__TYPE_TEST_RUNTIME__*//*__CALLABLE_RUNTIME__*/function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
 /*__CALLABLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
@@ -1137,7 +1188,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -1152,7 +1203,7 @@ function __displayNominal(value, nominal, active) {
 function __equalNominal(left, right) {
   if (!left || !right || left.tag !== right.tag) return false;
   if (left === right) return true;
-/*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
+/*__FOUNTAIN_EQUALITY__*//*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
   for (const [name, value] of left.record) {
     __step('struct equality');
     const other = right.record.get(name);
@@ -1367,7 +1418,7 @@ function __step(loc) {
 /*__GENERATOR_REQUIRE_LIVE__*/  if (++__steps > __maxSteps) __stop('step limit exceeded', loc);
 }
 function* __iterate(value, loc) {
-/*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
+/*__FOUNTAIN_ITERATION__*//*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
     yield* value;
     return;

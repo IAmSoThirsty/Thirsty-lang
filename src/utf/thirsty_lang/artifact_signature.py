@@ -92,12 +92,18 @@ def _digest(code: bytes) -> str:
     return hashlib.sha256(code).hexdigest()
 
 
+def load_artifact_signer(path: Path) -> KeyFile:
+    """Read a private signing key and verify that both halves match."""
+    key = _artifact_key(path, private=True)
+    if key.private_key().public_key().public_bytes_raw() != key.public_bytes():
+        raise ValueError("Artifact signing key halves do not match")
+    return key
+
+
 def prepare_signature(code: bytes, private_key: Path) -> bytes:
     """Sign the exact compiled bytes before emitting any signed build outputs."""
-    key = _artifact_key(private_key, private=True)
+    key = load_artifact_signer(private_key)
     signer = key.private_key()
-    if signer.public_key().public_bytes_raw() != key.public_bytes():
-        raise ValueError("Artifact signing key halves do not match")
     payload = {"format": _FORMAT, "key_id": key.key_id, "sha256": _digest(code)}
     signature = signer.sign(_DOMAIN + canonical_context_bytes(payload))
     return canonical_context_bytes({**payload, "signature": signature.hex()}) + b"\n"

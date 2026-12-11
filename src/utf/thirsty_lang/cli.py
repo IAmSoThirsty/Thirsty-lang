@@ -23,6 +23,7 @@ from utf.thirsty_lang.ast import (
     BoolLiteral,
     CallExpr,
     CascadeCall,
+    ClassDecl,
     CleanupStmt,
     CombineExpr,
     ComprehensionClause,
@@ -44,6 +45,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -67,6 +69,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -586,6 +589,22 @@ def main():
         "--update", action="store_true", help="Update existing lockfile"
     )
 
+    package_sign = subparsers.add_parser(
+        "package-sign", help="Sign a catalog release for a pinned package publisher"
+    )
+    package_sign.add_argument("catalog", type=Path)
+    package_sign.add_argument("name")
+    package_sign.add_argument("version")
+    package_sign.add_argument("--key-file", type=Path, required=True)
+
+    package_fetch = subparsers.add_parser(
+        "package-fetch", help="Acquire signed package sources from an HTTPS mirror"
+    )
+    package_fetch.add_argument("origin", help="HTTPS origin and optional path prefix")
+    package_fetch.add_argument(
+        "--ca-file", type=Path, help="Explicit CA for the package mirror"
+    )
+
     perimeter_parser = subparsers.add_parser(
         "perimeter", help="Serve a local Chimera catalog session over JSON lines"
     )
@@ -700,6 +719,10 @@ def main():
             cmd_audit(args)
         elif args.command == "lock":
             cmd_lock(args)
+        elif args.command == "package-sign":
+            cmd_package_sign(args)
+        elif args.command == "package-fetch":
+            cmd_package_fetch(args)
         elif args.command == "perimeter":
             cmd_perimeter(args)
         elif args.command == "verify-binary-admission":
@@ -1012,6 +1035,7 @@ result
             sys.exit(1)
         try:
             if locked_imports is not None:
+                locked_imports.check_source_route(None, Path(file_path).resolve())
                 source = locked_imports.read_source(file_path)
             else:
                 source = read_source_text(file_path)
@@ -1063,7 +1087,10 @@ result
             sys.exit(1)
         interpreter.set_path_guard(path_roots)
     if not args.demo:
-        interpreter.source_directory = Path(file_path).resolve().parent
+        entry_path = Path(file_path).resolve()
+        interpreter.source_directory = entry_path.parent
+        if locked_imports is not None and locked_imports.catalog is not None:
+            interpreter._import_stack = (entry_path,)
     if locked_imports is not None:
         interpreter.set_locked(locked_imports)
         print(
@@ -1882,8 +1909,10 @@ def _checked_node_entry(path: Path, lock, *, check_source_graph: bool = False):
 
 
 def _has_local_imports(ast) -> bool:
+    from utf.thirsty_lang.package_catalog import is_source_import
+
     return any(
-        isinstance(stmt, ImportStmt) and stmt.module_path.endswith(".thirsty")
+        isinstance(stmt, ImportStmt) and is_source_import(stmt.module_path)
         for stmt in ast.stmts
     )
 
@@ -2057,7 +2086,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
     from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
     from utf.thirsty_lang.js_host import host_prelude
-    from utf.thirsty_lang.js_input import READ_TARGETS
+    from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, READ_TARGETS
     from utf.thirsty_lang.js_path import PATH_MODULE
     from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
@@ -2119,7 +2148,8 @@ def _transpile_to_js(
     runtime_features: set[type] = set()
     call_fields: set[str] = set()
     closure_tags: dict[int, str] = {}
-    if modules and modules[0].annotation_leaves is not None:
+    nominal_initializations: list[tuple[int, str]] = []
+    if modules and modules[0].checked_ir is not None:
         for index, module in enumerate(modules):
             closure_tags.update(_js_nominal_tags(module.program, index))
     if policy is not None:
@@ -2147,6 +2177,7 @@ def _transpile_to_js(
                     index,
                     call_fields,
                     closure_tags,
+                    nominal_initializations,
                     callables=callables,
                     payload_enums=payload_enums,
                 )
@@ -2165,10 +2196,14 @@ def _transpile_to_js(
             0,
             call_fields,
             closure_tags,
+            nominal_initializations,
             callables=callables,
             payload_enums=payload_enums,
         )
     )
+    if TypeTest in runtime_features:
+        for line, tag in reversed(nominal_initializations):
+            lines.insert(line, f"__typeTestNominals.add({json.dumps(tag)});")
     if policy is not None:
         mode = ast.header.mode if ast.header else None
         lines[prelude_index] = host_prelude(
@@ -2183,16 +2218,20 @@ def _transpile_to_js(
             crypto=CRYPTO_MODULE in imported_paths,
             tuple_contracts=TupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
+            file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             tscgb=TSCGB_MODULE in imported_paths,
             binary=BINARY_MODULE in imported_paths,
             enum_matches=MatchStmt in runtime_features,
+            type_tests=TypeTest in runtime_features,
             payload_enums=payload_enums or EnumValue in runtime_features,
             unfolds=UNFOLD_MODULE in imported_paths
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
             generators=GeneratorDecl in runtime_features,
+            fountains=ClassDecl in runtime_features,
+            fountain_iterables=IterableFountainDecl in runtime_features,
             combines=CombineExpr in runtime_features,
             local_sources=len(modules) > 1,
             context_schema=context_schema,
@@ -2253,12 +2292,15 @@ def _emit_js_module(
     index,
     call_fields,
     closure_tags,
+    nominal_initializations,
     *,
     callables=False,
     payload_enums=False,
 ):
     """Emit declarations and effects into the entry or a fresh module scope."""
+    from utf.thirsty_lang.checked_ir import check_module_ir
     from utf.thirsty_lang.effect_bounds import checked_effects
+    from utf.thirsty_lang.effect_instructions import ImportModule
     from utf.thirsty_lang.generator_support import generator_paths
     from utf.thirsty_lang.js_host import collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
@@ -2269,7 +2311,7 @@ def _emit_js_module(
     import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
-    from utf.thirsty_lang.typesys import BytesType, TupleType, Type, UnfoldType
+    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
 
     modeled_nodes = {
         Program,
@@ -2296,6 +2338,7 @@ def _emit_js_module(
             {
                 CStyleForStmt,
                 CascadeCall,
+                ClassDecl,
                 CleanupStmt,
                 CombineExpr,
                 CondenseExpr,
@@ -2309,9 +2352,11 @@ def _emit_js_module(
                 GeneratorExpr,
                 GovernedFunctionDecl,
                 GuardExpr,
+                TypeTest,
                 IfStmt,
                 ImportStmt,
                 InterfaceDecl,
+                IterableFountainDecl,
                 LambdaExpr,
                 LoopControlStmt,
                 MatchStmt,
@@ -2342,11 +2387,12 @@ def _emit_js_module(
 
     visited = 0
     runtime_features: set[type] = set()
+    method_receivers: dict[int, str] = {}
 
     def validate_calls(node, depth=0):
         nonlocal visited
         visited += 1
-        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt)):
+        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt, TypeTest)):
             runtime_features.add(type(node))
         if isinstance(node, MatchStmt) and node.bindings:
             runtime_features.add(EnumValue)
@@ -2361,9 +2407,35 @@ def _emit_js_module(
             raise ValueError("JS AST analysis budget exceeded")
         if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
+        if isinstance(node, ClassDecl):
+            runtime_features.add(ClassDecl)
+            if isinstance(node, IterableFountainDecl):
+                from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+                require_iterator_method(node)
+                runtime_features.update((IterableFountainDecl, GeneratorDecl))
+            field_names = [field[0] for field in node.fields]
+            method_names = [method.name for method in node.methods]
+            if len(set(field_names + method_names)) != len(field_names) + len(
+                method_names
+            ):
+                raise ValueError("Governed Node requires unambiguous fountain members")
+            for method in node.methods:
+                receiver = _js_receiver_parameter(method.params) or "this"
+                method_receivers[id(method)] = receiver
+                if method.name == "init":
+                    if isinstance(method, GeneratorDecl):
+                        raise ValueError("A fountain initializer cannot be a generator")
+                    validate_defaults(
+                        method.defaults,
+                        len(method.params),
+                        unavailable=("this", receiver),
+                    )
         if isinstance(node, GovernedFunctionDecl):
             runtime_features.add(GovernedFunctionDecl)
             call_fields.update(name for name, _ in node.params if name != "result")
+            if id(node) in method_receivers:
+                call_fields.add(method_receivers[id(node)])
         if isinstance(node, ImportStmt) and (
             id(node) not in imports
             or (node.module_path not in NODE_MODULES and id(node) not in local_imports)
@@ -2424,6 +2496,7 @@ def _emit_js_module(
                     VariableDecl,
                     FunctionDecl,
                     GovernedFunctionDecl,
+                    ClassDecl,
                     ImportStmt,
                     EnumDecl,
                     InterfaceDecl,
@@ -2448,19 +2521,11 @@ def _emit_js_module(
                 validate_scope(body, () if guarded else (p[0] for p in stmt.params))
 
     validate_scope(ast.stmts)
-    resolved: dict[tuple[int, str], dict[str, Type]] = {}
-    alias_annotations: dict[tuple[int, str], Type] = {}
-    source_leaves = modules[index].annotation_leaves if modules else None
-    if source_leaves is not None:
-        resolved = source_leaves
-        alias_annotations = modules[index].alias_annotations
-    elif nominal_tags or type_aliases:
-        from utf.thirsty_lang.checker import Checker
-
-        if Checker(
-            annotation_leaves=resolved, alias_annotations=alias_annotations
-        ).check_all(ast):
-            raise ValueError("Governed JS type declarations must pass type checking")
+    checked = None
+    if guarded:
+        checked = modules[index].checked_ir if modules else check_module_ir(ast)
+        if checked is None or checked.program is not ast:
+            raise ValueError("Governed JavaScript requires the checked module instance")
 
     def contract_for(
         stmt,
@@ -2468,16 +2533,31 @@ def _emit_js_module(
         *,
         field=False,
         use_callable_metadata=False,
+        use_effect_bound=False,
+        instruction_type=None,
         use_payload_enums=False,
+        use_module_index=False,
     ):
+        if use_module_index:
+            return index
         if use_callable_metadata:
             return callables
         if use_payload_enums:
             return payload_enums
+        if use_effect_bound:
+            assert checked is not None
+            return checked.declared_effects(stmt)
+        if instruction_type is not None:
+            assert checked is not None
+            return checked.effect_instruction(stmt, instruction_type)
+        descriptor = (
+            checked.resolve_annotation(stmt, annotation)
+            if checked is not None and annotation is not None
+            else None
+        )
         contract = collection_contract(
             annotation,
-            leaves=resolved.get((id(stmt), annotation)),
-            expanded_alias=alias_annotations.get((id(stmt), annotation)),
+            checked_type=descriptor,
             nominal_tags=closure_tags or nominal_tags,
             field=field,
         )
@@ -2556,14 +2636,16 @@ def _emit_js_module(
                 for item in (stmt.name, nominal_tags[id(stmt)], entries, loc)
             )
             lines.append(f"const {_js_name(stmt.name)} = {definition}({args});")
+            nominal_initializations.append((len(lines), nominal_tags[id(stmt)]))
         elif isinstance(stmt, ImportStmt) and id(stmt) in local_imports:
-            index = local_imports[id(stmt)]
-            path = json.dumps(modules[index].path)
-            integrity = json.dumps(modules[index].source_integrity)
-            binding = _js_name(stmt.alias or stmt.module_path)
+            dependency_index = local_imports[id(stmt)]
+            path = json.dumps(modules[dependency_index].path)
+            integrity = json.dumps(modules[dependency_index].source_integrity)
+            instruction = contract_for(stmt, None, instruction_type=ImportModule)
+            binding = _js_name(instruction.binding)
             lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
             lines.append(
-                f"const {binding} = __importSource({path}, {integrity}, __sourceModule{index});"
+                f"const {binding} = __importSource({path}, {integrity}, __sourceModule{dependency_index});"
             )
         else:
             _js_stmt(
@@ -2591,6 +2673,7 @@ def _emit_js_exports(ast, lines):
                 VariableDecl,
                 FunctionDecl,
                 GovernedFunctionDecl,
+                ClassDecl,
                 MorphDef,
                 EnumDecl,
                 InterfaceDecl,
@@ -2990,6 +3073,12 @@ def _js_expression_value(
         return f"__combine({json.dumps(expr.op)}, {emit(expr.left)}, {emit(expr.right)}, '{loc}')"
     elif guarded and isinstance(expr, CascadeCall):
         return emit(expr.expr)
+    elif guarded and isinstance(expr, TypeTest):
+        contract = contract_for(expr, expr.annotation, field=True)
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return (
+            f"__typeTest({emit(expr.value)}, {json.dumps(contract)}, {json.dumps(loc)})"
+        )
     elif guarded and isinstance(expr, GuardExpr):
         return f"(__truth({emit(expr.condition)}) ? {emit(expr.expr)} : null)"
     elif guarded and isinstance(expr, (PipeExpr, PipelineExpr)):
@@ -3048,22 +3137,13 @@ def _js_expression_value(
     raise ValueError(f"JS target does not support expression {type(expr).__name__}")
 
 
-def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for, pure):
-    """Lower a callable in its current lexical and authority context."""
-    from utf.thirsty_lang.effect_bounds import checked_effects
-    from utf.thirsty_lang.js_host import bind_expression
+def _js_receiver_parameter(params):
+    return params[0][0] if params and params[0][0] in ("self", "this") else None
 
-    prefix = "  " * indent
-    guarded = contracts is not None
-    governed = isinstance(stmt, GovernedFunctionDecl)
-    parameter_names = [name for name, _ in stmt.params]
-    param_bindings = [_js_name(name) for name in parameter_names]
-    params = ", ".join(param_bindings)
-    required = len(param_bindings) - len(stmt.defaults)
-    record_signature = guarded and contract_for(stmt, None, use_callable_metadata=True)
-    if len(parameter_names) != len(set(parameter_names)):
-        raise ValueError("JS target rejects duplicate parameter names")
 
+def _js_parameter_defaults(
+    stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+):
     # Each thunk sees the declaring scope and only the earlier parameters.
     defaults = []
     for index, default in enumerate(stmt.defaults, required):
@@ -3075,9 +3155,12 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         expression = _js_expression(default, {**(names or {}), **earlier}, guarded=True)
         lines.append(f"{prefix}const {thunk} = ({previous}) => {expression};")
         defaults.append((param_bindings[index], thunk, previous))
+    return defaults
 
-    capture = "__captureMode(" if guarded else ""
-    lines.append(f"{prefix}const {binding} = {capture}function({params}) {{")
+
+def _js_initialize_parameters(
+    lines, prefix, param_bindings, required, defaults, *, effect_free=False
+):
     if defaults:
         lines.append(
             f"{prefix}  if (arguments.length < {required} || arguments.length > {len(param_bindings)}) "
@@ -3088,9 +3171,65 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             f"{prefix}  if (arguments.length !== {len(param_bindings)}) throw new Error('Argument count mismatch');"
         )
     for param, thunk, previous in defaults:
-        lines.append(
-            f"{prefix}  if ({param} === undefined) {param} = {thunk}({previous});"
-        )
+        evaluate = f"{thunk}({previous})"
+        if effect_free:
+            evaluate = f"__inMode(false, false, () => {evaluate}, new Set())"
+        lines.append(f"{prefix}  if ({param} === undefined) {param} = {evaluate};")
+
+
+def _js_parameter_contracts(stmt, params, lines, prefix, contract_for):
+    contracts = {
+        name: contract_for(stmt, annotation, field=True) if annotation else None
+        for name, annotation in params
+    }
+    arguments = [
+        f"[{_js_name(name)}, {json.dumps(contract)}]"
+        for name, contract in contracts.items()
+        if contract is not None
+    ]
+    if arguments:
+        loc = f"{stmt.span[0]}:{stmt.span[1]}"
+        lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
+    return contracts
+
+
+def _js_function(
+    stmt, lines, indent, *, binding, contracts, names, contract_for, pure, receiver=None
+):
+    """Lower a callable in its current lexical and authority context."""
+    from utf.thirsty_lang.js_host import bind_expression
+
+    prefix = "  " * indent
+    guarded = contracts is not None
+    governed = isinstance(stmt, GovernedFunctionDecl)
+    receiver_name = (
+        _js_receiver_parameter(stmt.params) if receiver is not None else None
+    )
+    explicit = stmt.params[1:] if receiver_name else stmt.params
+    parameter_names = [name for name, _ in explicit]
+    param_bindings = [_js_name(name) for name in parameter_names]
+    params = ", ".join(param_bindings)
+    required = len(param_bindings) - len(stmt.defaults)
+    record_signature = guarded and contract_for(stmt, None, use_callable_metadata=True)
+    if len(parameter_names) != len(set(parameter_names)):
+        raise ValueError("JS target rejects duplicate parameter names")
+
+    if receiver is not None:
+        names = {**(names or {}), "this": receiver, receiver_name or "this": receiver}
+        contracts = {**contracts, "this": None, receiver_name or "this": None}
+    defaults = _js_parameter_defaults(
+        stmt, lines, prefix, binding, names, parameter_names, param_bindings, required
+    )
+    capture = "__captureMode(" if guarded else ""
+    lines.append(f"{prefix}const {binding} = {capture}function({params}) {{")
+    _js_initialize_parameters(
+        lines,
+        prefix,
+        param_bindings,
+        required,
+        defaults,
+        effect_free=receiver is not None,
+    )
 
     local = None
     body_names = None
@@ -3102,18 +3241,11 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             **(names or {}),
             **dict(zip(parameter_names, param_bindings, strict=True)),
         }
-        arguments = []
-        for name, annotation in stmt.params:
-            contract = (
-                contract_for(stmt, annotation, field=True) if annotation else None
-            )
-            local[name] = contract
-            param_contracts.append(contract or "Any")
-            if contract is not None:
-                arguments.append(f"[{_js_name(name)}, {json.dumps(contract)}]")
-        if arguments:
-            loc = f"{stmt.span[0]}:{stmt.span[1]}"
-            lines.append(f"{prefix}  __bindValues([{', '.join(arguments)}], '{loc}');")
+        annotations = _js_parameter_contracts(
+            stmt, explicit, lines, prefix, contract_for
+        )
+        local.update(annotations)
+        param_contracts = [annotation or "Any" for annotation in annotations.values()]
         if not isinstance(stmt, MorphDef) and stmt.return_type:
             result_contract = contract_for(stmt, stmt.return_type, field=True)
 
@@ -3136,7 +3268,7 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
         return "[" + ", ".join(parts) + "]"
 
     if governed:
-        # Snapshot parameters only. A later exit snapshot binds the reserved
+        # Snapshot the receiver and declared arguments. A later exit snapshot binds the reserved
         # result in the declaration environment, outside all body scopes.
         assert body_names is not None and local is not None
         predicate_names = dict(body_names)
@@ -3145,9 +3277,11 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             lines.append(
                 f"{prefix}  __failTerminal('Governance denied: reserved result parameter', 2);"
             )
+        entry_bindings = list(zip(parameter_names, param_bindings, strict=True))
+        if receiver is not None:
+            entry_bindings.insert(0, (receiver_name or "this", receiver))
         entries = ", ".join(
-            f"[{json.dumps(name)}, {param}]"
-            for name, param in zip(parameter_names, param_bindings, strict=True)
+            f"[{json.dumps(name)}, {param}]" for name, param in entry_bindings
         )
         lines.append(f"{prefix}  const __governedArguments = new Map([{entries}]);")
         entry = predicates("entry", predicate_names, predicate_types)
@@ -3207,13 +3341,9 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             lines.append(f"{prefix}  return __checkedResult;")
         else:
             lines.append(f"{prefix}  return {checked};")
-    effects = (
-        stmt.effects
-        if isinstance(stmt, (FunctionDecl, GovernedFunctionDecl, GeneratorExpr))
-        else None
-    )
+    effects = contract_for(stmt, None, use_effect_bound=True) if guarded else None
     if effects is not None:
-        bounds = json.dumps(sorted(checked_effects(effects) or ()))
+        bounds = json.dumps(sorted(effects))
         lines.append(f"{prefix}}}, {bounds});")
     else:
         lines.append(prefix + ("});" if guarded else "};"))
@@ -3227,6 +3357,115 @@ def _js_function(stmt, lines, indent, *, binding, contracts, names, contract_for
             lines.append(
                 f"{prefix}__callableSignatures.set({binding}, {json.dumps(signature)});"
             )
+
+
+def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for, pure):
+    """Lower a private receiver and its bound methods inside a captured constructor."""
+    prefix = "  " * indent
+    inner = prefix + "  "
+    loc = f"{stmt.span[0]}:{stmt.span[1]}"
+    index = contract_for(stmt, None, use_module_index=True)
+    tag = f"fountain:{stmt.name}@{index}:{loc}"
+    receiver = f"__receiver_{stmt.span[0]}_{stmt.span[1]}"
+    initializer = next(
+        (method for method in stmt.methods if method.name == "init"), None
+    )
+    params = initializer.params if initializer else []
+    if _js_receiver_parameter(params):
+        params = params[1:]
+    parameter_names = [name for name, _ in params]
+    param_bindings = [_js_name(name) for name in parameter_names]
+    required = len(params) - (len(initializer.defaults) if initializer else 0)
+    defaults = (
+        _js_parameter_defaults(
+            initializer,
+            lines,
+            prefix,
+            binding,
+            names,
+            parameter_names,
+            param_bindings,
+            required,
+        )
+        if initializer
+        else []
+    )
+
+    # Keep constructor formal bindings separate from the declaring scope seen
+    # by field defaults and methods, including when names overlap.
+    constructor_args = ", ".join(param_bindings)
+    lines.append(f"{prefix}const {binding} = __captureMode(function (...__provided) {{")
+    if initializer:
+        lines.append(f"{inner}const __completed = (function({constructor_args}) {{")
+        _js_initialize_parameters(
+            lines, inner, param_bindings, required, defaults, effect_free=True
+        )
+        constructor_types = _js_parameter_contracts(
+            initializer, params, lines, inner, contract_for
+        )
+        lines.append(f"{inner}  return [{constructor_args}];")
+        lines.append(f"{inner}}})(...__provided);")
+    else:
+        _js_initialize_parameters(lines, prefix, [], 0, [])
+        constructor_types = {}
+
+    fields = [
+        (field[0], contract_for(stmt, field[1], field=True)) for field in stmt.fields
+    ]
+    entries = ", ".join(json.dumps(part) for part in (stmt.name, tag, fields, loc))
+    lines.append(f"{inner}const {receiver} = __newFountain({entries});")
+    if isinstance(stmt, IterableFountainDecl):
+        lines.append(f"{inner}__iterableFountains.add({receiver});")
+    call_init = None
+    for slot, method in enumerate(stmt.methods):
+        function = f"__method_{slot}"
+        _js_function(
+            method,
+            lines,
+            indent + 1,
+            binding=function,
+            contracts=contracts,
+            names=names,
+            contract_for=contract_for,
+            pure=pure,
+            receiver=receiver,
+        )
+        lines.append(
+            f"{inner}__addFountainMethod({receiver}, {json.dumps(method.name)}, {function}, '{loc}');"
+        )
+        if method is initializer:
+            call_init = function
+    field_names = {**(names or {}), "this": receiver}
+    for field in stmt.fields:
+        default = field[2] if len(field) > 2 else None
+        if default is not None:
+            value = _js_expression(
+                default,
+                field_names,
+                guarded=True,
+                contracts=contracts,
+                contract_for=contract_for,
+                pure=pure,
+            )
+            lines.append(
+                f"{inner}__setMember({value}, {receiver}, {json.dumps(field[0])}, '{loc}');"
+            )
+    if call_init is not None:
+        lines.append(f"{inner}__call({call_init}, __completed, '{loc}');")
+    lines.append(f"{inner}return {receiver};")
+    lines.append(f"{prefix}}});")
+    lines.append(
+        f"{prefix}__callParameters.set({binding}, [{json.dumps(parameter_names)}, {required}]);"
+    )
+    if contract_for(stmt, None, use_callable_metadata=True):
+        signature = [
+            "Callable",
+            "Any",
+            *(t or "Any" for t in constructor_types.values()),
+        ]
+        lines.append(
+            f"{prefix}__callableSignatures.set({binding}, {json.dumps(signature)});"
+        )
 
 
 def _js_stmt(
@@ -3244,6 +3483,11 @@ def _js_stmt(
     loop_result=None,
 ):
     """Convert a Thirsty-Lang statement to JS."""
+    from utf.thirsty_lang.effect_instructions import (
+        ImportModule,
+        ReadStdin,
+        WriteStdout,
+    )
     from utf.thirsty_lang.js_host import bind_expression
 
     prefix = "  " * indent
@@ -3343,6 +3587,24 @@ def _js_stmt(
         )
         if completion is not None:
             lines.append(f"{prefix}{remember}{binding};")
+    elif isinstance(stmt, ClassDecl) and contracts is not None:
+        binding = _js_name(stmt.name)
+        if names is not None:
+            binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            names[stmt.name] = binding
+            contracts[stmt.name] = None
+        _js_fountain(
+            stmt,
+            lines,
+            indent,
+            binding=binding,
+            contracts=contracts,
+            names=names,
+            contract_for=contract_for,
+            pure=pure,
+        )
+        if completion is not None:
+            lines.append(f"{prefix}{remember}{binding};")
     elif isinstance(stmt, LoopControlStmt) and contracts is not None:
         if loop_result is not None:
             lines.append(f"{prefix}{loop_result} = null;")
@@ -3355,9 +3617,10 @@ def _js_stmt(
     elif isinstance(stmt, YieldStmt) and contracts is not None:
         lines.append(f"{prefix}yield {emit(stmt.value)};")
     elif contracts is not None and isinstance(stmt, ImportStmt):
-        binding = _js_name(stmt.alias or stmt.module_path)
+        instruction = contract_for(stmt, None, instruction_type=ImportModule)
+        binding = _js_name(instruction.binding)
         lines.append(
-            f"{prefix}const {binding} = __importStdlib({json.dumps(stmt.module_path)});"
+            f"{prefix}const {binding} = __importStdlib({json.dumps(instruction.requested_path)});"
         )
     elif isinstance(stmt, VariableDecl):
         # The initializer still sees the previous lexical binding.
@@ -3555,9 +3818,8 @@ def _js_stmt(
     elif contracts is not None and isinstance(stmt, SipStmt):
         if pure:
             raise ValueError("I/O ('sip') is not allowed in a 'pure' module")
-        binding_target = stmt.target
-        if not isinstance(binding_target, Identifier):
-            raise ValueError("Governed Node sip requires a named mutable target")
+        instruction = contract_for(stmt, None, instruction_type=ReadStdin)
+        binding_target = instruction.target
         value = bind_expression(
             f"__sip('{loc}')", contracts.get(binding_target.name), stmt.span
         )
@@ -3570,9 +3832,11 @@ def _js_stmt(
         lines.append(
             f"{prefix}if (__pure) throw new Error('Output effects are not allowed in a pure module');"
         )
-        lines.append(f"{prefix}__broker('check-write');")
+        instruction = contract_for(stmt, None, instruction_type=WriteStdout)
+        action, _ = instruction.effect
+        lines.append(f"{prefix}__broker('check-{action}');")
         lines.append(
-            f"{prefix}__broker('write', {{text: __display({emit(stmt.value)})}});"
+            f"{prefix}__broker('{action}', {{text: __display({emit(instruction.value)})}});"
         )
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")
@@ -4036,12 +4300,13 @@ def _emit_manifest(
         programs = (
             (item.program for item in source_modules) if source_modules else (ast,)
         )
+        from utf.thirsty_lang.package_catalog import is_source_import
+
         modules = {
             stmt.module_path
             for program in programs
             for stmt in program.stmts
-            if isinstance(stmt, ImportStmt)
-            and not stmt.module_path.endswith(".thirsty")
+            if isinstance(stmt, ImportStmt) and not is_source_import(stmt.module_path)
         }
         dependencies = {module.path: module for module in source_modules[1:]}
         targets = set(modules)
@@ -4379,6 +4644,24 @@ def cmd_lock(args):
     if not pm.write_lock():
         raise OSError("Could not write thirsty.lock")
     print("Lockfile generated: thirsty.lock")
+
+
+def cmd_package_sign(args):
+    """Print the catalog field for an offline package release signature."""
+    from utf.thirsty_lang.package_catalog import sign_package_release
+
+    signature = sign_package_release(
+        args.catalog, args.name, args.version, args.key_file
+    )
+    print(f'signature = "{signature}"')
+
+
+def cmd_package_fetch(args):
+    """Fetch source bytes for the consumer's signed package catalog."""
+    from utf.thirsty_lang.package_fetch import fetch_packages
+
+    count = fetch_packages(Path.cwd(), args.origin, args.ca_file)
+    print(f"Fetched {count} package source file{'s' if count != 1 else ''}.")
 
 
 def cmd_doctor(args):

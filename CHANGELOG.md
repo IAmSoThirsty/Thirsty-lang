@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.14] - 2026-12-11
+
+Development commits 121–130 after 0.9.1, ending at `92abe4498581fc847bd45ada0ec804001d4e2d06`. Local release tag `pypi-v0.9.14`.
+
+- Add portable runtime type tests and immutable branch narrowing (`7c0ddd535ee4`)
+- Add governed positioned binary file reads (`7bef6b52f159`)
+- Add suspended fountain generator methods (`69cd2e7de497`)
+- Compile governed fountain classes for Node (`3f811cd8c24e`)
+- Add a governed fountain iteration protocol (`c5460b62c453`)
+- Resolve and run locked catalog packages offline (`93492196ed4d`)
+- Verify signed catalog packages with pinned publishers (`921b97543795`)
+- Fetch signed catalog sources from an HTTPS mirror (`d299e0f3f253`)
+- Lower governed Node contracts from checked module facts (`af8a2da13a7d`)
+- Lower console and import effects from checked instructions (`92abe4498581`)
+
 ## [0.9.13] - 2026-12-04
 
 Development commits 111–120 after 0.9.1, ending at `6276b8e1110dcdded4719b73d89b7ccbe3683c39`. Local release tag `pypi-v0.9.13`.

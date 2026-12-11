@@ -1,5 +1,7 @@
 """Facts guaranteed by the value of a source guard."""
 
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal
 
 from utf.thirsty_lang.ast import (
@@ -9,11 +11,20 @@ from utf.thirsty_lang.ast import (
     Identifier,
     MemberAccess,
     NoneLiteral,
+    TypeTest,
     UnaryOp,
 )
 from utf.thirsty_lang.token import TokenType
+from utf.thirsty_lang.typesys import Type
 
-GuardKind = Literal["present", "result_ok"]
+
+@dataclass(frozen=True)
+class TypeGuard:
+    identity: tuple[type[Type], int]
+    target: Type = field(compare=False)
+
+
+GuardKind = Literal["present", "result_ok"] | TypeGuard
 GuardFacts = dict[tuple[str, GuardKind], bool]
 
 
@@ -68,20 +79,33 @@ def _one(name: str, kind: GuardKind, truth: bool) -> tuple[GuardFacts, GuardFact
     return {(name, kind): truth}, {(name, kind): not truth}
 
 
-def guard_facts(expr: Expr, depth: int = 0) -> tuple[GuardFacts, GuardFacts]:
+def guard_facts(
+    expr: Expr, depth: int = 0, *, type_guards: Mapping[int, TypeGuard] | None = None
+) -> tuple[GuardFacts, GuardFacts]:
     """Return candidate facts for truthy and falsey outcomes."""
     if depth >= 64:
         return {}, {}
+    if (
+        isinstance(expr, TypeTest)
+        and isinstance(expr.value, Identifier)
+        and type_guards is not None
+        and (guard := type_guards.get(id(expr))) is not None
+    ):
+        return _one(expr.value.name, guard, True)
     flag = _result_flag(expr)
     if flag is not None:
         return _one(flag[0], "result_ok", flag[1])
     if isinstance(expr, UnaryOp) and expr.op == TokenType.NOT:
-        yes, no = guard_facts(expr.operand, depth + 1)
+        yes, no = guard_facts(expr.operand, depth + 1, type_guards=type_guards)
         return no, yes
     if isinstance(expr, BinaryOp):
         if expr.op in (TokenType.AND, TokenType.OR):
-            left_yes, left_no = guard_facts(expr.left, depth + 1)
-            right_yes, right_no = guard_facts(expr.right, depth + 1)
+            left_yes, left_no = guard_facts(
+                expr.left, depth + 1, type_guards=type_guards
+            )
+            right_yes, right_no = guard_facts(
+                expr.right, depth + 1, type_guards=type_guards
+            )
             if expr.op == TokenType.AND:
                 return (
                     _both(left_yes, right_yes),

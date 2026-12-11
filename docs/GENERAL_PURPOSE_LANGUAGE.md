@@ -1160,8 +1160,86 @@ pour [item for item in values(count: 2)]
 ```
 
 With `write stdout` allowed, this prints `[10, 11]` on both hosts. The producer
-body starts when the comprehension asks for its first item. Fountain
-generator methods remain future work.
+body starts when the comprehension asks for its first item.
+
+On the reference and governed Node hosts, a fountain can declare a generator method. Use
+`this` or an explicit leading `self` to access the receiver. The bound
+method can be saved or passed as a callback. A call checks its arguments
+and captures the receiver and argument values. Each traversal starts with
+fresh local bindings and reads the live fields of that same receiver.
+
+~~~thirsty
+fountain Counter {
+    drink start: Int = 10
+
+    glass* values(self, count: Int = 3) -> Unfold[Int] effects [] {
+        drink mut offset = 0
+        refill (offset < count) {
+            yield self.start + offset
+            offset = offset + 1
+        }
+    }
+}
+
+drink counter = new Counter()
+drink values = counter.values(count: 2)
+pour [value for value in values]
+counter.start = 20
+pour [value for value in values]
+~~~
+
+Both hosts print `[10, 11]` and `[20, 21]` with stdout allowed.
+The method's effect bound, the restrictions captured by the instance and
+producer call, and the consumer's restrictions all apply to pulls and
+finalizers. The `init` method must finish synchronously and cannot be a
+generator.
+
+Fountains use the same constructor and method rules on both hosts.
+A constructor checks its arguments before evaluating field defaults, then
+runs the synchronous initializer. Detached methods retain their receiver and
+its construction restrictions. A governed method supplies its receiver to
+TARL under the leading receiver name (usually `self`) or under `this`.
+For example, a policy can match `self.fields.status` when a method uses `self`.
+A fountain uses identity equality and displays as `<Name fountain>`.
+Field names must be unique within a fountain. Annotated fields check
+assignments, including when the value is dynamic. An unset field starts at `none`.
+Use a policy-bound Node build to compile fountains.
+
+## Iterating over a fountain
+
+Declare `fountain Name implements Iterable` and implement one zero-argument `iterate` method. The method
+uses `glass` to return an `Unfold`, or `glass*` to yield items. It can declare an
+effect bound. Contract clauses require a projectable result, which a lazy
+`Unfold` does not provide. Loops and both comprehension forms call the method once
+per traversal. The receiver follows the regular fountain conventions.
+
+~~~thirsty
+fountain Countdown implements Iterable {
+    drink start: Int = 3
+
+    glass* iterate(self) -> Unfold[Int] effects [] {
+        drink mut remaining = self.start
+        refill (remaining > 0) {
+            yield remaining
+            remaining = remaining - 1
+        }
+    }
+}
+
+drink countdown = new Countdown()
+pour [number for number in countdown]
+~~~
+
+With stdout allowed, both hosts print `[3, 2, 1]`. The fountain declares the protocol
+in its header. An ordinary fountain can still use `iterate` as a named method.
+
+Each traversal calls the factory under ordinary method and receiver restrictions.
+The same restrictions, the producer's defining scope, and the consumer's
+restrictions stay active during pulls and cleanup. This applies when the method
+hands back a producer that already existed. The underlying `Unfold` keeps its item
+checks and its lazy traversal behavior. A non-`Unfold` result raises a type error
+before the consumer sees an item. An ordinary exit closes entered generator
+cleanup. A terminal governance denial or execution stop abandons it.
 
 ## Exhaustive enum dispatch
 
@@ -1636,9 +1714,112 @@ services were not contacted to establish these results.
 - Lock v2 hashes manifest, actual local source, bundled runtime source, and
   Python version. Run `thirsty lock` explicitly after intended changes and use
   `thirsty run --locked source.thirsty`. Legacy locks fail verification. Local
-  source and bundled stdlib resolve; a remote registry does not yet exist.
-  A lock is integrity evidence relative to its trusted baseline, not proof that
-  an attacker-controlled replacement lock or runtime should be trusted.
+  source and bundled stdlib resolve through v2. Projects with a local package
+  catalog use v3, or v4 when the project pins package publisher keys.
+  Lockfiles record content integrity relative to the operator's trusted
+  manifest and runtime.
+
+### Offline package catalogs
+
+A project can keep versioned packages as individual .thirsty source files
+under a dedicated catalog directory. For example, put the line
+`drink value: Int = 42` followed by a line feed in
+`vendor/counter/1.2.0/main.thirsty`. Then use this catalog in `vendor/catalog.toml`.
+
+~~~toml
+[packages.counter."1.2.0"]
+source = "counter/1.2.0/main.thirsty"
+integrity = "sha256-b20fcb1aba750712ff36e692d7f96b348d1f9de1cabffa8c871ee91cb779fea4"
+~~~
+
+The parent project declares its requirements in `thirsty.toml`.
+
+~~~toml
+[registry]
+catalog = "vendor/catalog.toml"
+
+[dependencies]
+counter = { registry = true, version = ">=1.0.0,<2.0.0" }
+~~~
+
+Run `thirsty lock`. The resolver chooses one version per package and considers
+the transitive requirements in each release's .dependencies table. It
+tries newer releases first and backtracks when requirements conflict. A
+requirement accepts a stable MAJOR.MINOR.PATCH, *, or a comma-separated set
+of comparisons using ==, >, >=, <, and <=. The search has a fixed budget.
+The resulting lock records the selected paths, digests, and dependency
+edges. Sources for unselected releases stay outside the lock.
+
+~~~thirsty
+import "pkg::counter" as counter
+pour counter.value
+~~~
+
+Use `thirsty run --locked` on the reference host. Use `thirsty build --locked --policy` and `thirsty run-js --locked` for
+governed Node. Both hosts authorize import against the selected source's
+canonical path in TARL. Output still needs write stdout. Source in the
+catalog uses a declared `pkg::` import for another package. Project code can
+import a registry package declared in its own manifest.
+
+The locked hosts use the selected local source files and verify their
+digests. The catalog is needed to resolve a new lock. Existing locks can
+run offline without consulting the catalog.
+
+#### Sign and pin package publishers
+
+A publisher can sign an existing catalog entry after completing its source
+digest and dependency declarations. Use a dedicated private artifact-signing
+key. Place the printed field in the release table itself, before its
+.dependencies table if it has one.
+
+~~~sh
+tarl keygen artifact-signer --key-id counter-publisher --out counter-publisher.key
+thirsty package-sign vendor/catalog.toml counter 1.2.0 --key-file counter-publisher.key
+~~~
+
+The command prints a TOML signature field and leaves the catalog file in
+place. It verifies the current source bytes against the entry before signing.
+Keep the private key with the publisher. Give consumers the public key over
+a channel they already trust.
+
+Consumers add a [registry.trust] table to their own thirsty.toml file. For
+each package, use its name as the key and the public key file's 64-character
+public_key value as the string value, prefixed with ed25519:. Trust pins come
+from the consumer's manifest. Every selected package needs a pin, including
+transitive dependencies.
+
+Run thirsty lock to generate version 4. A signature binds the package name,
+exact release version, source SHA-256, and dependency constraints. The
+consumer selects the path under its vendor directory. An invalid, missing,
+or unpinned publisher signature stops locking and leaves the previous lock
+in place. Locked execution verifies signatures again from the lock and
+manifest, then checks the source bytes and applies normal TARL authorization.
+Unsigned catalogs continue to use version 3.
+
+#### Fetch signed sources from an HTTPS mirror
+
+Keep the signed catalog and publisher pins in the consumer project. The
+mirror serves package source paths relative to the catalog's directory. For
+a catalog at vendor/catalog.toml with a release source
+counter/1.2.0/main.thirsty, the command below fetches that source from
+https://packages.example.com/thirsty/counter/1.2.0/main.thirsty.
+
+~~~sh
+thirsty package-fetch https://packages.example.com/thirsty
+thirsty lock
+~~~
+
+The consumer selects the HTTPS mirror explicitly. A private mirror can use
+an explicit CA file through the --ca-file option. The fetch command verifies
+the selected publishers before contacting the mirror, then checks all
+downloaded source digests before publishing any file. A response that fails
+validation stops before publication. Existing source files must match the
+signed digest. Each newly published file is atomic, and a retry can reuse
+previously verified files after a storage failure.
+
+Lock creation and locked execution continue to work offline after the fetch.
+Distribution of catalog metadata, publisher registration, and automatic key
+rotation remain separate work.
 
 ### Portable SQLite snapshot queries
 
@@ -2487,6 +2668,36 @@ host, the native value projection records the intrinsic result kind, variant,
 and bounded payload.
 
 
+### Runtime type tests
+
+`value is Type` evaluates one operand and returns a Boolean on the reference
+interpreter and governed Node. A successful test can refine an immutable
+binding, including one declared `Any`. A failed test can remove matching
+alternatives from a known choice. Facts follow the same branches, early
+returns, and short-circuit paths as the other narrowing rules.
+
+```thirsty
+glass label(input: Any) -> String {
+    thirsty (input is String and input != "") {
+        return input + "!"
+    }
+    return "unlabeled"
+}
+```
+
+Supported targets are `Any`, `Bool`, `Bytes`, `Decimal`, `Float`, `Int`, `Range`,
+`String`, `Void`, and declared enums, structs, and interfaces. A type alias can
+resolve to any supported target. An integer satisfies a `Float` test under
+the existing numeric widening rule. Boolean values have their own native
+representation. `Void` tests for `none`. Nominal tests compare the initialized
+declaration identity, including across source imports.
+
+The test leaves writable contracts and the value itself untouched.
+Typed collections, `Result`, `Quenched`, `Callable`, and other generic
+wrappers are outside this test contract. Ordinary evaluation of the operand
+still follows its declared effect bounds and policy. The standalone JS and
+LLVM targets reject this construct.
+
 ### Type narrowing in branches
 
 A check against `none` can narrow a known optional value held by an
@@ -2536,9 +2747,9 @@ their own checking without supplying new facts to the enclosing block.
 
 A compound condition carries only the facts guaranteed on every route to
 the selected branch. A local declaration that shadows the checked name
-has its own type. Mutable variables, `Any`, and repeated reads such as
-`condense cell` keep their existing types. Use an immutable local to capture
-a value from a mutable container before checking it.
+has its own type. Mutable variables and repeated reads such as `condense cell`
+keep their existing types. An absence check alone leaves `Any` gradual. Use
+an immutable local to capture a value from a mutable container before checking it.
 
 Guard facts stay in the current execution scope. A function or initializer
 can run later, when a captured name resolves to a different binding. The
@@ -2993,6 +3204,38 @@ fs.write_bytes_atomic("report.tscgb", report)
 pour frames.decode(fs.read_bytes("report.tscgb"))
 ```
 
+### Positioned binary file reads
+
+`thirst::file_chunks.read(path, offset, max_bytes)` returns immutable
+`Bytes` from a regular file on the reference interpreter and governed Node
+on Windows and Linux. The offset is a zero-based `Int` from zero through
+`9223372036854775807`. The limit is an `Int` from 1 through 1,048,576.
+The host requests at most that many octets from the held file. A read can
+return a shorter chunk. An offset at or beyond EOF returns empty `Bytes`. Each call
+opens the then-current file, so separate reads observe it at their
+respective read times. The hosts charge one execution step per group of up
+to 256 returned bytes.
+
+```thirsty
+import "thirst::file_chunks" as chunks
+
+drink mut position: Int = 0
+drink mut part: Bytes = chunks.read("report.bin", position, 65536)
+refill (length(part) > 0) {
+    position = position + length(part)
+    part = chunks.read("report.bin", position, 65536)
+}
+pour position
+```
+
+The program counts the bytes in a potentially large binary file. Its policy
+requires `import` on `thirst::file_chunks`, `read` on
+`thirst::file_chunks.read:report.bin`, and `write` on `stdout`. The read
+permission applies to every chunk, including the EOF check. Programs may
+call it inside a function that explicitly allows the file's read target.
+The reference host with `--path-guard-root` requires the canonical absolute
+file target. Both hosts use the held-file path rules described above.
+
 Governed Node supports module-scope `struct` and `enum` declarations.
 Constructors can be called directly, through a callable alias, or with
 `new`. An enum variant belongs to its declaration even if another enum
@@ -3097,6 +3340,13 @@ through exported functions, aliases and callbacks. Imported code shares the
 entry program's Node execution limits.
 
 ### Type-check a local module graph
+
+Governed Node builds use checker-resolved annotations when they emit runtime
+contracts. Each imported module instance retains its own nominal type
+identities. A callable's checked effect bound travels with its emitted
+function, including an explicitly empty bound. The checker supplies the typed
+`pour` value, `sip` destination and import binding to the Node emitter. Runtime
+checks still apply the caller's authority and the active TARL policy.
 
 `thirsty check FILE` reads the entry source and its module-scope local
 dependencies as data. It uses the portable source path rules and limits

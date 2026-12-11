@@ -33,6 +33,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LoopControlStmt,
     MatchStmt,
     ModuleHeader,
@@ -129,7 +130,7 @@ try:
 
     __version__ = _version("thirsty-lang")
 except Exception:
-    __version__ = "0.9.13"  # fallback
+    __version__ = "0.9.14"  # fallback
 __all__ = [
     "Token",
     "TokenType",
@@ -139,6 +140,7 @@ __all__ = [
     "ModuleHeader",
     "FunctionDecl",
     "ClassDecl",
+    "IterableFountainDecl",
     "VariableDecl",
     "BinaryOp",
     "UnaryOp",

@@ -1,10 +1,10 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.13**
+- **Canonical bridge manual for Thirsty-Lang 0.9.14**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
-- **Edition:** 2026-12-04
+- **Edition:** 2026-12-11
 
 This edition covers governance by default, the static and mutable type contracts,
 reference execution limits, the installed Node host, TSCG-B text frames and the
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.13 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.14 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.13 wheel configuration packages these namespaces:
+The 0.9.14 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.13 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.14 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.13 Python package build and are not part of its
+are not included in the 0.9.14 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.13 installation.
+Use an isolated environment for the pinned 0.9.14 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.13-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.14-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.13-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.14-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -436,6 +436,9 @@ defining source identity of arbitrary host-injected foreign callables.
 Use `thirsty check main.thirsty` to analyze a portable local source graph.
 Its diagnostics use the declaring module's file and line. The checker uses
 typed exports from each analyzed dependency at the call site.
+Governed Node compilation carries checked annotations and declared effect bounds
+into runtime contracts for each module instance. The emitter also uses checked
+instructions for `pour`, `sip` and imports. TARL still checks each operation at runtime.
 See [type-check a local module graph](GENERAL_PURPOSE_LANGUAGE.md#type-check-a-local-module-graph)
 for a three-file example and the locked option. Governed Node builds and
 artifact verification use the same dependency-aware check. See
@@ -657,6 +660,31 @@ ordinary parameter, with the actual receiver separately bound and included as
 and strings support indexed reads; lists and dictionaries support assignment
 where appropriate. Bounds and invalid index types are checked.
 
+On both the reference and governed Node hosts, declare a fountain generator method with
+`glass* name(...) -> Unfold[T]` and use `yield` to produce an item.
+The method call binds the receiver and checks its arguments. Each
+traversal runs a fresh activation and reads the receiver's live fields.
+Entered cleanup runs on ordinary exit, with the method, caller and
+consumer effect restrictions in force. An `init` method cannot be a
+generator. A method with a governance contract supplies its receiver under
+the explicit receiver name or `this`. Constructors validate supplied arguments
+before field default expressions run. Assigning a value to an annotated field
+checks the annotation. An unset field still starts at `none`.
+
+Use `fountain Name implements Iterable` to make a fountain a loop or comprehension source. Its
+zero-argument `iterate` method supplies an `Unfold`, either by yielding items or by
+returning a producer. The method and receiver restrictions stay active during
+the traversal, including when the returned producer was created elsewhere.
+
+A project can keep a local catalog of versioned source dependencies. Its catalog hashes each release and
+records requirements. `thirsty lock` selects a compatible graph and seals
+it in a v3 lock. Locked programs import packages with `import "pkg::counter" as counter`.
+Use an explicit alias and grant import on the selected file's canonical
+path. For signed catalogs, the project pins Ed25519 publisher keys by package name in its manifest.
+Lockfile v4 verifies each selected release signature and its source digest on both hosts, including
+transitive dependencies. Use thirsty package-fetch with an HTTPS mirror to acquire selected signed
+source bytes before refreshing the lock. See the general-purpose guide for the catalog and manifest format.
+
 The M3.5 checker distinguishes struct/enum constructors from their instances
 using `ConstructorType`. Aliases and collection selections retain that identity;
 known aliases can also resolve nominal instance annotations. Ordinary calls and
@@ -760,11 +788,16 @@ The implementation precedence, lowest to highest, is:
 2. pipe and thirst
 3. `or`
 4. `and`
-5. comparisons
+5. comparisons and `is` type tests
 6. `+` and `-`
 7. `*`, `/`, `%`
 8. arrow, `||`, and `^`
 9. member access, calls, and subscripts
+
+On the reference interpreter and governed Node, `value is Type` checks a
+portable scalar or an initialized enum, struct, or interface. A success
+can narrow an immutable binding before a typed operation. See
+[runtime type tests](GENERAL_PURPOSE_LANGUAGE.md#runtime-type-tests).
 
 In Tier 1, `^` and `||` require Boolean operands. The pipe tokens `|>` and bare
 `|` are both recognized. With a known callable on the right, pipes and `->`
@@ -785,7 +818,7 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.13 standard library registers 17 namespaces:
+The 0.9.14 standard library registers 17 namespaces:
 
 ```text
 thirst::time          thirst::crypto       thirst::reservoir
@@ -813,6 +846,7 @@ Governed mode wraps the functions currently declared in
 | Namespace | Mapped actions |
 |---|---|
 | `thirst::fs` | `read_file`, `read_bytes`, `exists`, `list_dir` as `read`. `write_file`, `write_file_atomic`, `write_bytes_atomic`, `mkdir`, `remove` as `write`. |
+| `thirst::file_chunks` | `read` requires a file-specific `read` grant for each positioned binary read. |
 | `thirst::http` | `get`, `post`, `put`, `delete` as `network` |
 | `thirst::net` | TCP/UDP connect, listen/bind, accept, send, receive, and close as `network` |
 | `thirst::env` | `get`, `all` as `read`; `set` as `write` |
@@ -845,7 +879,7 @@ verification of externally fetched code.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.13 command family. Use each command's `--help` for
+The following is the 0.9.14 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -1710,7 +1744,9 @@ import, file input, atomic publication, and stdout.
 Use `thirst::fs.write_bytes_atomic` to save a frame and `thirst::fs.read_bytes`
 to reopen it on either host. Each file operation requires its own TARL effect
 grant. See [Binary files](GENERAL_PURPOSE_LANGUAGE.md#binary-files) for the
-permissions and a complete example.
+permissions and a complete example. For files larger than one bounded
+window, use [positioned binary file reads](GENERAL_PURPOSE_LANGUAGE.md#positioned-binary-file-reads)
+to process chunks on both hosts.
 
 The minimum frame is 44 bytes. The decoder verifies magic, version, declared
 length, CRC32, and SHA-256. `StreamDecoder` buffers partial input and can
@@ -1952,7 +1988,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.13-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.14-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -1991,7 +2027,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.13 |
+| Term | Meaning in Thirsty-Lang 0.9.14 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -2107,7 +2143,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.13 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.14 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

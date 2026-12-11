@@ -596,6 +596,48 @@ def _same_nominal_declaration(
     return left == right
 
 
+TYPE_TEST_TARGETS = (
+    AnyType,
+    BoolType,
+    BytesType,
+    DecimalType,
+    FloatType,
+    IntType,
+    RangeType,
+    StringType,
+    VoidType,
+    EnumType,
+    StructType,
+    InterfaceType,
+)
+
+
+def narrow_type_test(known: Type, target: Type, truth: bool) -> Type:
+    """Intersect a read type with a proven runtime test or subtract exact matches."""
+    if isinstance(target, AnyType):
+        return known
+    choices = known.alternatives if isinstance(known, ValueChoiceType) else (known,)
+    selected: list[Type] = []
+    for choice in choices:
+        if _same_type(choice, target) or (
+            isinstance(choice, IntType) and isinstance(target, FloatType)
+        ):
+            if truth:
+                selected.append(choice)
+        elif not truth:
+            selected.append(choice)
+        elif (
+            isinstance(choice, AnyType)
+            or (isinstance(choice, FloatType) and isinstance(target, IntType))
+            or not isinstance(choice, TYPE_TEST_TARGETS)
+        ):
+            selected.append(target)
+    if not selected:
+        return known  # The checker does not infer a type from an unreachable path.
+    result = ValueChoiceType(tuple(selected))
+    return result.alternatives[0] if len(result.alternatives) == 1 else result
+
+
 def _same_type(left: Type, right: Type) -> bool:
     """Exact descriptor equivalence, never gradual mutual assignability."""
     if left is right:

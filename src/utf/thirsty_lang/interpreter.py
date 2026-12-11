@@ -57,6 +57,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -87,6 +88,7 @@ from utf.thirsty_lang.ast import (
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -107,6 +109,7 @@ from utf.thirsty_lang.execution import (
 )
 from utf.thirsty_lang.generator_cursor import GeneratorCursor, managed_iteration
 from utf.thirsty_lang.governed_values import NativeValueRegistry
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.module_system import (
     BUILTINS,
     SENSITIVE_STDLIB_CAPABILITIES,
@@ -118,6 +121,7 @@ from utf.thirsty_lang.mutable_contracts import (
     MutableContracts,
     checked_removal,
     checked_setitem,
+    matches_runtime_type,
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
@@ -136,6 +140,7 @@ from utf.thirsty_lang.stdout_audit import (
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
+    TYPE_TEST_TARGETS,
     AnyType,
     BytesType,
     DecimalType,
@@ -383,6 +388,9 @@ class FountainInstance:
         for method in cls_decl.methods:
             self.methods[method.name] = method
 
+    def __repr__(self) -> str:
+        return f"<{self.cls_decl.name} fountain>"
+
     def get_field(self, name: str) -> object:
         if name in self.fields:
             return self.fields[name]
@@ -395,7 +403,7 @@ class FountainInstance:
                     spec[1] for spec in self.cls_decl.fields if spec[0] == name
                 )
                 self.interpreter._accept_container(
-                    value, annotation, self.declaration_env
+                    value, annotation, self.declaration_env, check_scalars=True
                 )
             self.fields[name] = value
         else:
@@ -1180,8 +1188,42 @@ class Interpreter:
         finally:
             self.env = outer
 
+    def _iteration_source(self, value: object) -> object:
+        if not isinstance(value, FountainInstance) or not isinstance(
+            value.cls_decl, IterableFountainDecl
+        ):
+            return value
+
+        from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+        method = require_iterator_method(value.cls_decl)
+        owner = value.interpreter or self
+        bound = owner._bind_fountain_method(value, method)
+
+        def prepare() -> UnfoldValue:
+            producer = owner._invoke(bound)
+            if type(producer) is not UnfoldValue:
+                raise TypeError("Iterable.iterate must return an Unfold")
+
+            def relay(_state):
+                with managed_iteration(producer) as items:
+                    # Do not delegate close through yield from. The manager
+                    # distinguishes ordinary close from terminal abandonment.
+                    for item in items:  # noqa: UP028
+                        yield item
+
+            def open_cursor(check):
+                return GeneratorCursor(relay, owner._bind_callable, check)
+
+            return UnfoldValue(owner._bind_callable(open_cursor))
+
+        # Keep the method and receiver restrictions even when it returns
+        # an Unfold constructed earlier by a less restricted caller.
+        frame = owner._execution_frame(checked_effects(method.effects))
+        return owner._bind_callable(prepare, frames=(*value.execution_frames, frame))()
+
     def _execute_for(self, stmt: ForStmt) -> object:
-        iterable = self._evaluate(stmt.iterable)
+        iterable = self._iteration_source(self._evaluate(stmt.iterable))
         result = None
         with managed_iteration(iterable) as cursor:
             for item in cursor:
@@ -1207,7 +1249,7 @@ class Interpreter:
 
         def evaluate_clause(index: int) -> None:
             clause = clauses[index]
-            iterable = self._evaluate(clause.iterable)
+            iterable = self._iteration_source(self._evaluate(clause.iterable))
             with managed_iteration(iterable) as cursor:
                 for item in cursor:
                     self._execution_domain.checkpoint(step=True)
@@ -1635,10 +1677,18 @@ class Interpreter:
             # Filesystem targets carry a real path in arg 0 — broker them through
             # the path guard so traversal/symlink escapes fail closed (C042).
             is_fs = module_path == "thirst::fs"
+            is_chunk = module_path == FILE_CHUNKS_MODULE
 
-            def guarded(*args, __fn=fn, __name=name, __action=action, __is_fs=is_fs):
+            def guarded(
+                *args,
+                __fn=fn,
+                __name=name,
+                __action=action,
+                __is_fs=is_fs,
+                __is_chunk=is_chunk,
+            ):
                 target_detail = args[0] if args else ""
-                if __is_fs:
+                if __is_fs or __is_chunk:
                     from utf.thirsty_lang.js_input import file_path_string
 
                     target_detail = file_path_string(target_detail)
@@ -1671,7 +1721,7 @@ class Interpreter:
                         )
                     return __fn(*args, confined_path=selected)
 
-                if __is_fs and __name == "read_bytes":
+                if __is_chunk or (__is_fs and __name == "read_bytes"):
 
                     def authorize_input(filename: str) -> None:
                         self._gate_capability(
@@ -1783,7 +1833,9 @@ class Interpreter:
             wrapped[name] = self._bind_callable(guarded)
         return wrapped
 
-    def _import_thirsty_file(self, path: str) -> _SourceNamespace:
+    def _import_thirsty_file(
+        self, path: str, *, package: bool = False
+    ) -> _SourceNamespace:
         """Import a ``.thirsty`` source file under the caller's governance.
 
         Run source on a child interpreter sharing live caller restrictions and
@@ -1799,10 +1851,10 @@ class Interpreter:
         global ``ModuleCache`` to avoid reusing closures under another binding.
         """
         with self._execution_domain.importing_source() as budget:
-            return self._load_thirsty_file(path, budget)
+            return self._load_thirsty_file(path, budget, package=package)
 
     def _load_thirsty_file(
-        self, path: str, budget: SourceImportBudget
+        self, path: str, budget: SourceImportBudget, *, package: bool = False
     ) -> _SourceNamespace:
         from utf.thirsty_lang.checker import check_ast
         from utf.thirsty_lang.lexer import Lexer
@@ -1812,7 +1864,13 @@ class Interpreter:
         source_path = Path(path)
         if not source_path.is_absolute():
             source_path = Path(self.source_directory) / source_path
-        source_path = source_path.resolve()
+        locks = self._active_import_locks()
+        requester = self._import_stack[-1] if self._import_stack else None
+        if not package:
+            source_path = source_path.resolve()
+            for locked in locks:
+                if type(locked) is LockedImports:
+                    locked.check_source_route(requester, source_path)
         name = str(source_path)
         cyclic = source_path in self._import_stack
         expected_digest = None
@@ -1834,6 +1892,10 @@ class Interpreter:
                     raise ImportError("active import locks disagree about source bytes")
                 expected_digest = digest
 
+        if package:
+            if not locks:
+                raise ImportError("Package imports require a verified registry lock")
+            check_inventory(name)
         guarded_name = self._gate_capability(
             "import",
             name,
@@ -1842,14 +1904,13 @@ class Interpreter:
         )
         if cyclic:
             raise ImportError(f"Cyclic file import: {source_path}")
-        if guarded_name is not None:
+        if guarded_name is not None or package:
             source = self._invoke(
                 read_guarded_source, source_path, expected_digest, budget=budget
             )
         else:
             if not source_path.is_file():
                 raise ImportError(f"File not found: {path}")
-            locks = self._active_import_locks()
             if locks:
                 checked_sources = []
                 for locked in locks:
@@ -1915,17 +1976,40 @@ class Interpreter:
         }
         return _SourceNamespace(MappingProxyType(exports))
 
+    def _import_package(self, name: str) -> _SourceNamespace:
+        locks = self._active_import_locks()
+        if not locks:
+            raise ImportError("Package imports require a verified registry lock")
+        requester = self._import_stack[-1] if self._import_stack else None
+        choices = set()
+        for locked in locks:
+            if type(locked) is not LockedImports:
+                raise ImportError("Package imports require a verified registry lock")
+            choices.add(locked.package_source(requester, name))
+        if len(choices) != 1:
+            raise ImportError("Active import locks disagree about the package source")
+        return self._import_thirsty_file(str(choices.pop()), package=True)
+
     def _execute_import(self, stmt: ImportStmt) -> object:
+        from utf.thirsty_lang.package_catalog import PREFIX
+
         try:
             module: object
-            if stmt.module_path.endswith(".thirsty"):
+            if stmt.module_path.startswith(PREFIX):
+                if stmt.alias is None:
+                    raise ImportError("Package imports require an explicit alias")
+                module = self._import_package(stmt.module_path)
+            elif stmt.module_path.endswith(".thirsty"):
                 module = self._import_thirsty_file(stmt.module_path)
             else:
                 self._gate_capability("import", stmt.module_path)
                 for locked in self._active_import_locks():
                     self._invoke(locked.verify_stdlib, stmt.module_path)
                 module = self._invoke(resolve_import, stmt.module_path)
-            module = self._wrap_imported_module_capabilities(stmt.module_path, module)
+            if not isinstance(module, _SourceNamespace):
+                module = self._wrap_imported_module_capabilities(
+                    stmt.module_path, module
+                )
             alias = stmt.alias or stmt.module_path
             self.env.define(alias, module, is_mut=False)
             return module
@@ -2151,6 +2235,28 @@ class Interpreter:
             self.env = previous
         return values
 
+    def _make_generator_value(
+        self,
+        body: Stmt,
+        defining_env: Environment,
+        bindings: dict[str, object],
+        suspensions: set[int],
+        return_type: str | None,
+    ) -> object:
+        from utf.thirsty_lang.generator_execution import generator_body
+
+        def start(check):
+            scope = defining_env.enter_scope()
+            for name, value in bindings.items():
+                scope.define(name, value, is_mut=False)
+            open_body = partial(generator_body, self, body, scope, suspensions)
+            return GeneratorCursor(open_body, self._bind_callable, check)
+
+        open_cursor = self._bind_callable(start)
+        return self._accept_container(
+            UnfoldValue(open_cursor), return_type, defining_env, check_scalars=True
+        )
+
     def _make_closure(
         self,
         params,
@@ -2172,19 +2278,11 @@ class Interpreter:
             args = self._complete_arguments(name, params, defaults, args, def_env)
             self._accept_arguments(params, args, def_env, check_scalars=True)
             if suspensions is not None:
-                from utf.thirsty_lang.generator_execution import generator_body
-
-                def start(check):
-                    scope = def_env.enter_scope()
-                    for (pname, _), value in zip(params, args, strict=True):
-                        scope.define(pname, value, is_mut=False)
-                    open_body = partial(generator_body, self, body, scope, suspensions)
-                    return GeneratorCursor(open_body, self._bind_callable, check)
-
-                open_cursor = self._bind_callable(start)
-
-                return self._accept_container(
-                    UnfoldValue(open_cursor), return_type, def_env, check_scalars=True
+                bindings = {
+                    pname: value for (pname, _), value in zip(params, args, strict=True)
+                }
+                return self._make_generator_value(
+                    body, def_env, bindings, suspensions, return_type
                 )
             old_env = self.env
             self.env = def_env.enter_scope()
@@ -2234,10 +2332,19 @@ class Interpreter:
         return fn
 
     def _execute_class_decl(self, stmt: ClassDecl) -> object:
+        if isinstance(stmt, IterableFountainDecl):
+            from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+            require_iterator_method(stmt)
         declaration_env = self.env
+        field_names = tuple(field[0] for field in stmt.fields)
+        if len(set(field_names)) != len(field_names):
+            raise TypeError("Duplicate fountain field")
         initializers = [method for method in stmt.methods if method.name == "init"]
+        if any(isinstance(method, GeneratorDecl) for method in initializers):
+            raise TypeError("A fountain initializer cannot be a generator")
         native_identity = self._restrictions.native_values.register(
-            stmt, "fountain", stmt.name, tuple(field[0] for field in stmt.fields)
+            stmt, "fountain", stmt.name, field_names
         )
 
         def constructor(*args):
@@ -3363,7 +3470,10 @@ class Interpreter:
         return (True, "allowed", proof)
 
     def _call_user_fn(
-        self, func_decl: FunctionDecl, args: list, this_obj: object = None
+        self,
+        func_decl: FunctionDecl | GovernedFunctionDecl,
+        args: list,
+        this_obj: object = None,
     ) -> object:
         params = list(func_decl.params)
         self._require_parameter_bindings(
@@ -3387,6 +3497,26 @@ class Interpreter:
             (receiver_name, this_obj) if this_obj is not None else None,
         )
         self._accept_arguments(params, args, declaration_env, check_scalars=True)
+        if isinstance(func_decl, GeneratorDecl):
+            from utf.thirsty_lang.generator_support import generator_paths
+
+            bindings = {
+                pname: value for (pname, _), value in zip(params, args, strict=True)
+            }
+            bindings["this"] = this_obj
+            if receiver_name is not None:
+                bindings[receiver_name] = this_obj
+            suspensions = generator_paths(func_decl.body)
+            with _execution_scope(
+                (self._execution_frame(checked_effects(func_decl.effects)),)
+            ):
+                return self._make_generator_value(
+                    func_decl.body,
+                    declaration_env,
+                    bindings,
+                    suspensions,
+                    func_decl.return_type,
+                )
         self.env = declaration_env.enter_scope()
         # Bind the receiver for fountain methods. Two conventions are supported:
         #   * the `this` keyword (no receiver parameter declared), and
@@ -3465,6 +3595,12 @@ class Interpreter:
             ) in (Interpreter._builtin_print, Interpreter._builtin_pour):
                 return self._bind_callable(value)
             return value
+        elif isinstance(expr, TypeTest):
+            value = self._evaluate(expr.value)
+            target = self._container_type(expr.annotation, self.env, check_scalars=True)
+            if not isinstance(target, TYPE_TEST_TARGETS):
+                raise TypeError(f"Unsupported runtime type test: {expr.annotation}")
+            return matches_runtime_type(value, target)
         elif isinstance(expr, BinaryOp):
             return self._evaluate_binary(expr)
         elif isinstance(expr, UnaryOp):
@@ -3691,6 +3827,27 @@ class Interpreter:
             return target.get("value")
         return None
 
+    def _bind_fountain_method(
+        self, obj: FountainInstance, method: FunctionDecl | GovernedFunctionDecl
+    ):
+        owner = obj.interpreter or self
+        parameters = owner._receiver_parameters(method.params)
+        params = method.params[len(method.params) - len(parameters) :]
+        required = len(parameters) - len(method.defaults)
+        return owner._bind_callable(
+            lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
+            frames=obj.execution_frames or (owner._execution_frame(),),
+            parameters=parameters,
+            required=required,
+            signature=partial(
+                owner._callable_signature,
+                params,
+                method.return_type,
+                obj.declaration_env,
+                required,
+            ),
+        )
+
     def _evaluate_member(self, expr: MemberAccess) -> object:
         """obj.member — read a fountain field, bind a method, or index a map."""
         obj = self._evaluate_impl(expr.obj)
@@ -3734,25 +3891,7 @@ class Interpreter:
                 return obj.fields[name]
             method = obj.methods.get(name)
             if method is not None:
-                # Bound method: the instance is bound as `this`, and the call
-                # arguments map to the method's declared params.
-                owner = obj.interpreter or self
-                parameters = owner._receiver_parameters(method.params)
-                params = method.params[len(method.params) - len(parameters) :]
-                required = len(parameters) - len(method.defaults)
-                return owner._bind_callable(
-                    lambda *a: owner._call_user_fn(method, list(a), this_obj=obj),
-                    frames=obj.execution_frames or (owner._execution_frame(),),
-                    parameters=parameters,
-                    required=required,
-                    signature=partial(
-                        owner._callable_signature,
-                        params,
-                        method.return_type,
-                        obj.declaration_env,
-                        required,
-                    ),
-                )
+                return self._bind_fountain_method(obj, method)
             raise NameError(f"'{obj.cls_decl.name}' has no member '{name}'")
         if isinstance(obj, _SourceNamespace):
             return obj.exports.get(name)

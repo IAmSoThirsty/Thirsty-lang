@@ -44,6 +44,7 @@ from utf.thirsty_lang.ast import (
     ImportStmt,
     InterfaceDecl,
     IntLiteral,
+    IterableFountainDecl,
     LambdaExpr,
     LoopControlStmt,
     MatchStmt,
@@ -75,6 +76,7 @@ from utf.thirsty_lang.ast import (
     TimesStmt,
     TokenType,
     TypeAliasDecl,
+    TypeTest,
     UnaryOp,
     VariableDecl,
     WhileStmt,
@@ -89,17 +91,26 @@ from utf.thirsty_lang.effect_bounds import (
     checked_effects,
     intersect_effects,
 )
+from utf.thirsty_lang.effect_instructions import (
+    EffectInstruction,
+    ImportModule,
+    ReadStdin,
+    WriteStdout,
+)
 from utf.thirsty_lang.execution import resolve_execution_mode
 from utf.thirsty_lang.flow_facts import (
     GuardFacts,
+    TypeGuard,
     branch_continuation,
     guard_facts,
     merge_facts,
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
+    TYPE_TEST_TARGETS,
     AnyType,
     BoolType,
     BytesType,
@@ -130,6 +141,7 @@ from utf.thirsty_lang.typesys import (
     VoidType,
     compile_type_alias,
     is_assignable,
+    narrow_type_test,
     type_from_name,
     type_to_string,
     unify,
@@ -254,11 +266,18 @@ class Checker:
         annotation_leaves: dict[tuple[int, str], dict[str, Type]] | None = None,
         alias_annotations: dict[tuple[int, str], Type] | None = None,
         source_imports: dict[int, ModuleType] | None = None,
+        resolved_annotations: dict[tuple[int, str], Type] | None = None,
+        callable_effects: dict[int, EffectBound | None] | None = None,
+        effect_instructions: dict[int, EffectInstruction] | None = None,
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
         self._alias_annotations = alias_annotations
+        self._resolved_annotations = resolved_annotations
+        self._callable_effects = callable_effects
+        self._effect_instructions = effect_instructions
         self._type_aliases: dict[str, TypeAlias] = {}
+        self._type_guards: dict[int, TypeGuard] = {}
         self._alias_declarations: dict[int, TypeAlias | None] = {}
         self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
@@ -316,6 +335,12 @@ class Checker:
         )
 
         self.errors = BoundedDiagnostics()
+        if self._resolved_annotations is not None:
+            self._resolved_annotations.clear()
+        if self._callable_effects is not None:
+            self._callable_effects.clear()
+        if self._effect_instructions is not None:
+            self._effect_instructions.clear()
         try:
             check_ast_bounds(ast)
             return self._check_all(ast)
@@ -628,10 +653,14 @@ class Checker:
                     )
                 )
         elif isinstance(stmt, PourStmt):
-            self._check_effect(stmt, "write", "stdout")
-            self._check_expr(stmt.value)
+            self._check_effect(stmt, *WriteStdout.effect)
+            value_type = self._check_expr(stmt.value)
+            if self._effect_instructions is not None:
+                self._effect_instructions[id(stmt)] = WriteStdout(
+                    stmt.value, value_type
+                )
         elif isinstance(stmt, SipStmt):
-            self._check_effect(stmt, "read", "stdin")
+            self._check_effect(stmt, *ReadStdin.effect)
             if isinstance(stmt.target, Identifier):
                 self._check_assign_stmt(
                     AssignStmt(
@@ -640,6 +669,12 @@ class Checker:
                         span=stmt.span,
                     )
                 )
+                if self._effect_instructions is not None:
+                    target = self.scope.lookup(stmt.target.name)
+                    if target is not None:
+                        self._effect_instructions[id(stmt)] = ReadStdin(
+                            stmt.target, target.get("type", AnyType())
+                        )
             else:
                 self._check_expr(stmt.target)
         elif isinstance(stmt, AssignStmt):
@@ -785,6 +820,8 @@ class Checker:
                 self._annotation_leaves[key] = leaves
             if used_alias and self._alias_annotations is not None:
                 self._alias_annotations[key] = result
+            if self._resolved_annotations is not None and not provisional:
+                self._resolved_annotations[key] = result
             return result
         except UnknownTypeName as exc:
             self.errors.append(make_error("E026", span=node.span, detail=str(exc)))
@@ -880,6 +917,8 @@ class Checker:
         if isinstance(expr, GeneratorExpr):
             item_type = self._check_generator_item_type(expr, return_type)
             bound = checked_effects(expr.effects)
+        if self._callable_effects is not None:
+            self._callable_effects[id(expr)] = bound
         first_default = len(expr.params) - len(expr.defaults)
         signature = FunctionType(
             param_types,
@@ -976,6 +1015,8 @@ class Checker:
             else None
         )
         bound = None if isinstance(stmt, MorphDef) else checked_effects(stmt.effects)
+        if self._callable_effects is not None:
+            self._callable_effects[id(stmt)] = bound
         # Recursive calls use the complete signature, including optional arguments.
         binding_scope.bindings[stmt.name] = {
             "type": FunctionType(
@@ -1009,6 +1050,11 @@ class Checker:
         previous_bound = self._effect_bound
         self._effect_bound = intersect_effects(previous_bound, bound)
         if isinstance(stmt, GovernedFunctionDecl):
+            if (
+                self._resolved_annotations is not None
+                or self._callable_effects is not None
+            ):
+                self._collect_governed_predicate_facts(stmt, ret_type)
             # The exit contract binds result in this environment after the body.
             self.scope.pending_bindings.add("result")
         try:
@@ -1018,6 +1064,31 @@ class Checker:
             self.current_function_return_type = old_return_type
             self._generator_item_type = old_item_type
             self.exit_scope()
+
+    def _collect_governed_predicate_facts(
+        self, stmt: GovernedFunctionDecl, result_type: Type
+    ) -> None:
+        # Predicate values and effects are still admitted at the runtime boundary.
+        # Resolve typed syntax for lowering without turning a runtime verdict
+        # into a new static check or applying predicate facts to the body.
+        previous_errors = self.errors
+        previous_shapes = self._literal_shapes
+        self.errors = []
+        self._literal_shapes = {}
+        self.enter_scope(deferred=True)
+        try:
+            for predicate in (stmt.requires_expr, stmt.invariant_expr):
+                if predicate is not None:
+                    self._check_expr(predicate)
+            if stmt.ensures_expr is not None:
+                self.scope.declare(
+                    "result", {"type": result_type, "is_mut": False, "kind": "result"}
+                )
+                self._check_expr(stmt.ensures_expr)
+        finally:
+            self.exit_scope()
+            self._literal_shapes = previous_shapes
+            self.errors = previous_errors
 
     def _check_parameter_default(self, default: Expr, expected: Type) -> None:
         actual = self._check_expr(default)
@@ -1106,7 +1177,7 @@ class Checker:
                 expr.left, self._check_expr(expr.left), expected
             ):
                 return False
-            yes, no = guard_facts(expr.left)
+            yes, no = self._guard_facts(expr.left)
             with self._under_guard(yes if expr.op == TokenType.AND else no):
                 return self._is_expr_assignable(
                     expr.right, self._check_expr(expr.right), expected
@@ -1129,6 +1200,14 @@ class Checker:
         return valid
 
     def _check_class_decl(self, stmt: ClassDecl):
+        from utf.thirsty_lang.iteration_protocol import require_iterator_method
+
+        iterator_method = None
+        if isinstance(stmt, IterableFountainDecl):
+            try:
+                iterator_method = require_iterator_method(stmt)
+            except ValueError as error:
+                self._unsupported(stmt, str(error))
         already_hoisted = (
             stmt.name in self._hoisted
             and self.scope.bindings.get(stmt.name) is not None
@@ -1143,7 +1222,8 @@ class Checker:
         for field_spec in stmt.fields:
             fname, ftype = field_spec[0], field_spec[1]
             t = self._resolve_type(ftype, stmt) if ftype else AnyType()
-            members.declare(fname, {"type": t, "is_mut": True, "kind": "field"})
+            if not members.declare(fname, {"type": t, "is_mut": True, "kind": "field"}):
+                self.errors.append(make_error("E010", span=stmt.span, name=fname))
             default_expr = field_spec[2] if len(field_spec) > 2 else None
             if default_expr is not None:
                 actual = self._check_expr(default_expr)
@@ -1183,6 +1263,15 @@ class Checker:
                 except ValueError as error:
                     self._unsupported(method, str(error))
             self._check_function_decl(method, member_scope=members)
+            if iterator_method is not None and method is iterator_method:
+                signature = members.bindings[iterator_method.name]["type"]
+                if isinstance(signature, FunctionType) and not isinstance(
+                    signature.return_type, (UnfoldType, AnyType, ErrorType)
+                ):
+                    self._unsupported(method, "Iterable.iterate must return an Unfold")
+
+    def _guard_facts(self, condition: Expr) -> tuple[GuardFacts, GuardFacts]:
+        return guard_facts(condition, type_guards=self._type_guards)
 
     def _flow_assumptions(self, facts: GuardFacts) -> dict[str, dict]:
         assumptions: dict[str, dict] = {}
@@ -1215,6 +1304,9 @@ class Checker:
                             else ValueChoiceType(selected)
                         ),
                     }
+            elif isinstance(kind, TypeGuard):
+                narrowed = narrow_type_test(self._read_type(info), kind.target, truth)
+                assumptions[name] = {**info, "type": narrowed}
             else:
                 results = tuple(
                     item for item in alternatives if not isinstance(item, VoidType)
@@ -1247,7 +1339,7 @@ class Checker:
 
     def _check_if_stmt(self, stmt: IfStmt) -> GuardFacts | None:
         self._check_condition(stmt.condition)
-        yes, no = guard_facts(stmt.condition)
+        yes, no = self._guard_facts(stmt.condition)
         incoming = self._assigned.copy()
         after_then = self._check_block(stmt.then_block, yes)
         then_assigned = self._assigned
@@ -1403,7 +1495,7 @@ class Checker:
 
     def _check_while_stmt(self, stmt: WhileStmt):
         self._check_condition(stmt.condition)
-        yes, _ = guard_facts(stmt.condition)
+        yes, _ = self._guard_facts(stmt.condition)
         with self._isolated_assignments():
             self._check_block(stmt.body, yes)
 
@@ -1412,7 +1504,7 @@ class Checker:
         try:
             self._check_stmt(stmt.initializer)
             self._check_condition(stmt.condition)
-            yes, _ = guard_facts(stmt.condition)
+            yes, _ = self._guard_facts(stmt.condition)
             with self._isolated_assignments():
                 self._check_block(stmt.body, yes)
             # A continue may reach the update before any assignment in the body.
@@ -1466,7 +1558,7 @@ class Checker:
                     facts: GuardFacts = {}
                     if clause.condition is not None:
                         self._check_condition(clause.condition)
-                        facts, _ = guard_facts(clause.condition)
+                        facts, _ = self._guard_facts(clause.condition)
                     with self._under_guard(facts):
                         return check_clause(index + 1)
             finally:
@@ -1662,9 +1754,13 @@ class Checker:
             )
 
     def _check_import_stmt(self, stmt: ImportStmt):
+        from utf.thirsty_lang.package_catalog import PREFIX, is_source_import
+
         alias = stmt.alias or stmt.module_path
         descriptor: Type = AnyType()
-        if self._source_imports is not None and stmt.module_path.endswith(".thirsty"):
+        if stmt.module_path.startswith(PREFIX) and stmt.alias is None:
+            self._unsupported(stmt, "Package imports require an explicit alias")
+        if self._source_imports is not None and is_source_import(stmt.module_path):
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
@@ -1696,6 +1792,15 @@ class Checker:
                     ),
                 },
             )
+        elif stmt.module_path == FILE_CHUNKS_MODULE:
+            descriptor = ModuleType(
+                FILE_CHUNKS_MODULE,
+                {
+                    "read": FunctionType(
+                        [StringType(), IntType(), IntType()], BytesType()
+                    )
+                },
+            )
         elif stmt.module_path == RANGE_MODULE:
             descriptor = ModuleType(
                 RANGE_MODULE,
@@ -1716,6 +1821,10 @@ class Checker:
                         [AnyType(), AnyType()], UnfoldType(), effects=frozenset()
                     )
                 },
+            )
+        if self._effect_instructions is not None:
+            self._effect_instructions[id(stmt)] = ImportModule(
+                stmt.module_path, alias, descriptor
             )
         if not self.scope.declare(
             alias, {"type": descriptor, "is_mut": False, "kind": "module"}
@@ -2341,10 +2450,34 @@ class Checker:
                 self.errors.append(Diagnostic("E011", msg, expr.span, "error"))
                 return ErrorType()
             return self._read_type(info)
+        elif isinstance(expr, TypeTest):
+            self._check_expr(expr.value)
+            before = len(self.errors)
+            target = self._resolve_type(expr.annotation, expr)
+            if len(self.errors) != before:
+                return ErrorType()
+            if not isinstance(target, TYPE_TEST_TARGETS):
+                self.errors.append(
+                    make_error(
+                        "E026",
+                        span=expr.span,
+                        detail=f"Type test requires a scalar or a declared nominal type, got {target}",
+                    )
+                )
+                return ErrorType()
+            declaration = (
+                target.declaration_id
+                if isinstance(target, (EnumType, InterfaceType, StructType))
+                else None
+            )
+            self._type_guards[id(expr)] = TypeGuard(
+                (type(target), id(declaration)), target
+            )
+            return BoolType()
         elif isinstance(expr, BinaryOp):
             left_type = self._check_expr(expr.left)
             if expr.op in (TokenType.AND, TokenType.OR):
-                yes, no = guard_facts(expr.left)
+                yes, no = self._guard_facts(expr.left)
                 with self._under_guard(yes if expr.op == TokenType.AND else no):
                     return unify(left_type, self._check_expr(expr.right))
             right_type = self._check_expr(expr.right)
@@ -2408,7 +2541,7 @@ class Checker:
             )
         elif isinstance(expr, GuardExpr):
             self._check_condition(expr.condition)
-            yes, _ = guard_facts(expr.condition)
+            yes, _ = self._guard_facts(expr.condition)
             with self._isolated_assignments(), self._under_guard(yes):
                 value_type = self._check_expr(expr.expr)
             if isinstance(expr.condition, BoolLiteral):

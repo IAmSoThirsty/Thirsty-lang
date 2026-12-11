@@ -162,7 +162,8 @@ logical_and      = logical_not { "and" logical_not } ;
 logical_not      = { "not" } comparison ;
 
 comparison       = additive
-                   { ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) additive } ;
+                   { ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) additive
+                   | "is" type_name } ;
 
 additive         = multiplicative { ( "+" | "-" ) multiplicative } ;
 multiplicative   = high_combine { ( "*" | "/" | "%" ) high_combine } ;
@@ -237,7 +238,7 @@ literal.
 | 3 | `or` | left |
 | 4 | `and` | left |
 | between 4 and 5 | prefix `not` | right/prefix |
-| 5 | `==`, `!=`, `<`, `>`, `<=`, `>=` | left, one shared level |
+| 5 | `==`, `!=`, `<`, `>`, `<=`, `>=`, `is` | left, one shared level |
 | 6 | `+`, `-` | left |
 | 7 | `*`, `/`, `%` | left |
 | 8 | `->`, `||`, `^` | left |
@@ -246,7 +247,10 @@ literal.
 
 This table mirrors `Parser._precedence_map()`. In particular, equality and
 ordering comparisons share a level, `and` binds more tightly than `or`, and
-`not a == b` means `not (a == b)`.
+`not a == b` means `not (a == b)`. The contextual infix `is` must
+follow the tested expression on its final source line. It remains an
+identifier in declarations, calls at the start of a statement, and member
+names. The right-hand side uses the regular type-name grammar.
 
 ---
 

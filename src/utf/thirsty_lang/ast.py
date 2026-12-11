@@ -79,6 +79,12 @@ class BinaryOp(Expr):
 
 
 @dataclass
+class TypeTest(Expr):
+    value: Expr
+    annotation: str
+
+
+@dataclass
 class UnaryOp(Expr):
     operand: Expr
     op: TokenType  # NOT or MINUS
@@ -486,6 +492,11 @@ class ClassDecl(Stmt):
     name: str
     methods: list
     fields: list = field(default_factory=list)
+
+
+@dataclass
+class IterableFountainDecl(ClassDecl):
+    """A fountain explicitly implementing guest iteration."""
 
 
 @dataclass

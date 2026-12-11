@@ -10,7 +10,12 @@ from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
 from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
-from utf.thirsty_lang.js_input import READ_TARGETS
+from utf.thirsty_lang.js_input import (
+    FILE_CHUNK_BYTES_PER_STEP,
+    FILE_CHUNK_MAX_OFFSET,
+    FILE_CHUNKS_MODULE,
+    READ_TARGETS,
+)
 from utf.thirsty_lang.js_path import PATH_MODULE, PATH_RUNTIME
 from utf.thirsty_lang.js_time import TIME_RUNTIME
 from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
@@ -197,7 +202,7 @@ function __member(value, name, loc) {
     }
   }
   const nominal = __nominalValues.get(value);
-  if (nominal?.record) {
+/*__FOUNTAIN_MEMBER__*/  if (nominal?.record) {
     if (!nominal.record.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
     return nominal.record.get(name);
   }
@@ -686,6 +691,35 @@ function __importStdlib(module) {
   return __stdlib.get(module)();
 }
 """
+)
+
+
+FILE_CHUNK_RUNTIME = (
+    f"\nconst __fileChunkMaxOffset = {FILE_CHUNK_MAX_OFFSET}n;\n"
+    f"const __fileChunkStep = {FILE_CHUNK_BYTES_PER_STEP};\n"
+    + r"""
+function __fileChunks() {
+  return new Map([['read', __stdlibFunction((path, offset, limit) => {
+    __inputPath(path);
+    if (typeof offset !== 'bigint' || offset < 0n || offset > __fileChunkMaxOffset) {
+      throw new RangeError('File chunk offset is outside the supported Int range');
+    }
+    if (typeof limit !== 'bigint' || limit < 1n || limit > BigInt(__inputLimit)) {
+      throw new RangeError('File chunk limit must be an Int from 1 to 1048576');
+    }
+    const hex = __readInput('read-file-chunk', {value: path, offset: String(offset), limit: Number(limit)});
+    if (hex.length > 2 * Number(limit)) __failTerminal('File chunk exceeds its requested read limit');
+    const buffer = Buffer.from(hex, 'hex');
+    const bytes = new Array(buffer.length);
+    for (let index = 0; index < buffer.length; index++) {
+      if (index % __fileChunkStep === 0) __step('binary file chunk');
+      bytes[index] = BigInt(buffer[index]);
+    }
+    return __immutable('bytes', bytes);
+  }, 3)]]);
+}
+"""
+    + f"__stdlib.set({json.dumps(FILE_CHUNKS_MODULE)}, __fileChunks);\n"
 )
 
 

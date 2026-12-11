@@ -59,7 +59,8 @@ def test_reviewed_inventory_covers_the_shipped_registry():
     file_effects = SENSITIVE_STDLIB_CAPABILITIES["thirst::fs"]
     assert file_effects["read_bytes"] == "read"
     assert file_effects["write_bytes_atomic"] == "write"
-    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 46
+    assert SENSITIVE_STDLIB_CAPABILITIES["thirst::file_chunks"] == {"read": "read"}
+    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 47
     assert all(
         isinstance(names, frozenset) for names in NO_AMBIENT_STDLIB_EXPORTS.values()
     )
