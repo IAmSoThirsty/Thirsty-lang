@@ -106,6 +106,29 @@ artifacts. Rebuild an older artifact to get the specific stop diagnostic in
 programs that read data. Shield launches use a separate supervisor and reject
 this flag.
 
+## Cumulative file input budget
+
+Ordinary runs on the reference and governed Node hosts share a 16 MiB allowance
+across `fs.read_file`, `fs.read_bytes`, and `file_chunks.read`. Set it with
+`--max-file-input-bytes N` on `thirsty run`, `thirsty repl` or `thirsty run-js`.
+Reference embeddings can set `ExecutionLimits(max_file_input_bytes=N)`. The
+value must be a nonnegative signed 64-bit integer.
+
+TARL still authorizes each read. The host charges raw bytes, including bytes
+read for a request that later fails its per-call limit or UTF-8 decoding.
+With no allowance left, the next admitted payload read stops before opening
+the file. A read that needs more than the remaining allowance consumes at
+most one extra byte to detect overflow and delivers no partial payload. A
+budget stop ends the run even inside guest recovery. Each new run starts
+with a fresh allowance.
+
+Source imports, directory metadata, stdin, and file writes retain their own
+controls. Reference calls, cascades, and joined interpreters share the same
+file input allowance. The verified Node launcher supplies a single allowance
+to its broker processes, including for existing artifacts. Rebuild an older
+artifact to display the specific file input stop reason. Shield launches
+use their own read grants and reject this option.
+
 ## Cumulative stdin budget
 
 An ordinary run starts with 1,048,576 bytes of input allowance. Use

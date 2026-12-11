@@ -15,6 +15,7 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 from time import monotonic_ns
 from typing import BinaryIO, TextIO
@@ -66,7 +67,6 @@ from utf.thirsty_lang.js_input import (
     file_chunk_limit,
     file_parts,
     list_canonical_directory,
-    read_file,
     read_file_bytes,
     read_file_chunk,
     read_limit,
@@ -93,9 +93,13 @@ from utf.thirsty_lang.js_stdlib import (
 from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.node_file_output import (
     BUDGET_ENV,
+    FILE_INPUT_STOP_STATUS,
     FILE_OUTPUT_STOP_STATUS,
+    NodeFileInputBudgetError,
+    NodeFileInputBudgetExceeded,
     NodeFileOutputBudgetError,
     NodeFileOutputBudgetExceeded,
+    read_node_file_input,
     reserve_file_output,
 )
 from utf.thirsty_lang.proof_obligations import derive_context_schema
@@ -798,12 +802,25 @@ def _serve(
         elif op in READ_TARGETS:
             try:
                 data: str | bool | list[str]
-                if op == "read-file":
-                    data = text_input(read_file(parts, limit, root=input_root))
-                elif op == "read-bytes":
-                    data = read_file_bytes(parts, limit, root=input_root).hex()
-                elif op == READ_FILE_CHUNK:
-                    data = read_file_chunk(parts, offset, limit, root=input_root).hex()
+                if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
+                    if budget_path is None and "THIRSTY_JS_PYTHON" in os.environ:
+                        raise NodeFileInputBudgetError("Node file input budget unavailable")
+                    payload_reader = (
+                        partial(read_node_file_input, budget_path)
+                        if budget_path is not None else None
+                    )
+                    if op == READ_FILE_CHUNK:
+                        raw_payload = read_file_chunk(
+                            parts, offset, limit, root=input_root, payload_reader=payload_reader
+                        )
+                    else:
+                        raw_payload = read_file_bytes(
+                            parts, limit, root=input_root, payload_reader=payload_reader
+                        )
+                    data = (
+                        text_input(raw_payload.decode("utf-8"))
+                        if op == "read-file" else raw_payload.hex()
+                    )
                 elif op == "read-env":
                     data = text_input(os.environ.get(env_key, fallback))
                 elif op == "file-exists":
@@ -811,6 +828,11 @@ def _serve(
                 else:
                     data = list_canonical_directory(metadata_path, bounded=True)
                 output = json.dumps(data, ensure_ascii=True).encode("ascii")
+            except NodeFileInputBudgetExceeded:
+                return FILE_INPUT_STOP_STATUS
+            except NodeFileInputBudgetError as error:
+                print(str(error), file=stderr)
+                return 1
             except (OSError, ValueError):
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED

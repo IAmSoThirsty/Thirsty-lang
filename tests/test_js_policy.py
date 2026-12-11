@@ -289,11 +289,12 @@ def test_invalid_json_has_no_private_reply(operation, value):
         assert "Invalid governed Node JSON operation" in diagnostic
 
 
-def test_admitted_file_error_is_recoverable_but_its_details_stay_private(monkeypatch):
-    def unavailable(parts, limit):
-        raise FileNotFoundError("must not disclose the host path")
-
-    monkeypatch.setattr("utf.thirsty_lang.js_policy.read_file", unavailable)
+def test_admitted_file_error_is_recoverable_but_its_details_stay_private(
+    tmp_path, monkeypatch
+):
+    target = tmp_path / "absent.txt"
+    assert not target.exists()
+    monkeypatch.chdir(tmp_path)
     request = dict(
         envelope("when true => ALLOW", "read-file"), value="absent.txt", limit=64
     )
@@ -342,10 +343,10 @@ def test_read_requires_separate_import_and_exact_read_grants(monkeypatch):
         :2
     ] == (1, b"")
 
-    def must_not_open(*args):
+    def must_not_open(*args, **kwargs):
         pytest.fail("denied or invalid file request reached native open")
 
-    monkeypatch.setattr("utf.thirsty_lang.js_policy.read_file", must_not_open)
+    monkeypatch.setattr("utf.thirsty_lang.js_policy.read_file_bytes", must_not_open)
     request = dict(
         envelope(
             'when action == "import" and target == "thirst::fs" => ALLOW', "read-file"

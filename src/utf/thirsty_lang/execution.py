@@ -1,6 +1,6 @@
 """Shared execution defaults; source semantics cannot grant host authority."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
@@ -17,6 +17,7 @@ class ExecutionError(RuntimeError):
     """Host execution control failure, outside guest exception handling."""
 
 
+FILE_INPUT_LIMIT_ERROR = "file input byte limit exceeded"
 FILE_OUTPUT_LIMIT_ERROR = "file output byte limit exceeded"
 
 
@@ -52,13 +53,19 @@ class ExecutionLimits:
     max_stdin_bytes: int = 1_048_576
     max_comprehension_entries: int = MAX_SEQUENCE_RESULT_UNITS
     max_file_output_bytes: int = 16_777_216
+    max_file_input_bytes: int = 16_777_216
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
             value = getattr(self, name)
             if type(value) is not int or value <= 0:
                 raise ValueError(f"{name} must be a positive Int")
-        for name in ("max_stdout_bytes", "max_stdin_bytes", "max_file_output_bytes"):
+        for name in (
+            "max_stdout_bytes",
+            "max_stdin_bytes",
+            "max_file_input_bytes",
+            "max_file_output_bytes",
+        ):
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value < 2**63:
                 raise ValueError(f"{name} must be a nonnegative signed 64-bit Int")
@@ -90,6 +97,7 @@ class _ExecutionRun:
         self.call_depth = 0
         self.stdout_bytes = 0
         self.stdin_bytes = 0
+        self.file_input_bytes = 0
         self.file_output_bytes = 0
         self.source_imports = SourceImportBudget()
         self.max_comprehension_entries = MAX_SEQUENCE_RESULT_UNITS
@@ -97,6 +105,7 @@ class _ExecutionRun:
         self.max_call_depth: int | None = None
         self.max_stdout_bytes: int | None = None
         self.max_stdin_bytes: int | None = None
+        self.max_file_input_bytes: int | None = None
         self.max_file_output_bytes: int | None = None
         self.deadline: float | None = None
         self.reason: str | None = None
@@ -148,6 +157,10 @@ class _ExecutionRun:
                 if self.max_stdin_bytes is not None:
                     stdin_limit = min(self.max_stdin_bytes, stdin_limit)
                 self.max_stdin_bytes = stdin_limit
+                file_input_limit = limits.max_file_input_bytes
+                if self.max_file_input_bytes is not None:
+                    file_input_limit = min(self.max_file_input_bytes, file_input_limit)
+                self.max_file_input_bytes = file_input_limit
                 file_output_limit = limits.max_file_output_bytes
                 if self.max_file_output_bytes is not None:
                     file_output_limit = min(
@@ -183,6 +196,11 @@ class _ExecutionRun:
                     and self.file_output_bytes > self.max_file_output_bytes
                 ):
                     self.reason = FILE_OUTPUT_LIMIT_ERROR
+                elif (
+                    self.max_file_input_bytes is not None
+                    and self.file_input_bytes > self.max_file_input_bytes
+                ):
+                    self.reason = FILE_INPUT_LIMIT_ERROR
             self.check()
 
     def check_stdout(self, size: int, *, reserve: bool = False) -> None:
@@ -233,6 +251,29 @@ class _ExecutionRun:
 def execution_diagnostic_token() -> object | None:
     run = _CURRENT_RUN.get()
     return run.diagnostic_token if run is not None else None
+
+
+def read_file_payload(read: Callable[[int], bytes], size: int) -> bytes:
+    """Read within the active run's cumulative budget before exposing any payload."""
+    run = _CURRENT_RUN.get()
+    if run is None:
+        return read(size)
+    with _STATE_LOCK:
+        run.check()
+        assert run.max_file_input_bytes is not None
+        remaining = run.max_file_input_bytes - run.file_input_bytes
+        if remaining == 0:
+            run.stop(FILE_INPUT_LIMIT_ERROR)
+            run.check()
+    # The run has one owner. A cancellation may arrive while the read is in flight.
+    data = read(remaining + 1 if size < 0 else min(size, remaining + 1))
+    with _STATE_LOCK:
+        run.check()
+        if len(data) > remaining:
+            run.stop(FILE_INPUT_LIMIT_ERROR)
+            run.check()
+        run.file_input_bytes += len(data)
+    return data
 
 
 def checkpoint_execution(*, step: bool = False) -> None:

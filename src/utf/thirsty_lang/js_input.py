@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager, ExitStack, contextmanager
 from pathlib import Path
 from typing import BinaryIO
 
-from utf.thirsty_lang.execution import checkpoint_execution
+from utf.thirsty_lang.execution import checkpoint_execution, read_file_payload
 from utf.thirsty_lang.source_limits import SourceImportBudget
 
 INPUT_LIMIT = 1_048_576
@@ -379,7 +379,7 @@ def _check_input_spelling(fd: int, expected: Path) -> None:
 
 @contextmanager
 def _open_input_file(
-    parts: tuple[str, ...], *, root: Path | None = None
+    parts: tuple[str, ...], *, root: Path | None = None, buffering: int = -1
 ) -> Iterator[BinaryIO]:
     if sys.platform == "linux":
         open_file = _open_linux
@@ -392,7 +392,7 @@ def _open_input_file(
             raise ValueError("Input must be a regular file")
         if root is not None:
             _check_input_spelling(fd, root.joinpath(*parts))
-        with os.fdopen(fd, "rb", closefd=False) as stream:
+        with os.fdopen(fd, "rb", buffering=buffering, closefd=False) as stream:
             yield stream
 
 
@@ -406,12 +406,12 @@ def _canonical_parts(path: str) -> tuple[Path, tuple[str, ...]]:
     return candidate, parts
 
 
-def open_canonical_input(path: str) -> AbstractContextManager[BinaryIO]:
+def open_canonical_input(path: str, *, buffering: int = -1) -> AbstractContextManager[BinaryIO]:
     """Open the selected name with no-follow traversal from the filesystem anchor."""
     candidate, parts = _canonical_parts(path)
     if not parts:
         raise ValueError("Expected a canonical absolute file path")
-    return _open_input_file(parts, root=Path(candidate.anchor))
+    return _open_input_file(parts, root=Path(candidate.anchor), buffering=buffering)
 
 
 def canonical_exists(path: str) -> bool:
@@ -470,36 +470,64 @@ def list_canonical_directory(path: str, *, bounded: bool = False) -> list[str]:
     raise ValueError("Held filesystem metadata is unavailable on this host")
 
 
+def read_file_up_to(stream: BinaryIO, size: int) -> bytes:
+    """Read through short reads without over-allocating or reading ahead."""
+    data = bytearray()
+    while len(data) < size:
+        checkpoint_execution()
+        segment = stream.read(min(size - len(data), 65_536))
+        if not segment:
+            break
+        data.extend(segment)
+    return bytes(data)
+
+
+FilePayloadReader = Callable[[Callable[[int], bytes], int], bytes]
+
+
 def read_file_bytes(
     parts: tuple[str, ...],
     limit: int,
     *,
     root: Path | None = None,
     source_budget: SourceImportBudget | None = None,
+    payload_reader: FilePayloadReader | None = None,
 ) -> bytes:
-    with _open_input_file(parts, root=root) as stream:
-        data = (
-            stream.read(limit + 1)
-            if source_budget is None
-            else source_budget.read(stream, limit)
-        )
+    def read(size: int) -> bytes:
+        if payload_reader is not None:
+            with _open_input_file(parts, root=root, buffering=0) as stream:
+                return read_file_up_to(stream, size)
+        with _open_input_file(parts, root=root) as stream:
+            if source_budget is not None:
+                return source_budget.read(stream, limit)
+            return stream.read(size)
+
+    data = read(limit + 1) if payload_reader is None else payload_reader(read, limit + 1)
     if len(data) > limit:
         raise ValueError("File input exceeds max_bytes")
     return data
 
 
 def read_file_chunk(
-    parts: tuple[str, ...], offset: int, limit: int, *, root: Path
+    parts: tuple[str, ...],
+    offset: int,
+    limit: int,
+    *,
+    root: Path,
+    payload_reader: FilePayloadReader | None = None,
 ) -> bytes:
     """Read at most limit bytes from the authorized, held regular file."""
-    with _open_input_file(parts, root=root) as stream:
-        fd = stream.fileno()
-        available = os.fstat(fd).st_size - offset
-        if available <= 0:
-            return b""
-        os.lseek(fd, offset, os.SEEK_SET)
-        # Use the held descriptor directly so a small window cannot read ahead.
-        return os.read(fd, min(limit, available))
+    def read(size: int) -> bytes:
+        with _open_input_file(parts, root=root) as stream:
+            fd = stream.fileno()
+            available = os.fstat(fd).st_size - offset
+            if available <= 0:
+                return b""
+            os.lseek(fd, offset, os.SEEK_SET)
+            # Use the held descriptor directly so a small window cannot read ahead.
+            return os.read(fd, min(size, available))
+
+    return read(limit) if payload_reader is None else payload_reader(read, limit)
 
 
 def read_chunk(
@@ -517,7 +545,7 @@ def read_chunk(
     if authorize_path is not None:
         authorize_path(str(root.joinpath(*parts)))
     checkpoint_execution()
-    data = read_file_chunk(parts, offset, limit, root=root)
+    data = read_file_chunk(parts, offset, limit, root=root, payload_reader=read_file_payload)
     for _ in range(0, len(data), FILE_CHUNK_BYTES_PER_STEP):
         checkpoint_execution(step=True)
     checkpoint_execution()
@@ -540,4 +568,4 @@ def read_bytes(
     root = Path.cwd()
     if authorize_path is not None:
         authorize_path(str(root.joinpath(*parts)))
-    return read_file_bytes(parts, limit, root=root)
+    return read_file_bytes(parts, limit, root=root, payload_reader=read_file_payload)

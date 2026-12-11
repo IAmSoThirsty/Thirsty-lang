@@ -354,6 +354,7 @@ def _make_reservoir_module() -> dict:
 
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
+    from utf.thirsty_lang.execution import read_file_payload
     from utf.thirsty_lang.file_output import (
         create_canonical_directories,
         remove_canonical_entry,
@@ -367,6 +368,7 @@ def _make_fs_module() -> dict:
         list_canonical_directory,
         open_canonical_input,
         read_bytes,
+        read_file_up_to,
     )
 
     def read_file(
@@ -378,13 +380,16 @@ def _make_fs_module() -> dict:
             type(max_bytes) is not int or not 0 <= max_bytes <= 64 * 1024 * 1024
         ):
             raise ValueError("max_bytes must be an integer from 0 to 67108864")
-        reader = (
-            open_canonical_input(confined_path)
-            if confined_path is not None
-            else open(path, "rb")
-        )
-        with reader as f:
-            data = f.read() if max_bytes is None else f.read(max_bytes + 1)
+        def read(size: int) -> bytes:
+            reader = (
+                open_canonical_input(confined_path, buffering=0)
+                if confined_path is not None
+                else open(path, "rb", buffering=0)
+            )
+            with reader as stream:
+                return stream.read() if size < 0 else read_file_up_to(stream, size)
+
+        data = read_file_payload(read, -1 if max_bytes is None else max_bytes + 1)
         if max_bytes is not None and len(data) > max_bytes:
             raise ValueError("read_file input exceeds max_bytes")
         return data.decode("utf-8")

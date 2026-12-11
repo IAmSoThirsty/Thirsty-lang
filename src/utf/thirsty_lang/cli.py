@@ -190,6 +190,11 @@ def _add_execution_limit_options(parser, *, node=False):
         help="Maximum bytes of guest stdin per run (default: 1048576)",
     )
     parser.add_argument(
+        "--max-file-input-bytes",
+        type=int,
+        help="Maximum guest file bytes read per run (default: 16777216)",
+    )
+    parser.add_argument(
         "--max-file-output-bytes",
         type=int,
         help="Maximum guest file payload bytes per run (default: 16777216)",
@@ -211,6 +216,7 @@ def _execution_limits(args):
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_file_input_bytes",
             "max_file_output_bytes",
         )
         if (value := getattr(args, name, None)) is not None
@@ -1089,6 +1095,7 @@ result
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_file_input_bytes",
                 "max_file_output_bytes",
                 "policy",
                 "context_schema",
@@ -1163,6 +1170,7 @@ result
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_file_input_bytes",
             "max_file_output_bytes",
         ):
             if getattr(args, name, None) is not None:
@@ -1884,6 +1892,7 @@ def cmd_run_js(args):
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_file_input_bytes",
                 "max_file_output_bytes",
             )
         ):
