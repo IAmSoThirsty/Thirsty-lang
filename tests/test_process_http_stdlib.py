@@ -162,7 +162,7 @@ def test_process_creation_flags_are_platform_guarded(
         return 0x12345678
 
     def launch(command, **kwargs):
-        launches.append((command, kwargs["creationflags"]))
+        launches.append((command, kwargs["creationflags"], kwargs["start_new_session"]))
         # Stop before platform-specific pipe handling or launching a real child.
         raise LaunchCaptured
 
@@ -175,7 +175,8 @@ def test_process_creation_flags_are_platform_guarded(
         with pytest.raises(LaunchCaptured):
             ms.STDLIB_MODULES["thirst::process"]()["run"](["python", "-V"])
 
-    assert launches == [(["python", "-V"], expected_flags)]
+    actual_flags = expected_flags | 0x4 if platform == "win32" else expected_flags
+    assert launches == [(["python", "-V"], actual_flags, platform != "win32")]
 
 
 def test_process_argv_is_literal_and_output_is_real():
@@ -246,8 +247,111 @@ def test_process_timeout_and_output_overflow_reap_direct_child(monkeypatch):
     assert process["run"]([sys.executable, "-c", "pass"], 10, 0) == ""
 
 
+@pytest.fixture
+def process_descendant(tmp_path):
+    ready = tmp_path / "descendant-ready"
+    release = tmp_path / "descendant-release"
+    completed = tmp_path / "descendant-completed"
+    source = (
+        "from pathlib import Path\n"
+        "import sys, time\n"
+        "ready, release, completed = map(Path, sys.argv[1:])\n"
+        "deadline = time.monotonic() + 30\n"
+        "ready.touch(exist_ok=False)\n"
+        "while time.monotonic() < deadline:\n"
+        "    if release.exists():\n"
+        "        completed.touch(exist_ok=False)\n"
+        "        break\n"
+        "    time.sleep(0.01)\n"
+    )
+    yield source, ready, release, completed
+    release.touch()
+
+
+def _assert_descendant_cannot_continue(release, completed):
+    release.touch()
+    deadline = time.monotonic() + 0.5
+    while time.monotonic() < deadline and not completed.exists():
+        time.sleep(0.01)
+    assert not completed.exists()
+
+
+@pytest.mark.parametrize("outcome", ["success", "nonzero status", "overflow"])
+def test_process_cleanup_stops_descendant_after_leader_exits(
+    process_descendant, outcome
+):
+    descendant, ready, release, completed = process_descendant
+    source = (
+        "from pathlib import Path\n"
+        "import subprocess, sys, time\n"
+        f"subprocess.Popen([sys.executable, '-I', '-B', '-c', {descendant!r}, *sys.argv[1:]])\n"
+        "deadline = time.monotonic() + 8\n"
+        "while not Path(sys.argv[1]).exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+        "assert Path(sys.argv[1]).exists()\n"
+        f"print({'x' * 128 if outcome == 'overflow' else 'result'!r}, flush=True)\n"
+        f"raise SystemExit({7 if outcome == 'nonzero status' else 0})\n"
+    )
+    argv = [
+        sys.executable,
+        "-I",
+        "-B",
+        "-c",
+        source,
+        str(ready),
+        str(release),
+        str(completed),
+    ]
+    run = ms.STDLIB_MODULES["thirst::process"]()["run"]
+    if outcome == "nonzero status":
+        with pytest.raises(subprocess.CalledProcessError) as stopped:
+            run(argv, 10, 32)
+        assert stopped.value.returncode == 7
+        assert stopped.value.output == ("result" + os.linesep).encode()
+    elif outcome == "overflow":
+        with pytest.raises(ValueError, match="output exceeds"):
+            run(argv, 10, 32)
+    else:
+        assert run(argv, 10, 32) == "result\n"
+    assert ready.exists()
+    _assert_descendant_cannot_continue(release, completed)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows Job Object assignment")
+def test_process_stays_suspended_when_job_assignment_fails(tmp_path, monkeypatch):
+    launched = tmp_path / "launched"
+    processes = []
+    launch = subprocess.Popen
+
+    def track(*args, **kwargs):
+        child = launch(*args, **kwargs)
+        processes.append(child)
+        return child
+
+    def refuse_assignment(pid):
+        assert processes[0].pid == pid
+        deadline = time.monotonic() + 0.5
+        while time.monotonic() < deadline and not launched.exists():
+            time.sleep(0.01)
+        assert not launched.exists(), "the executable ran before the job was assigned"
+        raise OSError("job assignment refused")
+
+    monkeypatch.setattr(subprocess, "Popen", track)
+    monkeypatch.setattr(ms.process_lifecycle, "assign_windows_job", refuse_assignment)
+    source = "from pathlib import Path; import sys; Path(sys.argv[1]).touch()"
+    with pytest.raises(OSError, match="job assignment refused"):
+        ms.STDLIB_MODULES["thirst::process"]()["run"](
+            [sys.executable, "-I", "-B", "-c", source, str(launched)]
+        )
+    assert len(processes) == 1
+    assert processes[0].returncode is not None
+    assert not launched.exists()
+
+
 @pytest.mark.parametrize("reason", ["cancelled", "deadline exceeded"])
-def test_governed_process_stops_and_reaps_real_child(tmp_path, monkeypatch, reason):
+def test_governed_process_stop_terminates_family(
+    process_descendant, monkeypatch, reason
+):
     from pathlib import Path
 
     from utf.tarl.core import PolicyParser
@@ -257,18 +361,11 @@ def test_governed_process_stops_and_reaps_real_child(tmp_path, monkeypatch, reas
     from utf.thirsty_lang.lexer import Lexer
     from utf.thirsty_lang.parser import Parser
 
-    ready = tmp_path / "ready"
-    release = tmp_path / "release"
-    completed = tmp_path / "completed"
+    descendant, ready, release, completed = process_descendant
     child_source = (
-        "from pathlib import Path\n"
-        "import sys, time\n"
-        "ready, release, completed = map(Path, sys.argv[1:])\n"
-        "deadline = time.monotonic() + 25\n"
-        "ready.touch(exist_ok=False)\n"
-        "while not release.exists() and time.monotonic() < deadline:\n"
-        "    time.sleep(0.01)\n"
-        "completed.touch(exist_ok=False)\n"
+        "import subprocess, sys\n"
+        f"subprocess.run([sys.executable, '-I', '-B', '-c', {descendant!r}, *sys.argv[1:]], "
+        "check=True)\n"
     )
     argv = [
         Path(sys.executable).as_posix(),
@@ -324,7 +421,11 @@ def test_governed_process_stops_and_reaps_real_child(tmp_path, monkeypatch, reas
     worker.start()
     try:
         ready_deadline = time.monotonic() + 7
-        while not ready.exists() and worker.is_alive() and time.monotonic() < ready_deadline:
+        while (
+            not ready.exists()
+            and worker.is_alive()
+            and time.monotonic() < ready_deadline
+        ):
             time.sleep(0.005)
         assert ready.exists(), outcomes
         assert len(children) == 1
@@ -332,12 +433,14 @@ def test_governed_process_stops_and_reaps_real_child(tmp_path, monkeypatch, reas
         if reason == "cancelled":
             assert interpreter.cancel() is True
         worker.join(8 if reason == "deadline exceeded" else 3)
-        assert not worker.is_alive(), "the interpreter is still waiting for the stopped child"
+        assert not worker.is_alive(), (
+            "the interpreter is still waiting for the stopped child"
+        )
         assert len(outcomes) == 1
         assert isinstance(outcomes[0], ExecutionStopped)
         assert outcomes[0].reason == reason
         assert children[0].returncode is not None
-        assert not completed.exists()
+        _assert_descendant_cannot_continue(release, completed)
         assert interpreter.cancel() is False
         assert interpreter.interpret(Parser(Lexer("42").lex()).parse()) == 42
     finally:

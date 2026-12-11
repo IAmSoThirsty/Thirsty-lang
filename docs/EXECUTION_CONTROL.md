@@ -476,9 +476,13 @@ second module header also requires a cleared session.
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.
 - The reference `thirst::process.run` adapter checks logical cancellation and
-  the run deadline before spawning and while polling child output. It keeps
-  the execution active until direct-child cleanup runs. Descendant processes
-  require a separate containment boundary.
+  the run deadline before spawning and while polling child output. It uses a
+  private Job Object on Windows and a new process group on POSIX. Windows starts
+  the executable suspended and resumes it only after successful job assignment.
+  POSIX observes the group leader's exit without reaping it first. Every outcome
+  terminates the owned job or signals the process group before reaping the direct
+  child. Processes outside the group and aggregate resource quotas require a
+  separate isolation boundary.
 - Foreign callbacks and blocking I/O are cooperative boundaries. Cancellation
   does not terminate arbitrary Python, interrupt every OS call, or stop work
   independently created by a host callback.

@@ -19,6 +19,7 @@ from utf.thirsty_lang import (
     decimal_statistics,
     decimal_value,
     grapheme_tools,
+    process_lifecycle,
     text_tools,
     time_tools,
 )
@@ -729,10 +730,24 @@ def _make_process_module() -> dict:
             )
         command = [executable, *argv[1:]]
         deadline = time.monotonic() + timeout
+        output = bytearray()
+
+        def remaining_time() -> float:
+            checkpoint_execution()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(
+                    command[:1], timeout, output=bytes(output)
+                )
+            return remaining
+
+        windows = sys.platform == "win32"
         creation_flags = 0
         if sys.platform == "win32":
-            creation_flags = subprocess.CREATE_NO_WINDOW
-        checkpoint_execution()
+            creation_flags = (
+                subprocess.CREATE_NO_WINDOW | process_lifecycle.WINDOWS_CREATE_SUSPENDED
+            )
+        remaining_time()
         process = subprocess.Popen(
             command,
             shell=False,
@@ -741,21 +756,18 @@ def _make_process_module() -> dict:
             stderr=subprocess.STDOUT,
             bufsize=0,
             creationflags=creation_flags,
+            start_new_session=not windows,
         )
-        output = bytearray()
         pipe = process.stdout
-        if pipe is None:
-            process.kill()
-            process.wait()
-            raise RuntimeError("Process output pipe unavailable")
+        close_job = None
         try:
+            if pipe is None:
+                raise RuntimeError("Process output pipe unavailable")
+            if sys.platform == "win32":
+                close_job = process_lifecycle.assign_windows_job(process.pid)
+                process_lifecycle.resume_windows_child(process.pid, remaining_time)
             while True:
-                checkpoint_execution()
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(
-                        command[:1], timeout, output=bytes(output)
-                    )
+                remaining_time()
                 eof = False
                 available = available_bytes(pipe)
                 if available:
@@ -769,32 +781,44 @@ def _make_process_module() -> dict:
                     if chunk:
                         continue
                     eof = True
-                returncode = process.poll()
-                if returncode is not None:
+                exited = (
+                    process.poll() is not None
+                    if sys.platform == "win32"
+                    else process_lifecycle.posix_child_exited(process.pid)
+                )
+                if exited:
                     # Once the launched process exits and available bytes are
                     # drained, do not wait on inherited descendant pipe handles.
                     if not eof and available_bytes(pipe):
                         continue
                     break
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    raise subprocess.TimeoutExpired(
-                        command[:1], timeout, output=bytes(output)
-                    )
-                time.sleep(min(0.005, remaining))
-            checkpoint_execution()
-            if returncode:
-                raise subprocess.CalledProcessError(
-                    returncode, command[:1], output=bytes(output)
-                )
-            return output.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+                time.sleep(min(0.005, remaining_time()))
         finally:
             try:
-                if process.poll() is None:
-                    process.kill()
-                process.wait(timeout=1)
+                if sys.platform == "win32":
+                    job_closed = False
+                    try:
+                        if close_job is not None:
+                            close_job()
+                            job_closed = True
+                    finally:
+                        if not job_closed and process.poll() is None:
+                            process.kill()
+                else:
+                    # Signal the group before wait() can release the leader's PID.
+                    process_lifecycle.terminate_posix_group(process.pid)
             finally:
-                pipe.close()
+                try:
+                    returncode = process.wait(timeout=1)
+                finally:
+                    if pipe is not None:
+                        pipe.close()
+        checkpoint_execution()
+        if returncode:
+            raise subprocess.CalledProcessError(
+                returncode, command[:1], output=bytes(output)
+            )
+        return output.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
 
     def exit(code: int = 0) -> None:
         if type(code) is not int:
