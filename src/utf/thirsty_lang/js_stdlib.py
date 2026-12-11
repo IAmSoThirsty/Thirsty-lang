@@ -32,12 +32,14 @@ from utf.thirsty_lang.text_tools import (
     WHITE_SPACE,
 )
 from utf.thirsty_lang.time_tools import TIME_MODULE
+from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
 NODE_MODULES = (
     DECIMAL_MODULE,
     STATISTICS_MODULE,
     TIME_MODULE,
+    TIMEZONE_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,
     CASING_MODULE,

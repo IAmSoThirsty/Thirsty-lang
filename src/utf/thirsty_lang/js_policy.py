@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
@@ -26,9 +28,10 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
-from utf.thirsty_lang import casing_tools, csv_codec, grapheme_tools
+from utf.thirsty_lang import casing_tools, csv_codec, grapheme_tools, timezone_tools
 from utf.thirsty_lang._casing_data import UNICODE_VERSION as CASING_VERSION
 from utf.thirsty_lang._grapheme_data import UNICODE_VERSION
+from utf.thirsty_lang._timezone_data import TZDB_SHA256, TZDB_VERSION
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.crypto_tools import (
     RANDOM_TARGET_PREFIX,
@@ -134,7 +137,13 @@ _CASING_OPERATIONS = {
     casing_tools.LOWER_OP: casing_tools.lower,
     casing_tools.UPPER_OP: casing_tools.upper,
 }
+_TZ_INSTANT_OPERATIONS: dict[str, Callable[[int, str], str | int]] = {
+    timezone_tools.FORMAT_OP: timezone_tools.format_local,
+    timezone_tools.OFFSET_OP: timezone_tools.offset_seconds,
+}
+_TZ_OPERATIONS = {*_TZ_INSTANT_OPERATIONS, timezone_tools.RESOLVE_OP}
 _DATA_IMPORTS = {
+    **dict.fromkeys(_TZ_OPERATIONS, timezone_tools.MODULE),
     **dict.fromkeys(_CASING_OPERATIONS, casing_tools.MODULE),
     **dict.fromkeys(_GRAPHEME_OPERATIONS, grapheme_tools.MODULE),
     CRYPTO_COMPUTE: CRYPTO_MODULE,
@@ -370,6 +379,10 @@ def _serve(
                 keys.add("form")
             elif op in _CASING_OPERATIONS:
                 keys.update({"locale", "casing_version"})
+            elif op in _TZ_OPERATIONS:
+                keys.update({"zone", "tzdb_version", "tzdb_sha256"})
+                if op == timezone_tools.RESOLVE_OP:
+                    keys.add("occurrence")
             elif op in _GRAPHEME_OPERATIONS:
                 keys.add("grapheme_version")
             elif op == "json-parse-checked":
@@ -702,6 +715,31 @@ def _serve(
                 output = json.dumps(segments, ensure_ascii=True).encode("ascii")
             except (TypeError, ValueError) as error:
                 print(f"Grapheme operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _TZ_OPERATIONS:
+            if (
+                request["tzdb_version"] != TZDB_VERSION
+                or request["tzdb_sha256"] != TZDB_SHA256
+            ):
+                print("Incompatible bundled IANA time zone data", file=stderr)
+                return 1
+            try:
+                value = request["value"]
+                if op == timezone_tools.RESOLVE_OP:
+                    zone_result: str | int = timezone_tools.resolve_local(
+                        value, request["zone"], request["occurrence"]
+                    )
+                else:
+                    if (
+                        type(value) is not str
+                        or len(value) > 19
+                        or not re.fullmatch(r"0|-?[1-9][0-9]*", value)
+                    ):
+                        raise ValueError("Expected a Unix-microsecond integer")
+                    zone_result = _TZ_INSTANT_OPERATIONS[op](int(value), request["zone"])
+                output = json.dumps(str(zone_result), ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(f"Time zone operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _CASING_OPERATIONS:
             if request["casing_version"] != CASING_VERSION:

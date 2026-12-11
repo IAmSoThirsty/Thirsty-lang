@@ -626,8 +626,9 @@ separately authorized file target.
 Both hosts support proleptic Gregorian dates and exact Unix-microsecond
 conversion for explicit UTC and fixed-offset timestamps. Pure calendar
 calculations require import permission. Live clock adapters use distinct
-TARL read targets for UTC text and epoch milliseconds. Time zone database
-support and deterministic replay of live inputs remain separate work.
+TARL read targets for UTC text and epoch milliseconds. [Named IANA zones](GENERAL_PURPOSE_LANGUAGE.md#named-iana-time-zones) now use an offline 2026f
+snapshot on both hosts with explicit repeated-time selection and rejection
+of skipped times. Deterministic replay of live inputs remains open.
 
 [Lazy integer ranges](GENERAL_PURPOSE_LANGUAGE.md#lazy-integer-ranges) add
 a replayable iterator source for loops and both comprehension forms on the

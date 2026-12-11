@@ -154,6 +154,7 @@ from utf.thirsty_lang.invocation_instructions import (
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
+from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
 from utf.thirsty_lang.typesys import (
     MAX_POSITIONAL_TUPLE_ITEMS,
     TYPE_TEST_TARGETS,
@@ -2076,6 +2077,23 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == TIMEZONE_MODULE:
+            descriptor = ModuleType(
+                TIMEZONE_MODULE,
+                {
+                    "format_local": FunctionType(
+                        [IntType(), StringType()], StringType(), effects=frozenset()
+                    ),
+                    "offset_seconds": FunctionType(
+                        [IntType(), StringType()], IntType(), effects=frozenset()
+                    ),
+                    "resolve_local": FunctionType(
+                        [StringType(), StringType(), StringType()],
+                        IntType(),
+                        effects=frozenset(),
+                    ),
+                },
+            )
         elif stmt.module_path == CASING_MODULE:
             descriptor = ModuleType(
                 CASING_MODULE,

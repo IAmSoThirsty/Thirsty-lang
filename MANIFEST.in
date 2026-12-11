@@ -1,3 +1,5 @@
 recursive-include tests/fixtures *
 include output/pdf/Thirsty-Lang-UTF-101.pdf
 include scripts/build_casing_tables.py
+include scripts/build_timezone_data.py
+include src/utf/thirsty_lang/_tzdb.zip

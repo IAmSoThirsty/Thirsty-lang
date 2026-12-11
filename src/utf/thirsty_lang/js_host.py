@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Literal, cast
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import js_casing
+from utf.thirsty_lang import js_casing, js_timezone
 from utf.thirsty_lang.execution import FILE_OUTPUT_LIMIT_ERROR, ExecutionLimits
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
 from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
@@ -498,6 +498,7 @@ def host_prelude(
     crypto: bool = False,
     graphemes: bool = False,
     casing: bool = False,
+    timezones: bool = False,
     statistics: bool = False,
     callables: bool = False,
     interfaces: bool = False,
@@ -574,6 +575,8 @@ def host_prelude(
         .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
         .replace("/*__CASING_REPLY__*/", js_casing.REPLY_OPS if casing else "")
         .replace("/*__CASING_TYPES__*/", js_casing.REPLY_TYPES if casing else "")
+        .replace("/*__TIMEZONE_REPLY__*/", js_timezone.REPLY_OPS if timezones else "")
+        .replace("/*__TIMEZONE_TYPES__*/", js_timezone.REPLY_TYPES if timezones else "")
         .replace(
             "/*__CSV_REPLY__*/",
             "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
@@ -700,6 +703,7 @@ def host_prelude(
         + (CSV_RUNTIME if csv else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (js_casing.RUNTIME if casing else "")
+        + (js_timezone.RUNTIME if timezones else "")
         + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
@@ -1086,7 +1090,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1129,7 +1133,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;

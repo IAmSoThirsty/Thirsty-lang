@@ -2222,6 +2222,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
+    from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
     from utf.thirsty_lang.typesys import (
         BytesType,
         PositionalTupleType,
@@ -2370,6 +2371,7 @@ def _transpile_to_js(
             csv=CSV_MODULE in imported_paths,
             graphemes=GRAPHEME_MODULE in imported_paths,
             casing=CASING_MODULE in imported_paths,
+            timezones=TIMEZONE_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,

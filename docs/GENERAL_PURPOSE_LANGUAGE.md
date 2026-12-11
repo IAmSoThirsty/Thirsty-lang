@@ -3210,6 +3210,37 @@ for `thirst::time.now` and `thirst::time.epoch_ms`. Passing a clock
 function through an alias or an imported module retains its pure-scope
 restrictions. The reference host retains its existing `sleep` operation.
 
+
+### Named IANA time zones
+
+Use `thirst::timezone` for exact conversion with the bundled IANA 2026f
+snapshot. Both the reference host and governed Node use the same 598 zone
+names and aliases, including historical UTC offsets.
+
+```thirsty
+import "thirst::timezone" as zone
+
+drink instant = zone.resolve_local("2024-11-03T01:30:00", "America/New_York", "later")
+pour zone.format_local(instant, "America/New_York")
+pour zone.offset_seconds(instant, "America/New_York")
+```
+
+`resolve_local(text, zone, occurrence)` accepts a local timestamp without an
+offset, with up to six fractional digits. It returns an Int of Unix
+microseconds. Use `"reject"`, `"earlier"`, or `"later"` to select the
+occurrence of a repeated wall time. A skipped wall time produces a data
+error for every selection. `format_local(instant, zone)` returns a local
+timestamp with six fractional digits and a numeric UTC offset. Historical
+offsets can include seconds. `offset_seconds(instant, zone)` returns
+the signed offset as an Int.
+
+The policy must allow importing `thirst::timezone`. These operations
+use the bundled data offline and can run under an empty effect bound.
+They use the language's Unix-microsecond timeline for years 0001 through
+9999. The archive is generated with `scripts/build_timezone_data.py`
+from the hash-pinned [Python tzdata 2026.6 wheel](https://pypi.org/project/tzdata/2026.6/).
+
+
 ### Exact decimal arithmetic
 
 Import `thirst::decimal` to work with immutable `Decimal` values on the
