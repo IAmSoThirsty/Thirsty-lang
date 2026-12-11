@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
 from types import MappingProxyType
-from typing import Any
+from typing import Any, Literal
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
@@ -145,6 +145,7 @@ from utf.thirsty_lang.typesys import (
     BytesType,
     DecimalType,
     EnumType,
+    FountainType,
     FunctionType,
     GenericType,
     InterfaceType,
@@ -254,6 +255,7 @@ class _SourceNamespace:
     """A local module's export snapshot, with identity per import instance."""
 
     exports: MappingProxyType[str, object]
+    fountain_exports: frozenset[str]
 
     def __getitem__(self, name: object) -> object:
         if type(name) is not str:
@@ -310,11 +312,23 @@ class Environment:
         self.contracts: dict[str, tuple[MutableContracts, Type]] = {}
         self.pending_nominals: dict[str, Stmt] = {}
         self.type_aliases: dict[str, TypeAlias | None] = {}
+        self.source_origins: dict[str, Literal["namespace", "fountain", "member"]] = {}
 
-    def define(self, name: str, value: object, is_mut: bool = False):
+    def define(
+        self,
+        name: str,
+        value: object,
+        is_mut: bool = False,
+        *,
+        source_origin: Literal["namespace", "fountain", "member"] | None = None,
+    ):
         self.contracts.pop(name, None)
         self.vars[name] = value
         self.mutable[name] = is_mut
+        if source_origin is None:
+            self.source_origins.pop(name, None)
+        else:
+            self.source_origins[name] = source_origin
 
     def get(self, name: str) -> object:
         if name in self.vars:
@@ -340,9 +354,19 @@ class Environment:
     def has(self, name: str) -> bool:
         return name in self.vars or bool(self.parent and self.parent.has(name))
 
+    def source_origin(
+        self, name: str
+    ) -> Literal["namespace", "fountain", "member"] | None:
+        if name in self.vars:
+            return self.source_origins.get(name)
+        return self.parent.source_origin(name) if self.parent else None
+
     def annotation_binding(self, name: str, *, contract_only: bool = False) -> object:
         pending = self.pending_nominals.get(name)
         if pending is not None:
+            if isinstance(pending, ClassDecl):
+                # Contracts may identify a declaration before its value exists.
+                return pending
             if contract_only and not (
                 isinstance(pending, InterfaceDecl)
                 or (isinstance(pending, EnumDecl) and pending.payloads)
@@ -350,7 +374,12 @@ class Environment:
                 return None
             raise TypeError(f"Nominal type '{name}' has not been initialized")
         if name in self.vars:
-            return self.vars[name]
+            value = self.vars[name]
+            if self.mutable.get(name) and Interpreter._fountain_type(value) is not None:
+                raise TypeError(
+                    f"'{name}' is mutable. Use an immutable constructor alias in a type annotation"
+                )
+            return value
         return (
             self.parent.annotation_binding(name, contract_only=contract_only)
             if self.parent
@@ -839,7 +868,9 @@ class Interpreter:
                 self.env.pending_nominals.update(
                     (stmt.name, stmt)
                     for stmt in ast.stmts
-                    if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
+                    if isinstance(
+                        stmt, (EnumDecl, StructDecl, InterfaceDecl, ClassDecl)
+                    )
                 )
                 result = self._execute_module_statements(ast.stmts)
         except ReturnException as e:
@@ -889,7 +920,7 @@ class Interpreter:
                     if isinstance(result, (ReturnException, SpillageException)):
                         break
                     if declarations and isinstance(
-                        stmt, (EnumDecl, StructDecl, InterfaceDecl)
+                        stmt, (EnumDecl, StructDecl, InterfaceDecl, ClassDecl)
                     ):
                         descriptor = self._annotation_leaf(stmt.name, environment)
                         if descriptor is not None:
@@ -1069,7 +1100,26 @@ class Interpreter:
         )
         if expected is not None and stmt.init_expr is not None:
             self._restrictions.mutable_contracts.bind(((value, expected),))
-        self.env.define(stmt.name, value, is_mut=stmt.is_mut)
+        source_origin: Literal["namespace", "fountain", "member"] | None = None
+        if stmt.var_type is None and not stmt.is_mut:
+            init = stmt.init_expr
+            if isinstance(init, Identifier):
+                source_origin = self.env.source_origin(init.name)
+            elif (
+                isinstance(init, MemberAccess)
+                and isinstance(init.obj, Identifier)
+                and self.env.source_origin(init.obj.name) == "namespace"
+            ):
+                namespace = self.env.get(init.obj.name)
+                assert type(namespace) is _SourceNamespace
+                source_origin = (
+                    "fountain"
+                    if init.member in namespace.fountain_exports
+                    else "member"
+                )
+        self.env.define(
+            stmt.name, value, is_mut=stmt.is_mut, source_origin=source_origin
+        )
         if expected is not None and stmt.is_mut:
             self.env.contracts[stmt.name] = (
                 self._restrictions.mutable_contracts,
@@ -1974,7 +2024,10 @@ class Interpreter:
             for name, value in child.env.vars.items()
             if name not in baseline
         }
-        return _SourceNamespace(MappingProxyType(exports))
+        fountains = frozenset(
+            name for name in exports if child.env.source_origin(name) == "fountain"
+        )
+        return _SourceNamespace(MappingProxyType(exports), fountains)
 
     def _import_package(self, name: str) -> _SourceNamespace:
         locks = self._active_import_locks()
@@ -2011,7 +2064,13 @@ class Interpreter:
                     stmt.module_path, module
                 )
             alias = stmt.alias or stmt.module_path
-            self.env.define(alias, module, is_mut=False)
+            self.env.define(
+                alias,
+                module,
+                source_origin="namespace"
+                if isinstance(module, _SourceNamespace)
+                else None,
+            )
             return module
         except (GovernanceViolation, ExecutionError):
             # A denied effect during imported-module execution is a governance
@@ -2045,19 +2104,31 @@ class Interpreter:
     @staticmethod
     def _annotation_leaf(name: str, environment: Environment) -> Type | None:
         binding = environment.annotation_binding(name)
+        imported_member = environment.source_origin(name) == "member"
         layout = Interpreter._enum_layout(binding)
         if layout is not None:
             return EnumType(layout.name, declaration_id=layout)
         interface = Interpreter._interface_type(binding)
         if interface is not None:
             return interface
+        fountain = Interpreter._fountain_type(binding)
+        if fountain is not None and not imported_member:
+            return fountain
         declaration = getattr(binding, "_thirsty_struct_declaration", None)
         if isinstance(declaration, StructDecl):
             return StructType(declaration.name, declaration_id=declaration)
         if isinstance(binding, type) and issubclass(binding, Enum):
             return EnumType(binding.__name__, declaration_id=binding)
         builtin = TYPE_NAME_MAP.get(name.capitalize())
-        return builtin() if builtin else None
+        if builtin is not None:
+            return builtin()
+        if imported_member:
+            if fountain is not None:
+                raise TypeError(
+                    f"'{name}' does not name an immutable imported fountain"
+                )
+            raise TypeError(f"'{name}' does not name an imported nominal type")
+        return None
 
     @staticmethod
     def _container_type(
@@ -2083,6 +2154,7 @@ class Interpreter:
             "callable",
         )
         container = base in containers
+        imported_member = environment.source_origin(annotation) == "member"
         if opening and not (container or root_alias):
             return None
         if not (
@@ -2090,12 +2162,15 @@ class Interpreter:
             or container
             or base in ("bytes", "decimal", "range")
             or check_scalars
+            or imported_member
         ):
             binding = environment.annotation_binding(annotation, contract_only=True)
             layout = Interpreter._enum_layout(binding)
             if layout is not None:
                 return EnumType(layout.name, declaration_id=layout)
-            return Interpreter._interface_type(binding)
+            return Interpreter._interface_type(binding) or Interpreter._fountain_type(
+                binding
+            )
         if len(annotation) > 4096 or annotation.count("[") > 64:
             raise TypeError("mutable contract annotation limit exceeded")
 
@@ -2115,7 +2190,14 @@ class Interpreter:
             or (root_alias and record_field)
             or isinstance(
                 descriptor,
-                (BytesType, DecimalType, RangeType, FunctionType, InterfaceType),
+                (
+                    BytesType,
+                    DecimalType,
+                    RangeType,
+                    FunctionType,
+                    InterfaceType,
+                    FountainType,
+                ),
             )
             or (
                 isinstance(descriptor, EnumType)
@@ -2123,6 +2205,17 @@ class Interpreter:
             )
         ):
             return descriptor
+        return None
+
+    @staticmethod
+    def _fountain_type(binding: object) -> FountainType | None:
+        declaration = (
+            vars(binding).get("_thirsty_fountain_declaration")
+            if type(binding) is PythonFunction
+            else binding
+        )
+        if isinstance(declaration, ClassDecl):
+            return FountainType(declaration.name, declaration)
         return None
 
     @staticmethod
@@ -2413,7 +2506,9 @@ class Interpreter:
         bound = self._bind_callable(
             constructor, parameters=parameters, required=required, signature=signature
         )
-        self.env.define(stmt.name, bound, is_mut=False)
+        vars(bound)["_thirsty_fountain_declaration"] = stmt
+        self.env.define(stmt.name, bound, source_origin="fountain")
+        self.env.pending_nominals.pop(stmt.name, None)
         return bound
 
     def _execute_payload_enum(self, stmt: EnumDecl) -> object:

@@ -4,10 +4,12 @@ import json
 
 import pytest
 
-from utf.thirsty_lang.cli import _check_source, _transpile_to_js
+from utf.thirsty_lang.checker import Checker
+from utf.thirsty_lang.cli import _check_source, _parse_source, _transpile_to_js
 from utf.thirsty_lang.governed_values import NATIVE_MARKER, NATIVE_PROFILE
 from utf.thirsty_lang.interpreter import Interpreter
 from utf.thirsty_lang.js_governed import decode_governed_snapshot
+from utf.thirsty_lang.js_modules import check_source_types, compile_source_closure
 
 from .test_function_effect_bounds import compile_program, run_both
 from .test_js_source_modules import build, policy_file, run, write
@@ -240,3 +242,226 @@ def test_governed_node_validates_the_fountain_native_witness():
     ):
         with pytest.raises(ValueError, match="Invalid governed native"):
             decode_governed_snapshot(json.dumps({"this": invalid}))
+
+
+_NAMED_FOUNTAINS = """fountain Cell { value: Int = 7 }
+fountain Other { value: Int = 7 }
+type Slot = Cell
+drink Maker = Cell
+drink mut failures: Int = 0
+drink mut entered: Int = 0
+glass build() -> Maker { return new Cell() }
+glass foreign() -> Any { return new Other() }
+glass bad_return() -> Cell { return foreign() }
+glass accept(item: Slot) -> Cell {
+    entered = entered + 1
+    return item
+}
+drink callback: Callable[Cell, Cell] = accept
+drink mut cell: Cell = callback(build())
+drink slots: Reservoir[Cell] = [cell]
+drink alias: Any = slots
+spillage { cell = foreign() } error { failures = failures + 1 }
+spillage { alias[0] = foreign() } error { failures = failures + 1 }
+spillage { callback(foreign()) } error { failures = failures + 1 }
+spillage { bad_return() } error { failures = failures + 1 }
+pour [cell.value, slots[0].value, entered, failures]
+"""
+
+
+def test_named_fountains_guard_annotations_and_writes_on_both_hosts(tmp_path):
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, _NAMED_FOUNTAINS, ALLOW_OUTPUT + DENY),
+        output="[7, 7, 1, 4]\n",
+    )
+
+
+def test_shadowed_fountain_contracts_use_the_lexical_declaration(tmp_path):
+    text = """fountain Cell { value: Int = 7 }
+glass inner(outer: Any) -> Int {
+    fountain Cell { value: Int = 9 }
+    glass take(item: Cell) -> Int { return item.value }
+    drink mut rejected = 0
+    spillage { take(outer) } error { rejected = 1 }
+    return take(new Cell()) + rejected
+}
+pour inner(new Cell())
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, text, ALLOW_OUTPUT + DENY),
+        output="10\n",
+    )
+
+
+def test_imported_fountain_alias_keeps_the_defining_module_identity(tmp_path):
+    for file in ("first.thirsty", "second.thirsty"):
+        write(
+            tmp_path / file,
+            "fountain Cell { value: Int = 3 }\n"
+            "glass make() -> Cell { return new Cell() }\n"
+            'drink Label = "untyped"\n',
+        )
+    text = """import "first.thirsty" as first
+import "second.thirsty" as second
+drink established = first
+drink ImportedCell = established.Cell
+drink LocalCell = ImportedCell
+drink OtherCell = second.Cell
+drink Int = first.Label
+drink number: Int = 0
+glass accept(item: LocalCell) -> Int { return item.value }
+glass foreign() -> Any { return second.make() }
+drink mut rejected = 0
+spillage { accept(foreign()) } error { rejected = 1 }
+drink mut chosen = first
+drink erased: Any = second
+chosen = erased
+drink snapshot = chosen
+drink actual: OtherCell = snapshot.Cell()
+pour [accept(first.make()), rejected, actual.value + number]
+"""
+    entry, artifact, policy = compile_program(tmp_path, text)
+    run_both(tmp_path, entry, artifact, policy, output="[3, 1, 3]\n")
+    denied = write(tmp_path / "deny-import.tarl", DENY)
+    run(tmp_path / "project", entry, denied, code=2, output="", error="first.thirsty")
+
+
+@pytest.mark.parametrize(
+    ("export", "expected_error"),
+    [
+        ("drink Value = 3", "does not name an imported nominal type"),
+        (
+            "fountain Cell {}\ndrink mut slot = Cell\ndrink Value = slot",
+            "does not name an immutable imported fountain",
+        ),
+    ],
+)
+def test_reference_requires_an_imported_annotation_to_name_a_type(
+    tmp_path, export, expected_error
+):
+    module = write(tmp_path / "values.thirsty", export + "\n")
+    entry = write(
+        tmp_path / "main.thirsty",
+        'import "values.thirsty" as values\n'
+        "drink Alias = values.Value\n"
+        "drink member: Alias = 3\n"
+        "pour member\n",
+    )
+    run(
+        tmp_path / "project",
+        entry,
+        policy_file(tmp_path, module),
+        code=1,
+        output="",
+        error=f"'Alias' {expected_error}",
+    )
+
+
+def test_imported_nominal_aliases_preserve_other_constructor_types(tmp_path):
+    write(
+        tmp_path / "models.thirsty",
+        """struct Row { value: Int }
+enum Notice { Ready(value: Int) }
+interface Action { apply(value: Int) -> Int }
+glass add(value: Int) -> Int { return value + 1 }
+""",
+    )
+    text = """import "models.thirsty" as models
+drink LocalRow = models.Row
+drink LocalNotice = models.Notice
+drink LocalAction = models.Action
+drink row: LocalRow = models.Row(4)
+drink notice: LocalNotice = models.Notice.Ready(11)
+drink action: LocalAction = models.Action(models.add)
+pour row.value
+pour action.apply(5)
+"""
+    run_both(tmp_path, *compile_program(tmp_path, text), output="4\n6\n")
+
+
+@pytest.mark.parametrize(
+    ("text", "diagnostic"),
+    [
+        (
+            "fountain First {}\nfountain Second {}\n"
+            "glass bad() -> First { return new Second() }",
+            "E023",
+        ),
+        (
+            "fountain Cell {}\ndrink cell = new Cell()\ndrink same: cell",
+            "names an instance",
+        ),
+        (
+            "fountain Cell {}\ndrink mut Maker = Cell\ndrink item: Maker",
+            "is mutable",
+        ),
+    ],
+)
+def test_fountain_annotations_reject_other_declarations_instances_and_mutable_aliases(
+    text, diagnostic
+):
+    program, parse_issues, _ = _parse_source(text)
+    assert not parse_issues
+    failures = Checker().check_all(program)
+    assert any(diagnostic in issue.format() for issue in failures)
+
+
+def test_constructors_loaded_from_mutable_storage_remain_dynamic(tmp_path):
+    source = """fountain First { value: Int = 1 }
+fountain Second { value: Int = 2 }
+drink mut holder = First
+holder = Second
+drink snapshot = holder
+drink factories = [First]
+factories[0] = Second
+drink direct: Second = new holder()
+drink copied: Second = snapshot()
+drink indexed: Second = factories[0]()
+pour [direct.value, copied.value, indexed.value]
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source, ALLOW_OUTPUT + DENY),
+        output="[2, 2, 2]\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "bindings",
+    [
+        "drink mut holder = First\nholder = Second\ndrink Snapshot = holder",
+        "drink factories = [First]\nfactories[0] = Second\ndrink Snapshot = factories[0]",
+    ],
+)
+def test_mutable_storage_does_not_supply_an_annotation_identity(bindings):
+    text = (
+        "fountain First {}\nfountain Second {}\n"
+        + bindings
+        + "\ndrink value: Snapshot = new First()\n"
+    )
+    program, parse_issues, _ = _parse_source(text)
+    assert not parse_issues
+    errors = Checker().check_all(program)
+    assert any("unknown type name 'Snapshot'" in issue.format() for issue in errors)
+
+
+def test_mutable_namespace_snapshots_do_not_supply_annotation_identity(tmp_path):
+    for file in ("first.thirsty", "second.thirsty"):
+        write(tmp_path / file, "fountain Cell {}\n")
+    text = """import "first.thirsty" as first
+import "second.thirsty" as second
+drink mut chosen = first
+drink erased: Any = second
+chosen = erased
+drink snapshot = chosen
+drink Alias = snapshot.Cell
+drink field: Alias = first.Cell()
+"""
+    entry = write(tmp_path / "entry.thirsty", text)
+    program, parse_errors, _ = _parse_source(text)
+    assert not parse_errors
+    _, modules = compile_source_closure(entry, program, _parse_source)
+    with pytest.raises(ValueError, match="unknown type name 'Alias'"):
+        check_source_types(modules)

@@ -664,6 +664,11 @@ drink values = [10, 20, 30]
 values[1] = account.credit(values[1])
 ```
 
+A fountain name can serve as an instance type. For example,
+`glass open() -> Account { return new Account() }` declares the returned
+instance type. Both hosts enforce declaration identity in typed bindings,
+arguments, results, and collection writes.
+
 Source methods support explicit leading `self` and implicit `this`. Explicit
 leading `this` is a host-created AST convention only; the parser rejects the
 reserved keyword as a source parameter. A remaining method parameter named

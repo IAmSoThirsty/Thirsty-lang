@@ -2302,12 +2302,40 @@ def _transpile_to_js(
 
 
 def _js_nominal_tags(ast, index: int) -> dict[int, str]:
+    import dataclasses
+
     prefix = f"{index}:" if index else ""
-    return {
+    tags = {
         id(stmt): f"{stmt.name}@{prefix}{stmt.span[0]}:{stmt.span[1]}"
         for stmt in ast.stmts
         if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl))
     }
+    # Local fountains can be used in nested signatures and field annotations.
+    # Their contracts use the same module/declaration tag as their factories.
+    pending = [ast]
+    visited = set()
+    while pending:
+        node = pending.pop()
+        if isinstance(node, ClassDecl):
+            tags[id(node)] = _js_fountain_tag(node, index)
+        if id(node) in visited:
+            continue
+        visited.add(id(node))
+        if len(visited) > 5000:
+            raise ValueError("JS AST analysis budget exceeded")
+        if dataclasses.is_dataclass(node):
+            pending.extend(
+                getattr(node, field.name)
+                for field in dataclasses.fields(node)
+                if field.name != "span"
+            )
+        elif isinstance(node, (list, tuple)):
+            pending.extend(node)
+    return tags
+
+
+def _js_fountain_tag(stmt: ClassDecl, index: int) -> str:
+    return f"fountain:{stmt.name}@{index}:{stmt.span[0]}:{stmt.span[1]}"
 
 
 def _emit_js_module(
@@ -3415,7 +3443,7 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
     inner = prefix + "  "
     loc = f"{stmt.span[0]}:{stmt.span[1]}"
     index = contract_for(stmt, None, use_module_index=True)
-    tag = f"fountain:{stmt.name}@{index}:{loc}"
+    tag = _js_fountain_tag(stmt, index)
     receiver = f"__receiver_{stmt.span[0]}_{stmt.span[1]}"
     initializer = next(
         (method for method in stmt.methods if method.name == "init"), None

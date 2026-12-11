@@ -54,6 +54,7 @@ from utf.thirsty_lang.typesys import (
     AnyType,
     DictType,
     EnumType,
+    FountainType,
     FunctionType,
     InterfaceType,
     QuenchedType,
@@ -302,7 +303,7 @@ def collection_contract(
             if not isinstance(descriptor.item_type, AnyType):
                 return ("Unfold", encode(descriptor.item_type))
             return ("Nominal", UNFOLD_TAG)
-        if isinstance(descriptor, (EnumType, StructType, InterfaceType)):
+        if isinstance(descriptor, (EnumType, StructType, InterfaceType, FountainType)):
             tag = (nominal_tags or {}).get(id(descriptor.declaration_id))
             if tag is None:
                 raise ValueError(unsupported)
@@ -337,7 +338,7 @@ def collection_contract(
     contract = encode(descriptor)
     if (
         field
-        or isinstance(descriptor, InterfaceType)
+        or isinstance(descriptor, (InterfaceType, FountainType))
         or (isinstance(descriptor, EnumType) and descriptor.payloads)
         or contract
         in (

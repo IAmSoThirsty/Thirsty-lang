@@ -142,6 +142,8 @@ from utf.thirsty_lang.typesys import (
     EnumType,
     ErrorType,
     FloatType,
+    FountainConstructorType,
+    FountainType,
     FunctionType,
     FunctionUnionType,
     InterfaceType,
@@ -455,6 +457,8 @@ class Checker:
             if info["kind"] == "builtin" or binding == "__module__":
                 continue
             descriptor = info["type"]
+            if info.get("is_mut") and isinstance(descriptor, FountainConstructorType):
+                descriptor = AnyType()
             if "assignment" in info and info["assignment"] not in self._assigned:
                 descriptor = unify(descriptor, VoidType())
             exports[binding] = descriptor
@@ -472,7 +476,7 @@ class Checker:
         nominals: dict[int, Type] = {}
         nominal_names: set[str] = set()
         for stmt in stmts:
-            if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
+            if isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl, ClassDecl)):
                 nominal_names.add(stmt.name)
                 descriptor = self._declare_nominal(stmt)
                 if descriptor is not None:
@@ -569,16 +573,6 @@ class Checker:
                 self._hoisted.add(name)
                 if isinstance(stmt, GovernedFunctionDecl):
                     self._governed_names.add(name)
-            elif isinstance(stmt, ClassDecl):
-                if name in self._hoisted:
-                    self.errors.append(make_error("E010", span=stmt.span, name=name))
-                    continue
-                if not self.scope.declare(
-                    stmt.name, {"type": AnyType(), "is_mut": False, "kind": "class"}
-                ):
-                    self.errors.append(make_error("E010", span=stmt.span, name=name))
-                    continue
-                self._hoisted.add(name)
 
     def _register_builtins(self):
         builtins = [
@@ -829,17 +823,22 @@ class Checker:
                 return ErrorType()
             info = self.scope.lookup(leaf)
             value_type = info.get("type") if info else None
-            if isinstance(value_type, ConstructorType):
+            if info and info.get("unresolved_source_type"):
+                return AnyType()
+            if isinstance(value_type, (ConstructorType, FountainConstructorType)):
                 if info and info.get("is_mut"):
                     raise ValueError(
                         f"'{leaf}' is mutable. Use an immutable constructor alias in a type annotation"
                     )
                 return value_type.instance_type
+            if isinstance(value_type, FountainType):
+                raise ValueError(f"'{leaf}' names an instance, not a nominal type")
             if isinstance(value_type, (EnumType, StructType, InterfaceType)) and info:
                 if info.get("kind") not in ("enum", "struct", "interface"):
                     raise ValueError(f"'{leaf}' names an instance, not a nominal type")
             if isinstance(value_type, (FunctionUnionType, ValueChoiceType)) and any(
-                isinstance(item, ConstructorType) for item in value_type.alternatives
+                isinstance(item, (ConstructorType, FountainConstructorType))
+                for item in value_type.alternatives
             ):
                 raise ValueError(f"'{leaf}' does not identify one nominal type")
             if info and isinstance(
@@ -955,8 +954,28 @@ class Checker:
                 )
         finally:
             scope.pending_bindings = pending
-        binding_type = expected if expected is not None else expr_type
+        if expected is not None:
+            binding_type = expected
+        else:
+            constructor = self._fountain_constructor_reference(init)
+            binding_type = constructor if constructor is not None else expr_type
         binding["type"] = binding_type
+        if expected is None and not stmt.is_mut:
+            if isinstance(init, Identifier):
+                module_origin = self._stable_source_namespace(init)
+                if module_origin is not None:
+                    binding["source_namespace"] = module_origin
+                origin = self.scope.lookup(init.name)
+                if origin and origin.get("unresolved_source_type"):
+                    binding["unresolved_source_type"] = True
+            elif (
+                isinstance(init, MemberAccess)
+                and isinstance(init.obj, Identifier)
+                and isinstance(self._stable_source_namespace(init.obj), AnyType)
+            ):
+                # A reference preflight cannot read the exports before import
+                # authorization. The runtime must resolve the imported type.
+                binding["unresolved_source_type"] = True
         if not recursive:
             scope.declare(stmt.name, binding)
         self._record_variable_declaration(stmt, binding_type, expr_type)
@@ -1298,15 +1317,8 @@ class Checker:
                 iterator_method = require_iterator_method(stmt)
             except ValueError as error:
                 self._unsupported(stmt, str(error))
-        already_hoisted = (
-            stmt.name in self._hoisted
-            and self.scope.bindings.get(stmt.name) is not None
-        )
-        if not already_hoisted:
-            if not self.scope.declare(
-                stmt.name, {"type": AnyType(), "is_mut": False, "kind": "class"}
-            ):
-                self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+        if self._declare_nominal(stmt) is None:
+            self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
         members = Scope()
         self.enter_scope(deferred=True)
         for field_spec in stmt.fields:
@@ -1729,7 +1741,7 @@ class Checker:
             element_type = iterable_type.item_type
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
-        elif not isinstance(iterable_type, (AnyType, ErrorType)):
+        elif not isinstance(iterable_type, (AnyType, ErrorType, FountainType)):
             self.errors.append(
                 make_error(
                     "E025", span=iterable.span, found=type_to_string(iterable_type)
@@ -2000,39 +2012,49 @@ class Checker:
             self._effect_instructions[id(stmt)] = ImportModule(
                 stmt.module_path, alias, descriptor
             )
-        if not self.scope.declare(
-            alias, {"type": descriptor, "is_mut": False, "kind": "module"}
-        ):
+        binding = {"type": descriptor, "is_mut": False, "kind": "module"}
+        if is_source_import(stmt.module_path):
+            binding["source_namespace"] = descriptor
+        if not self.scope.declare(alias, binding):
             self.errors.append(make_error("E010", span=stmt.span, name=alias))
 
     def _declare_nominal(
-        self, stmt: EnumDecl | StructDecl | InterfaceDecl
-    ) -> EnumType | StructType | InterfaceType | None:
+        self, stmt: EnumDecl | StructDecl | InterfaceDecl | ClassDecl
+    ) -> EnumType | StructType | InterfaceType | FountainType | None:
         info = self.scope.bindings.get(stmt.name)
         if info is not None:
             descriptor = info.get("type")
-            if isinstance(descriptor, ConstructorType):
+            if isinstance(descriptor, (ConstructorType, FountainConstructorType)):
                 descriptor = descriptor.instance_type
             if (
-                isinstance(descriptor, (EnumType, StructType, InterfaceType))
+                isinstance(
+                    descriptor, (EnumType, StructType, InterfaceType, FountainType)
+                )
                 and descriptor.declaration_id is stmt
             ):
                 return descriptor
             return None
-        nominal: EnumType | StructType | InterfaceType
+        nominal: EnumType | StructType | InterfaceType | FountainType
         if isinstance(stmt, EnumDecl):
             nominal = EnumType(stmt.name, stmt.variants, declaration_id=stmt)
             kind = "enum"
         elif isinstance(stmt, StructDecl):
             nominal = StructType(stmt.name, declaration_id=stmt)
             kind = "struct"
-        else:
+        elif isinstance(stmt, InterfaceDecl):
             nominal = InterfaceType(stmt.name, declaration_id=stmt)
             kind = "interface"
+        else:
+            nominal = FountainType(stmt.name, stmt)
+            kind = "class"
         self.scope.declare(
             stmt.name,
             {
-                "type": ConstructorType(nominal),
+                "type": (
+                    FountainConstructorType(nominal)
+                    if isinstance(nominal, FountainType)
+                    else ConstructorType(nominal)
+                ),
                 "is_mut": False,
                 "kind": kind,
             },
@@ -2205,6 +2227,35 @@ class Checker:
         self._unsupported(expr.obj, "Indexing requires a sequence or dictionary")
         return ErrorType()
 
+    def _stable_source_namespace(self, expr: Identifier) -> ModuleType | AnyType | None:
+        if self.scope.pending_capture(expr.name):
+            return None
+        binding = self.scope.lookup(expr.name)
+        if binding is None or binding.get("is_mut"):
+            return None
+        descriptor = binding.get("source_namespace")
+        return descriptor if isinstance(descriptor, (ModuleType, AnyType)) else None
+
+    def _fountain_constructor_reference(
+        self, expr: Expr
+    ) -> FountainConstructorType | None:
+        """Track constructor identity only through stable names and exports."""
+        if isinstance(expr, MemberAccess) and isinstance(expr.obj, Identifier):
+            namespace = self._stable_source_namespace(expr.obj)
+            descriptor = (
+                namespace.exports.get(expr.member)
+                if isinstance(namespace, ModuleType)
+                else None
+            )
+        elif isinstance(expr, Identifier) and not self.scope.pending_capture(expr.name):
+            binding = self.scope.lookup(expr.name)
+            descriptor = (
+                binding.get("type") if binding and not binding.get("is_mut") else None
+            )
+        else:
+            return None
+        return descriptor if isinstance(descriptor, FountainConstructorType) else None
+
     def _check_invocation(
         self,
         expr: CallExpr | NewExpr,
@@ -2229,10 +2280,20 @@ class Checker:
     def _check_pipeline_invocation(self, expr: PipeExpr | PipelineExpr) -> Type:
         value_type = self._check_expr(expr.left)
         stage_type = self._check_expr(expr.right)
+        if isinstance(stage_type, AnyType):
+            stage_type = self._fountain_constructor_reference(expr.right) or stage_type
         return_input = isinstance(expr, PipeExpr)
         alternatives = []
         for stage in _alternatives(stage_type):
-            if isinstance(stage, (FunctionType, ConstructorType, FunctionUnionType)):
+            if isinstance(
+                stage,
+                (
+                    FunctionType,
+                    ConstructorType,
+                    FunctionUnionType,
+                    FountainConstructorType,
+                ),
+            ):
                 result = self._check_call_signature(
                     stage, [expr.left], [value_type], expr, expr.right
                 )
@@ -2269,6 +2330,8 @@ class Checker:
                 item.signature if isinstance(item, ConstructorType) else item
                 for item in callee_type.alternatives
             )
+        elif isinstance(callee_type, FountainConstructorType):
+            return callee_type.instance_type
         elif isinstance(callee_type, (AnyType, TaskType)):
             return AnyType()
         elif isinstance(callee_type, ErrorType):
@@ -2347,11 +2410,13 @@ class Checker:
         result_ok: bool | None = None,
     ) -> Type:
         """Member access respects constructor/instance identity through choices."""
-        if isinstance(object_type, (AnyType, TaskType)):
+        if isinstance(object_type, (AnyType, TaskType, FountainType)):
             return AnyType()
         if isinstance(object_type, ModuleType):
             member_type = object_type.exports.get(expr.member)
             if member_type is not None and not assignment:
+                if isinstance(member_type, FountainConstructorType):
+                    return AnyType()
                 return member_type
             self._unsupported(
                 expr, f"Cannot assign or access module export '{expr.member}'"
@@ -2671,7 +2736,12 @@ class Checker:
                     msg += f" Did you mean: {', '.join(matches)}?"
                 self.errors.append(Diagnostic("E011", msg, expr.span, "error"))
                 return ErrorType()
-            return self._read_type(info)
+            descriptor = self._read_type(info)
+            return (
+                AnyType()
+                if isinstance(descriptor, FountainConstructorType)
+                else descriptor
+            )
         elif isinstance(expr, TypeTest):
             self._check_expr(expr.value)
             before = len(self.errors)
@@ -2736,6 +2806,10 @@ class Checker:
                     make_error("E053", span=expr.span, name=expr.callee.name)
                 )
             callee_type = self._check_expr(expr.callee)
+            if isinstance(callee_type, AnyType):
+                callee_type = (
+                    self._fountain_constructor_reference(expr.callee) or callee_type
+                )
             arg_types = [self._check_expr(arg) for arg in expr.args]
             return self._check_invocation(expr, expr.callee, callee_type, arg_types)
         elif isinstance(expr, (PipeExpr, PipelineExpr)):
@@ -2876,6 +2950,12 @@ class Checker:
             callee_type = (
                 info.get("type", AnyType()) if info is not None else ErrorType()
             )
+            if (
+                isinstance(callee_type, FountainConstructorType)
+                and info is not None
+                and info.get("is_mut")
+            ):
+                callee_type = AnyType()
             return self._check_invocation(
                 expr, expr.class_name, callee_type, argument_types
             )

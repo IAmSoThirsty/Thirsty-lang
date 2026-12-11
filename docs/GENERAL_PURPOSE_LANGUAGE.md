@@ -1205,6 +1205,26 @@ Field names must be unique within a fountain. Annotated fields check
 assignments, including when the value is dynamic. An unset field starts at `none`.
 Use a policy-bound Node build to compile fountains.
 
+## Named fountain instance types
+
+Use the name of a fountain in a binding, parameter, return, or nested collection
+annotation. A type alias keeps the identity of the original declaration.
+An immutable constructor alias also keeps that identity when initialized
+directly from a fountain, another such alias, or an immutable fountain export.
+The reference interpreter resolves imported types after authorizing the
+import. Both hosts check the declaration identity when values cross typed
+boundaries, including values received through `Any`. Two same-named fountains
+in different scopes or source modules remain distinct even if their fields match.
+
+~~~thirsty
+fountain Account { balance: Int = 0 }
+
+glass open() -> Account { return new Account() }
+glass read(account: Account) -> Int { return account.balance }
+
+drink account: Account = open()
+~~~
+
 ## Iterating over a fountain
 
 Declare `fountain Name implements Iterable` and implement one zero-argument `iterate` method. The method
