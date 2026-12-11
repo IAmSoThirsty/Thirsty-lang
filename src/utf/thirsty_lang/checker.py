@@ -2089,6 +2089,11 @@ class Checker:
                         DictType(StringType(), AnyType()),
                         required=2,
                     ),
+                    "post": FunctionType(
+                        [StringType(), StringType(), BytesType(), StringType(), IntType(), IntType()],
+                        DictType(StringType(), AnyType()),
+                        required=3,
+                    ),
                 },
             )
         elif stmt.module_path == DNS_MODULE:

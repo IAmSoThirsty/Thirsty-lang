@@ -1806,6 +1806,41 @@ follow. DNS lookup can supply candidate addresses through its own TARL
 permission. TLS, framing, and byte-limit failures raise recoverable errors.
 Cancellation and deadlines reap the host worker and abandon the connection.
 
+## Governed HTTPS submission
+
+`thirst::https.post(url, peer, body[, media_type[, timeout_ms[, max_bytes]]])`
+sends up to 1 MiB of immutable Bytes to an authenticated HTTPS origin on the
+reference interpreter and on governed Node. It returns the response status
+and body using the same deadline and response limit as GET. The default media
+type is `application/octet-stream`. A supplied media type uses an ASCII
+type/subtype without parameters and is normalized to lowercase.
+
+A POST grant binds the complete canonical URL, the selected numeric peer,
+the media type and the SHA-256 of the exact bytes. Both hosts derive the same
+authorization target. The caller can prepare structured input
+with `thirst::json.stringify` and encode it with
+`thirst::collections.encode_utf8` before requesting admission.
+
+```thirsty
+module submit: governed
+import "thirst::https" as https
+import "thirst::collections" as collections
+drink body: Bytes = collections.encode_utf8("hello")
+drink response = https.post("https://data.example.org/submit", "192.0.2.10", body, "text/plain")
+pour response["status"]
+```
+
+```tarl
+when action == "import" and target in ["thirst::https", "thirst::collections"] => ALLOW
+when action == "network" and target == "thirst::https.post:https://data.example.org/submit via 192.0.2.10 type text/plain sha256 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+A canceled or timed-out POST can have reached the server before the client
+stops. Retrying requires a new authorization and may repeat the server-side
+effect. Treat a response as an observation from the peer.
+
 ## Serialization, SQL, crypto, and locks
 
 - `fs.read_file(path[, max_bytes])` optionally bounds the bytes read before

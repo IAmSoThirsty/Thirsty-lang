@@ -191,6 +191,7 @@ _PRIVATE_OPS = (
     "validate-governed-context",
     dns_tools.LOOKUP_OP,
     https_tools.GET_OP,
+    https_tools.POST_OP,
 )
 
 
@@ -394,8 +395,10 @@ def _serve(
                 keys.add("fallback")
             elif op == dns_tools.LOOKUP_OP:
                 keys.add("timeout")
-            elif op == https_tools.GET_OP:
+            elif op in {https_tools.GET_OP, https_tools.POST_OP}:
                 keys.update({"peer", "timeout", "limit"})
+                if op == https_tools.POST_OP:
+                    keys.update({"hex", "media_type"})
             elif op == "write-file":
                 keys.add("text")
             elif op == "write-bytes":
@@ -512,11 +515,17 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = dns_tools.MODULE
             action, target = "network", dns_tools.TARGET_PREFIX + dns_name
-        elif op == https_tools.GET_OP:
+        elif op in {https_tools.GET_OP, https_tools.POST_OP}:
             try:
-                https_request = https_tools.prepare_get(
-                    request["value"], request["peer"], request["timeout"], request["limit"]
-                )
+                if op == https_tools.POST_OP:
+                    https_request = https_tools.prepare_post(
+                        request["value"], request["peer"], https_tools.decode_upload(request["hex"]),
+                        request["media_type"], request["timeout"], request["limit"],
+                    )
+                else:
+                    https_request = https_tools.prepare_get(
+                        request["value"], request["peer"], request["timeout"], request["limit"]
+                    )
             except ValueError as error:
                 print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
@@ -808,9 +817,9 @@ def _serve(
             except (OSError, ValueError):
                 print("DNS lookup failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        elif op == https_tools.GET_OP:
+        elif op in {https_tools.GET_OP, https_tools.POST_OP}:
             try:
-                reply = https_tools.get_prepared(https_request, checkpoint=data_checkpoint)
+                reply = https_tools.dispatch_prepared(https_request, checkpoint=data_checkpoint)
                 status, body = reply["status"], reply["body"]
                 assert isinstance(status, int) and isinstance(body, bytes)
                 output = json.dumps([status, body.hex()]).encode("ascii")

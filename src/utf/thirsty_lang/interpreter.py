@@ -1768,9 +1768,12 @@ class Interpreter:
                 __is_chunk=is_chunk,
             ):
                 if module_path == https_tools.MODULE:
-                    request = https_tools.prepare_get(*args)
+                    if __name == "post":
+                        request = https_tools.prepare_post(*args)
+                    else:
+                        request = https_tools.prepare_get(*args)
                     self._gate_capability(__action, request.policy_target)
-                    return https_tools.get_prepared(
+                    return https_tools.dispatch_prepared(
                         request, checkpoint=self._execution_domain.checkpoint
                     )
                 target_detail = args[0] if args else ""

@@ -82,7 +82,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
         "remove": "write",
     },
     dns_tools.MODULE: {"lookup": "network"},
-    https_tools.MODULE: {"get": "network"},
+    https_tools.MODULE: {"get": "network", "post": "network"},
     "thirst::http": {
         "get": "network",
         "post": "network",
