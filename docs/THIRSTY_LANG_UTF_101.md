@@ -900,6 +900,16 @@ verification of externally fetched code.
 
 `thirsty run --locked` requires the local lock integrity check to pass.
 
+### Runtime error locations
+
+The reference interpreter and newly built governed Node programs report the
+guest source filename, line, and column for an uncaught ordinary runtime
+error. A failure in a local dependency identifies that dependency relative
+to the entry directory. Look for a location such as
+`at "table/report.thirsty":2:12` on standard error. Use `thirsty run --trace`
+when you also need the reference host traceback. Terminal governance
+denials and execution stops use their existing diagnostics.
+
 ## 9. All seven installed CLIs
 
 The following is the 0.9.1 command family. Use each command's `--help` for

@@ -81,6 +81,7 @@ _CURRENT_RUN: ContextVar["_ExecutionRun | None"] = ContextVar(
 class _ExecutionRun:
     def __init__(self):
         self.started = monotonic()
+        self.diagnostic_token = object()
         self.steps = 0
         self.call_depth = 0
         self.stdout_bytes = 0
@@ -200,6 +201,11 @@ class _ExecutionRun:
         with _STATE_LOCK:
             if self.reason is None:
                 self.reason = reason
+
+
+def execution_diagnostic_token() -> object | None:
+    run = _CURRENT_RUN.get()
+    return run.diagnostic_token if run is not None else None
 
 
 def checkpoint_execution(*, step: bool = False) -> None:

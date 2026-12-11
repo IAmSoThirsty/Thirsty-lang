@@ -775,6 +775,11 @@ the caller's control.
 
 ## Remaining issues and repair paths
 
+[Runtime error locations](GENERAL_PURPOSE_LANGUAGE.md#guest-source-locations-for-runtime-errors)
+report the failing guest line and column on both ordinary hosts, including
+calls into local dependencies. This covers fault localization in M3.
+Interactive breakpoints and stepping remain open.
+
 | Issue | Classification | Next concrete work |
 |---|---|---|
 | Authorized guest stdout could accumulate across a run without an output cap | Fixed in local development | Both ordinary hosts have a host-selected canonical UTF-8 stdout budget. Oversize records stop execution before publication. Reference calls and cascades share the budget. See `test_stdout_budget.py`. |

@@ -105,6 +105,7 @@ from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
     ExecutionLimits,
+    execution_diagnostic_token,
     resolve_execution_mode,
 )
 from utf.thirsty_lang.generator_cursor import GeneratorCursor, managed_iteration
@@ -133,6 +134,7 @@ from utf.thirsty_lang.sequences import (
     repeat_sequence,
     set_index,
 )
+from utf.thirsty_lang.source_diagnostics import record_location
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     check_source_text,
@@ -473,13 +475,13 @@ class Interpreter:
         self._restrictions = _ExecutionRestrictions()
         self.source_directory = Path.cwd()
         self._import_stack: tuple[Path, ...] = ()
+        self._diagnostic_paths: tuple[Path, ...] = ()
         self.env = Environment()
         self.opt_level = opt_level
         self.debug_mode = debug_mode
         self.tco_enabled = opt_level >= 1
         self.mode = semantic
         self._execution_domain = ExecutionDomain(execution_limits)
-        self._last_span = None
         # Governance wiring (Part A): optional policy engine + authority context.
         self.tarl_runtime = None
         self.authority = None
@@ -948,30 +950,23 @@ class Interpreter:
                     environment.type_aliases.pop(name)
         return result
 
-    def _with_debug(self, stmt_or_expr, context: str = ""):
-        """Wrapper that adds source-location tracking in debug mode."""
-        if not self.debug_mode:
-            return None  # No wrapping needed
-        span = getattr(stmt_or_expr, "span", None)
-        if span:
-            self._last_span = span
-        return f"at line {span[0]}, column {span[1]}" if span else None
+    def _record_error_location(self, error: Exception, node: Stmt | Expr) -> None:
+        token = execution_diagnostic_token()
+        if token is not None and not isinstance(
+            error, (ExecutionError, GovernanceViolation, ReturnException, _LoopTransfer)
+        ):
+            record_location(
+                error, token, self._diagnostic_paths, node.span, debug=self.debug_mode
+            )
 
     def _execute(self, stmt: Stmt) -> object:
         """Execute a statement. Returns a value for expressions or None."""
         pure_token = _PURE_EXECUTION.set(_PURE_EXECUTION.get() or self.mode == "pure")
         try:
-            if self.debug_mode:
-                try:
-                    return self._execute_impl(stmt)
-                except Exception as e:
-                    loc = self._with_debug(stmt)
-                    loc_msg = f" at {loc}" if loc else ""
-                    if loc_msg:
-                        e.add_note(loc_msg)
-                    raise
-            else:
-                return self._execute_impl(stmt)
+            return self._execute_impl(stmt)
+        except Exception as error:
+            self._record_error_location(error, stmt)
+            raise
         finally:
             _PURE_EXECUTION.reset(pure_token)
 
@@ -979,17 +974,10 @@ class Interpreter:
         """Evaluate an expression and return its value."""
         pure_token = _PURE_EXECUTION.set(_PURE_EXECUTION.get() or self.mode == "pure")
         try:
-            if self.debug_mode:
-                try:
-                    return self._evaluate_impl(expr)
-                except Exception as e:
-                    loc = self._with_debug(expr)
-                    loc_msg = f" at {loc}" if loc else ""
-                    if loc_msg:
-                        e.add_note(loc_msg)
-                    raise
-            else:
-                return self._evaluate_impl(expr)
+            return self._evaluate_impl(expr)
+        except Exception as error:
+            self._record_error_location(error, expr)
+            raise
         finally:
             _PURE_EXECUTION.reset(pure_token)
 
@@ -2038,6 +2026,7 @@ class Interpreter:
         child._restrictions = self._restrictions
         child.source_directory = source_path.parent
         child._import_stack = (*self._import_stack, source_path)
+        child._diagnostic_paths = (*self._diagnostic_paths, source_path)
         baseline = set(child.env.vars)  # builtins to exclude from the module
         # The active caller frame retains its restrictions while the child's
         # declared pure/strict semantics can strengthen them.

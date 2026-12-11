@@ -770,6 +770,7 @@ def launch_verified(
     env.update(
         THIRSTY_JS_PYTHON=sys.executable,
         THIRSTY_JS_AUTHORITY=authority,
+        THIRSTY_JS_ENTRY_NAME=json.dumps(artifact.with_suffix(".thirsty").name),
         THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
         THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
@@ -817,10 +818,12 @@ def _verified_node(
         actual = read_signed_artifact(artifact)
     if actual != code:
         from utf.thirsty_lang.js_governed import previous_governed_projections
+        from utf.thirsty_lang.source_diagnostics import previous_location_projection
 
+        untraced = previous_location_projection(expected)
+        projections = (untraced, *previous_governed_projections(untraced))
         if not previous_projection or not any(
-            actual == previous.encode("utf-8")
-            for previous in previous_governed_projections(expected)
+            actual == previous.encode("utf-8") for previous in projections
         ):
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"

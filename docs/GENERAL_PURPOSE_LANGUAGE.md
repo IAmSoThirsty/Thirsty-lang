@@ -2225,6 +2225,22 @@ An import decision documents admission and checked source identity.
 Completion of the imported module and foreign dependencies still require
 separate evidence.
 
+### Guest source locations for runtime errors
+
+An uncaught ordinary guest error prints its originating source location on
+standard error after the message. The location uses a quoted source name and
+one-based line and column, for example `at "report.thirsty":2:12`. Local
+dependency locations identify the path relative to the entry source directory.
+This reports the failing guest expression or statement, including failures
+inside called functions. Errors recovered by a guest handler do not print a
+location. Terminal governance denials and execution stops retain their own
+diagnostics.
+
+The reference host's `--trace` adds the Python traceback. The governed Node
+runner uses the locations in the verified compiler output. Older verified
+JavaScript artifacts remain executable with their original diagnostics.
+Rebuild them to include guest locations.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to
