@@ -2163,7 +2163,12 @@ def _transpile_to_js(
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
-    from utf.thirsty_lang.typesys import BytesType, TupleType, UnfoldType
+    from utf.thirsty_lang.typesys import (
+        BytesType,
+        PositionalTupleType,
+        TupleType,
+        UnfoldType,
+    )
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 
     if getattr(ast, "parse_failed", False):
@@ -2302,6 +2307,7 @@ def _transpile_to_js(
             interfaces=interfaces,
             crypto=CRYPTO_MODULE in imported_paths,
             tuple_contracts=TupleType in runtime_features,
+            positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
@@ -2446,6 +2452,7 @@ def _emit_js_module(
     from utf.thirsty_lang.typesys import (
         BytesType,
         FountainType,
+        PositionalTupleType,
         TupleType,
         Type,
         UnfoldType,
@@ -2732,6 +2739,8 @@ def _emit_js_module(
                     runtime_features.add(UnfoldType)
                 if part[0] == "Tuple":
                     runtime_features.add(TupleType)
+                elif part[0] == "TupleShape":
+                    runtime_features.add(PositionalTupleType)
                 pending.extend(part[1:])
         if isinstance(stmt, TypeTestInstruction):
             readiness = None

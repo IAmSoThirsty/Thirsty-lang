@@ -2355,6 +2355,27 @@ return, or field may annotate a tuple, including inside another checked
 collection. Validation follows nested mutable values without copying them, so
 writes through aliases obey the nested contract too.
 
+A tuple annotation with two or more types fixes the length and checks each
+position. It supports up to 64 positions. For example, `Tuple[Int, String]`
+checks exactly two members and makes `row[0]` an `Int` and `row[-1]` a
+`String`. Dynamic indices retain the possible element types. The checker
+retains the positions of statically known slices, concatenations, and
+repetitions when the result fits the positional annotation. The runtime
+continues to apply the ordinary tuple operation limits.
+
+~~~thirsty
+import "thirst::collections" as collections
+
+type Entry = Tuple[Int, String]
+
+glass reorder(entry: Entry) -> Tuple[String, Int] effects [] {
+    return entry[::-1]
+}
+
+drink entry: Entry = collections.tuple([7, "ready"])
+drink reordered: Tuple[String, Int] = reorder(entry)
+~~~
+
 `Bytes` is a type annotation on the reference and governed Node hosts.
 Use it for variables, parameters, returns, struct fields, and nested types
 such as `Reservoir[Bytes]`. An annotation checks values supplied through

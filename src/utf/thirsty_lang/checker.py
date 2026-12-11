@@ -152,6 +152,7 @@ from utf.thirsty_lang.invocation_instructions import (
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.typesys import (
+    MAX_POSITIONAL_TUPLE_ITEMS,
     TYPE_TEST_TARGETS,
     AnyType,
     BoolType,
@@ -169,6 +170,7 @@ from utf.thirsty_lang.typesys import (
     InterfaceType,
     IntType,
     ModuleType,
+    PositionalTupleType,
     QuenchedType,
     RangeType,
     ReservoirType,
@@ -232,6 +234,42 @@ def _join_types(values: list[Type]) -> Type:
     for value in values[1:]:
         result = unify(result, value)
     return result
+
+
+def _literal_integer(expr: Expr) -> int | None:
+    if isinstance(expr, IntLiteral):
+        return expr.value
+    if (
+        isinstance(expr, UnaryOp)
+        and expr.op is TokenType.MINUS
+        and isinstance(expr.operand, IntLiteral)
+    ):
+        return -expr.operand.value
+    return None
+
+
+def _tuple_shape(items: list[Type]) -> TupleType:
+    if 2 <= len(items) <= MAX_POSITIONAL_TUPLE_ITEMS:
+        return PositionalTupleType(items)
+    return TupleType(_join_types(items))
+
+
+def _slice_tuple_shape(
+    sequence: PositionalTupleType, bounds: tuple[Expr | None, ...]
+) -> TupleType:
+    indices: list[int | None] = []
+    for bound in bounds:
+        if bound is None or isinstance(bound, NoneLiteral):
+            indices.append(None)
+            continue
+        value = _literal_integer(bound)
+        if value is None:
+            return TupleType(sequence.item_type)
+        indices.append(value)
+    start, stop, step = indices
+    if step == 0:
+        return TupleType(sequence.item_type)
+    return _tuple_shape(sequence.type_args[start:stop:step])
 
 
 def _edit_distance(s1: str, s2: str) -> int:
@@ -2278,6 +2316,16 @@ class Checker:
             if isinstance(collection_type, BytesType):
                 return IntType()
             if isinstance(collection_type, TupleType):
+                if isinstance(collection_type, PositionalTupleType):
+                    index = _literal_integer(expr.index)
+                    if index is not None:
+                        try:
+                            return collection_type.type_args[index]
+                        except IndexError:
+                            self._unsupported(
+                                expr.index, "Index is outside the positional tuple"
+                            )
+                            return ErrorType()
                 return collection_type.item_type
             return StringType()
         if isinstance(collection_type, (AnyType, ErrorType)):
@@ -2643,11 +2691,23 @@ class Checker:
                 )
             return BoolType()
         if expr.op == TokenType.STAR:
-            for sequence, count in ((left_type, right_type), (right_type, left_type)):
+            for sequence, count, count_expr in (
+                (left_type, right_type, expr.right),
+                (right_type, left_type, expr.left),
+            ):
                 if isinstance(
                     sequence, (StringType, ReservoirType, BytesType, TupleType)
                 ):
                     if isinstance(count, (IntType, AnyType)):
+                        if isinstance(sequence, PositionalTupleType):
+                            times = _literal_integer(count_expr)
+                            if (
+                                times is not None
+                                and max(0, times) * len(sequence.type_args)
+                                <= MAX_POSITIONAL_TUPLE_ITEMS
+                            ):
+                                return _tuple_shape(sequence.type_args * max(0, times))
+                            return TupleType(sequence.item_type)
                         return sequence
                     if not isinstance(count, ErrorType):
                         self.errors.append(
@@ -2665,6 +2725,10 @@ class Checker:
                 isinstance(operand, (TupleType, AnyType))
                 for operand in (left_type, right_type)
             ):
+                if isinstance(left_type, PositionalTupleType) and isinstance(
+                    right_type, PositionalTupleType
+                ):
+                    return _tuple_shape(left_type.type_args + right_type.type_args)
                 left_item = (
                     left_type.item_type
                     if isinstance(left_type, TupleType)
@@ -3063,6 +3127,18 @@ class Checker:
                     "Slicing requires a sequence (list, string, tuple, or bytes)",
                 )
                 slice_type = ErrorType()
+            elif any(
+                isinstance(item, PositionalTupleType)
+                for item in _alternatives(collection_type)
+            ):
+                slice_type = _join_types(
+                    [
+                        _slice_tuple_shape(item, bounds)
+                        if isinstance(item, PositionalTupleType)
+                        else item
+                        for item in _alternatives(collection_type)
+                    ]
+                )
             if self._expression_instructions is not None:
                 self._expression_instructions[id(expr)] = SliceInstruction(
                     expr.obj, bounds, collection_type, tuple(bound_types), slice_type

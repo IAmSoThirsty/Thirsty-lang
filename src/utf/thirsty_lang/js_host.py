@@ -59,6 +59,7 @@ from utf.thirsty_lang.typesys import (
     FountainType,
     FunctionType,
     InterfaceType,
+    PositionalTupleType,
     QuenchedType,
     RangeType,
     ReservoirType,
@@ -87,12 +88,43 @@ _TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
     }
 """
 
+_POSITIONAL_TUPLE_HOOKS = {
+    "/*__POSITIONAL_TUPLE_ASSIGN__*/": r"""  if (!exact && Array.isArray(source) && Array.isArray(target) &&
+      source[0] === 'TupleShape' && target[0] === 'Tuple') {
+    return source.slice(1).every(member => __assignContract(member, target[1]));
+  }
+""",
+    "/*__POSITIONAL_TUPLE_NAME__*/": r"""  if (kind === 'TupleShape') {
+    return 'Tuple[' + contract.slice(1).map(__contractName).join(', ') + ']';
+  }
+""",
+    "/*__POSITIONAL_TUPLE_REFINE__*/": r"""  if (Array.isArray(previous) && Array.isArray(required) &&
+      previous[0] === 'TupleShape' && required[0] === 'TupleShape') {
+    if (previous.length !== required.length) {
+      throw new TypeError(loc + ': incompatible writable contracts ' + __contractName(previous) + ' and ' + __contractName(required));
+    }
+    return ['TupleShape', ...previous.slice(1).map((item, index) => __refine(item, required[index + 1], loc))];
+  }
+""",
+    "/*__POSITIONAL_TUPLE_BIND__*/": r"""    if (expected[0] === 'TupleShape') {
+      const tuple = __immutableSequences.get(value);
+      if (tuple?.kind !== 'tuple' || tuple.items.length !== expected.length - 1) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
+      for (let index = 0; index < tuple.items.length; ++index) {
+        visit(tuple.items[index], expected[index + 1], depth + 1);
+      }
+      return;
+    }
+""",
+}
+
 _CALLABLE_HOOKS = {
     "/*__CALLABLE_RUNTIME__*/": r"""const __callableSignatures = new WeakMap();
 function __assignContract(source, target, exact = false) {
   if (source === target) return true;
   if (!exact && (target === 'Any' || (source === 'Int' && target === 'Float'))) return true;
-  if (!Array.isArray(source) || !Array.isArray(target) ||
+/*__POSITIONAL_TUPLE_ASSIGN__*/  if (!Array.isArray(source) || !Array.isArray(target) ||
       source[0] !== target[0] || source.length !== target.length) return false;
   const kind = source[0];
   if (kind === 'Callable') {
@@ -262,7 +294,7 @@ _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
     | tuple[str, "str | _CollectionContract", "str | _CollectionContract"]
-    | tuple[Literal["Callable"], *tuple["str | _CollectionContract", ...]]
+    | tuple[Literal["Callable", "TupleShape"], *tuple["str | _CollectionContract", ...]]
 )
 
 
@@ -310,6 +342,10 @@ def collection_contract(
             if tag is None:
                 raise ValueError(unsupported)
             return ("Nominal", tag)
+        if isinstance(descriptor, PositionalTupleType):
+            return cast(
+                _CollectionContract, ("TupleShape", *map(encode, descriptor.type_args))
+            )
         if isinstance(descriptor, TupleType):
             return ("Tuple", encode(descriptor.item_type))
         if isinstance(descriptor, ReservoirType):
@@ -460,6 +496,7 @@ def host_prelude(
     bytes_contracts: bool = False,
     file_chunks: bool = False,
     tuple_contracts: bool = False,
+    positional_tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
     ranges: bool = False,
     reservoirs: bool = False,
@@ -582,6 +619,8 @@ def host_prelude(
         host = host.replace(marker, hook if generators else "")
     for marker, hook in _CALLABLE_HOOKS.items():
         host = host.replace(marker, hook if callables else "")
+    for marker, hook in _POSITIONAL_TUPLE_HOOKS.items():
+        host = host.replace(marker, hook if positional_tuple_contracts else "")
     for marker, hook in _INTERFACE_HOOKS.items():
         host = host.replace(marker, hook if interfaces else "")
     host = host.replace(
@@ -1113,7 +1152,7 @@ function __matches(value, type) {
 /*__TYPE_TEST_RUNTIME__*//*__CALLABLE_RUNTIME__*/function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
-/*__CALLABLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
+/*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
   if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
   const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
@@ -1121,7 +1160,7 @@ function __matches(value, type) {
 function __refine(previous, required, loc) {
   if (previous === 'Any') return required;
   if (required === 'Any' || previous === required) return previous;
-/*__UNFOLD_REFINEMENT__*//*__CALLABLE_REFINEMENT__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
+/*__UNFOLD_REFINEMENT__*//*__CALLABLE_REFINEMENT__*//*__POSITIONAL_TUPLE_REFINE__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
     if (previous[0] === 'Result') {
       const error = __refine(previous[2], required[2], loc);
@@ -1152,7 +1191,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__TUPLE_CONTRACT__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*/    const list = expected[0] === 'Reservoir';
+/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }

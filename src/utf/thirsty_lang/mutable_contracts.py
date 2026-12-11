@@ -31,6 +31,7 @@ from utf.thirsty_lang.typesys import (
     GenericType,
     InterfaceType,
     IntType,
+    PositionalTupleType,
     QuenchedType,
     RangeType,
     ReservoirType,
@@ -67,7 +68,20 @@ def _refine(old: Type, new: Type) -> Type:
     if isinstance(old, QuenchedType) and isinstance(new, QuenchedType):
         return QuenchedType(_refine(old.inner_type, new.inner_type))
     if isinstance(old, TupleType) and isinstance(new, TupleType):
-        return TupleType(_refine(old.item_type, new.item_type))
+        if type(old) is TupleType and type(new) is TupleType:
+            return TupleType(_refine(old.item_type, new.item_type))
+        if (
+            isinstance(old, PositionalTupleType)
+            and isinstance(new, PositionalTupleType)
+            and len(old.type_args) == len(new.type_args)
+        ):
+            return PositionalTupleType(
+                [
+                    _refine(a, b)
+                    for a, b in zip(old.type_args, new.type_args, strict=True)
+                ]
+            )
+        raise TypeError(f"incompatible writable contracts {old} and {new}")
     if isinstance(old, UnfoldType) and isinstance(new, UnfoldType):
         return UnfoldType(_refine(old.item_type, new.item_type))
     if isinstance(old, ResultType) and isinstance(new, ResultType):
@@ -258,7 +272,14 @@ class MutableContracts:
             if isinstance(expected, TupleType):
                 if type(value) is not tuple:
                     raise TypeError(f"typed value requires {expected}")
-                if not isinstance(expected.item_type, AnyType):
+                if isinstance(expected, PositionalTupleType):
+                    if len(value) != len(expected.type_args):
+                        raise TypeError(f"typed value requires {expected}")
+                    for member, item_type in zip(
+                        value, expected.type_args, strict=True
+                    ):
+                        visit(member, item_type, depth + 1)
+                elif not isinstance(expected.item_type, AnyType):
                     for member in value:
                         visit(member, expected.item_type, depth + 1)
                 return

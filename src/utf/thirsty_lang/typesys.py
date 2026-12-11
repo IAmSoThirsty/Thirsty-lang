@@ -116,6 +116,29 @@ class TupleType(GenericType):
         return self.type_args[0]
 
 
+MAX_POSITIONAL_TUPLE_ITEMS = 64
+
+
+class PositionalTupleType(TupleType):
+    """An immutable tuple with a contract for each position."""
+
+    def __init__(self, items: list[Type] | tuple[Type, ...]):
+        if not 2 <= len(items) <= MAX_POSITIONAL_TUPLE_ITEMS:
+            raise ValueError(
+                f"Positional tuples require 2 to {MAX_POSITIONAL_TUPLE_ITEMS} item types"
+            )
+        GenericType.__init__(self, base_type="Tuple", type_args=list(items))
+
+    @property
+    def item_type(self) -> Type:
+        if any(isinstance(item, AnyType) for item in self.type_args):
+            return AnyType()
+        choices = ValueChoiceType(tuple(self.type_args))
+        if len(choices.alternatives) == 1:
+            return choices.alternatives[0]
+        return choices
+
+
 class TaskType(GenericType):
     def __init__(self, type_arg: Type):
         super().__init__(base_type="Task", type_args=[type_arg])
@@ -376,6 +399,8 @@ _GENERIC_ARITIES = {
 def _generic_type(base: str, arguments: list[Type]) -> GenericType:
     """Construct a known wrapper, preserving omitted-argument Any defaults."""
     base_lower = base.lower()
+    if base_lower == "tuple" and len(arguments) > 1:
+        return PositionalTupleType(arguments)
     arity = _GENERIC_ARITIES.get(base_lower)
     if arity is None:
         return GenericType(base_type=base, type_args=arguments)
@@ -776,6 +801,11 @@ def is_assignable(source: Type, target: Type, *, gradual: bool = True) -> bool:
         if isinstance(target, FunctionType):
             return is_assignable(source.signature, target, gradual=gradual)
         return False
+    if isinstance(source, PositionalTupleType) and type(target) is TupleType:
+        return all(
+            is_assignable(item, target.item_type, gradual=gradual)
+            for item in source.type_args
+        )
     if isinstance(target, ConstructorType):
         # A function may match a constructor's call signature without exposing
         # its nominal identity or (for enums) its variant members.
