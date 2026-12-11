@@ -8,11 +8,16 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from utf.tarl.context import canonical_context_bytes
 from utf.thirsty_lang.js_input import file_parts, read_file_bytes
 from utf.thirsty_lang.package_manager import content_integrity
 
 PREFIX = "pkg::"
 CATALOG_LOCK_VERSION = 3
+SIGNED_CATALOG_LOCK_VERSION = 4
 MAX_PACKAGE_SOURCE = 256 * 1024
 _MAX_CATALOG = 512 * 1024
 _MAX_PACKAGES = 128
@@ -24,6 +29,9 @@ _VERSION = re.compile(rf"({_NUM})\.({_NUM})\.({_NUM})")
 _TERM = re.compile(rf"(>=|<=|==|>|<)?\s*({_VERSION.pattern})")
 _NAME = re.compile(r"[a-z][a-z0-9_-]{0,63}")
 _DIGEST = re.compile(r"sha256-[0-9a-f]{64}")
+_PUBLISHER_KEY = re.compile(r"ed25519:([0-9a-f]{64})")
+_RELEASE_SIGNATURE = re.compile(r"ed25519:([0-9a-f]{128})")
+_RELEASE_DOMAIN = b"THIRSTY-PACKAGE-RELEASE\x00"
 _OPERATORS = {
     "==": operator.eq,
     ">": operator.gt,
@@ -78,7 +86,11 @@ def catalog_path(manifest: dict) -> tuple[str, ...] | None:
     if "registry" not in manifest:
         return None
     value = manifest["registry"]
-    if not isinstance(value, dict) or set(value) != {"catalog"}:
+    if (
+        not isinstance(value, dict)
+        or "catalog" not in value
+        or set(value) - {"catalog", "trust"}
+    ):
         raise ValueError("Registry must specify a project-local catalog")
     parts = file_parts(value["catalog"])
     if len(parts) < 2 or not parts[-1].endswith(".toml"):
@@ -86,6 +98,24 @@ def catalog_path(manifest: dict) -> tuple[str, ...] | None:
             "Registry catalog must be a TOML file in a dedicated subdirectory"
         )
     return parts
+
+
+def publisher_keys(manifest: dict) -> dict[str, bytes] | None:
+    """Read the consumer's package-name pins from a validated registry table."""
+    registry = manifest.get("registry", {})
+    if "trust" not in registry:
+        return None
+    trust = registry["trust"]
+    if not isinstance(trust, dict) or not 1 <= len(trust) <= _MAX_PACKAGES:
+        raise ValueError("Registry trust must contain 1 to 128 package publisher keys")
+    keys = {}
+    for name, text in trust.items():
+        name = _package_name(name)
+        match = _PUBLISHER_KEY.fullmatch(text) if isinstance(text, str) else None
+        if match is None:
+            raise ValueError(f"Invalid Ed25519 publisher key for package {name!r}")
+        keys[name] = bytes.fromhex(match[1])
+    return keys
 
 
 def registry_dependencies(dependencies: dict) -> dict[str, Constraint]:
@@ -117,6 +147,7 @@ class Release:
     integrity: str
     dependencies: dict[str, str]
     constraints: dict[str, Constraint]
+    signature: str | None
 
     def local_entry(self) -> dict[str, str]:
         return {
@@ -126,11 +157,29 @@ class Release:
         }
 
     def lock_entry(self) -> dict:
-        return {**self.local_entry(), "dependencies": self.dependencies}
+        entry = {**self.local_entry(), "dependencies": self.dependencies}
+        if self.signature is not None:
+            entry["signature"] = self.signature
+        return entry
+
+    def signature_message(self, name: str) -> bytes:
+        return _RELEASE_DOMAIN + canonical_context_bytes(
+            {
+                "format": "thirsty.package-release/v1",
+                "name": name,
+                "version": self.version,
+                "integrity": self.integrity,
+                "dependencies": self.dependencies,
+            }
+        )
 
 
 def _release(
-    version: str, parts: tuple[str, ...], digest: object, deps: object
+    version: str,
+    parts: tuple[str, ...],
+    digest: object,
+    deps: object,
+    signature: str | None,
 ) -> Release:
     if not parts[-1].endswith(".thirsty"):
         raise ValueError("Package source must be a portable .thirsty file")
@@ -146,7 +195,37 @@ def _release(
         _digest(digest),
         dict(sorted(deps.items())),
         constraints,
+        signature,
     )
+
+
+def _signature(value: object) -> str:
+    if not isinstance(value, str) or _RELEASE_SIGNATURE.fullmatch(value) is None:
+        raise ValueError("Expected a canonical Ed25519 package release signature")
+    return value
+
+
+def _verify_publisher(
+    name: str, release: Release, keys: dict[str, bytes] | None
+) -> None:
+    if keys is None:
+        if release.signature is not None:
+            raise ValueError(f"Signed package {name!r} requires registry.trust pins")
+        return
+    key = keys.get(name)
+    if key is None:
+        raise ValueError(f"No trusted publisher key for package {name!r}")
+    if release.signature is None:
+        raise ValueError(f"Missing publisher signature for package {name!r}")
+    try:
+        Ed25519PublicKey.from_public_bytes(key).verify(
+            bytes.fromhex(release.signature.removeprefix("ed25519:")),
+            release.signature_message(name),
+        )
+    except InvalidSignature:
+        raise ValueError(
+            f"Invalid publisher signature for {name!r} version {release.version!r}"
+        ) from None
 
 
 def _select(
@@ -228,9 +307,9 @@ def _locked_catalog(
     return LockedCatalog(parts, frozenset(direct), selected, owners)
 
 
-def resolve_catalog(
-    root: Path, path: tuple[str, ...], direct: dict[str, Constraint]
-) -> tuple[LockedCatalog, str]:
+def _catalog_releases(
+    root: Path, path: tuple[str, ...]
+) -> tuple[dict[str, list[Release]], str]:
     raw = read_file_bytes(path, _MAX_CATALOG, root=root)
     data = tomllib.loads(raw.decode("utf-8"))
     packages = data.get("packages")
@@ -249,7 +328,7 @@ def resolve_catalog(
             if (
                 not isinstance(spec, dict)
                 or not {"source", "integrity"} <= spec.keys()
-                or (spec.keys() - {"source", "integrity", "dependencies"})
+                or (spec.keys() - {"source", "integrity", "dependencies", "signature"})
             ):
                 raise ValueError(
                     f"Invalid catalog entry for {name!r} version {version!r}"
@@ -263,13 +342,48 @@ def resolve_catalog(
             owners.add(key)
             available.append(
                 _release(
-                    version, parts, spec["integrity"], spec.get("dependencies", {})
+                    version,
+                    parts,
+                    spec["integrity"],
+                    spec.get("dependencies", {}),
+                    _signature(spec["signature"]) if "signature" in spec else None,
                 )
             )
         catalog[name] = sorted(available, key=lambda item: item.order, reverse=True)
-    return _locked_catalog(path, direct, _select(catalog, direct)), content_integrity(
-        raw
-    )
+    return catalog, content_integrity(raw)
+
+
+def resolve_catalog(
+    root: Path,
+    path: tuple[str, ...],
+    direct: dict[str, Constraint],
+    keys: dict[str, bytes] | None = None,
+) -> tuple[LockedCatalog, str]:
+    catalog, digest = _catalog_releases(root, path)
+    selected = _select(catalog, direct)
+    for name, release in selected.items():
+        _verify_publisher(name, release, keys)
+    return _locked_catalog(path, direct, selected), digest
+
+
+def sign_package_release(catalog: Path, name: str, version: str, key_path: Path) -> str:
+    """Sign an existing catalog release after verifying its local source bytes."""
+    from utf.thirsty_lang.artifact_signature import load_artifact_signer
+
+    name = _package_name(name)
+    requested = _version(version)
+    path = file_parts(catalog.name)
+    if len(path) != 1 or not path[0].endswith(".toml"):
+        raise ValueError("Expected a package catalog .toml file")
+    root = catalog.parent.resolve(strict=True)
+    releases, _ = _catalog_releases(root, path)
+    for release in releases.get(name, ()):
+        if release.order == requested:
+            read_package_source(root, release)
+            key = load_artifact_signer(key_path)
+            signed = key.private_key().sign(release.signature_message(name))
+            return "ed25519:" + signed.hex()
+    raise ValueError(f"Package {name!r} version {version!r} is absent from the catalog")
 
 
 def read_locked_catalog(lock: dict, manifest: dict) -> LockedCatalog:
@@ -278,6 +392,14 @@ def read_locked_catalog(lock: dict, manifest: dict) -> LockedCatalog:
     if path is None or not isinstance(dependencies, dict):
         raise ValueError("A package lock requires its registry manifest")
     direct = registry_dependencies(dependencies)
+    keys = publisher_keys(manifest)
+    lock_version = (
+        SIGNED_CATALOG_LOCK_VERSION if keys is not None else CATALOG_LOCK_VERSION
+    )
+    if lock.get("lockfile_version") != lock_version:
+        raise ValueError(
+            f"This registry manifest requires lockfile version {lock_version}"
+        )
     recorded = lock.get("registry")
     selected = lock.get("packages")
     if (
@@ -289,22 +411,26 @@ def read_locked_catalog(lock: dict, manifest: dict) -> LockedCatalog:
     ):
         raise ValueError("Invalid locked package tables")
     _digest(recorded["integrity"])
+    fields = {"version", "resolved", "integrity", "dependencies"}
+    if keys is not None:
+        fields.add("signature")
     result: dict[str, Release] = {}
     for name, entry in selected.items():
         _package_name(name)
-        if not isinstance(entry, dict) or set(entry) != {
-            "version",
-            "resolved",
-            "integrity",
-            "dependencies",
-        }:
+        if not isinstance(entry, dict) or set(entry) != fields:
             raise ValueError("Invalid locked package entry")
         parts = file_parts(entry["resolved"])
         if len(parts) <= len(path) - 1 or parts[: len(path) - 1] != path[:-1]:
             raise ValueError("Locked package source escapes its catalog directory")
-        result[name] = _release(
-            entry["version"], parts, entry["integrity"], entry["dependencies"]
+        candidate = _release(
+            entry["version"],
+            parts,
+            entry["integrity"],
+            entry["dependencies"],
+            _signature(entry["signature"]) if keys is not None else None,
         )
+        _verify_publisher(name, candidate, keys)
+        result[name] = candidate
 
     reached: set[str] = set()
     pending = list(direct.items())

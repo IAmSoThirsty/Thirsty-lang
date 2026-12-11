@@ -172,7 +172,9 @@ class PackageManager:
     def generate_lock(self, dependencies: dict | None = None) -> dict:
         from utf.thirsty_lang.package_catalog import (
             CATALOG_LOCK_VERSION,
+            SIGNED_CATALOG_LOCK_VERSION,
             catalog_path,
+            publisher_keys,
             read_package_source,
             registry_dependencies,
             resolve_catalog,
@@ -191,6 +193,7 @@ class PackageManager:
         if direct and registry is None:
             raise ValueError("Registry dependencies require a catalog in thirsty.toml")
         catalog = None
+        lock_version = LOCKFILE_VERSION
         packages = {}
         entries = {
             name: self._dependency_entry(name, spec, runtime)
@@ -208,7 +211,13 @@ class PackageManager:
                 raise ValueError(
                     "Registry or dependencies differ from the saved thirsty.toml"
                 )
-            catalog, catalog_digest = resolve_catalog(root, registry, direct)
+            keys = publisher_keys(current)
+            catalog, catalog_digest = resolve_catalog(root, registry, direct, keys)
+            lock_version = (
+                SIGNED_CATALOG_LOCK_VERSION
+                if keys is not None
+                else CATALOG_LOCK_VERSION
+            )
             for name, release in catalog.selected.items():
                 read_package_source(root, release)
                 packages[name] = release.lock_entry()
@@ -226,9 +235,7 @@ class PackageManager:
             if not entry["resolved"].startswith("thirst::"):
                 sources[entry["resolved"]] = entry["integrity"]
         self.lock = {
-            "lockfile_version": CATALOG_LOCK_VERSION
-            if catalog is not None
-            else LOCKFILE_VERSION,
+            "lockfile_version": lock_version,
             "runtime_integrity": runtime,
             "manifest_integrity": (
                 content_integrity(manifest_bytes)
@@ -284,6 +291,7 @@ class PackageManager:
     def verify_integrity(self) -> list[dict]:
         from utf.thirsty_lang.package_catalog import (
             CATALOG_LOCK_VERSION,
+            SIGNED_CATALOG_LOCK_VERSION,
             read_locked_catalog,
             read_package_source,
         )
@@ -302,6 +310,7 @@ class PackageManager:
         if type(version) is not int or version not in (
             LOCKFILE_VERSION,
             CATALOG_LOCK_VERSION,
+            SIGNED_CATALOG_LOCK_VERSION,
         ):
             return [
                 {
@@ -332,10 +341,18 @@ class PackageManager:
         try:
             local_manifest = tomllib.loads((manifest_bytes or b"").decode("utf-8"))
             if version == LOCKFILE_VERSION and "registry" in local_manifest:
-                raise ValueError("A registry manifest requires lockfile version 3")
+                registry = local_manifest["registry"]
+                required = (
+                    SIGNED_CATALOG_LOCK_VERSION
+                    if isinstance(registry, dict) and "trust" in registry
+                    else CATALOG_LOCK_VERSION
+                )
+                raise ValueError(
+                    f"A registry manifest requires lockfile version {required}"
+                )
             catalog = (
                 read_locked_catalog(self.lock, local_manifest)
-                if version == CATALOG_LOCK_VERSION
+                if version in (CATALOG_LOCK_VERSION, SIGNED_CATALOG_LOCK_VERSION)
                 else None
             )
         except ValueError as error:

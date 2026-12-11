@@ -1715,8 +1715,9 @@ services were not contacted to establish these results.
   Python version. Run `thirsty lock` explicitly after intended changes and use
   `thirsty run --locked source.thirsty`. Legacy locks fail verification. Local
   source and bundled stdlib resolve through v2. Projects with a local package
-  catalog use v3. A lock records content integrity relative to its trusted
-  baseline. Trust in the lock and the runtime comes from the operator.
+  catalog use v3, or v4 when the project pins package publisher keys.
+  Lockfiles record content integrity relative to the operator's trusted
+  manifest and runtime.
 
 ### Offline package catalogs
 
@@ -1762,8 +1763,39 @@ import a registry package declared in its own manifest.
 
 The locked hosts use the selected local source files and verify their
 digests. The catalog is needed to resolve a new lock. Existing locks can
-run offline without consulting the catalog. Remote download, publication,
-and registry signature infrastructure remain separate work.
+run offline without consulting the catalog.
+
+#### Sign and pin package publishers
+
+A publisher can sign an existing catalog entry after completing its source
+digest and dependency declarations. Use a dedicated private artifact-signing
+key. Place the printed field in the release table itself, before its
+.dependencies table if it has one.
+
+~~~sh
+tarl keygen artifact-signer --key-id counter-publisher --out counter-publisher.key
+thirsty package-sign vendor/catalog.toml counter 1.2.0 --key-file counter-publisher.key
+~~~
+
+The command prints a TOML signature field and leaves the catalog file in
+place. It verifies the current source bytes against the entry before signing.
+Keep the private key with the publisher. Give consumers the public key over
+a channel they already trust.
+
+Consumers add a [registry.trust] table to their own thirsty.toml file. For
+each package, use its name as the key and the public key file's 64-character
+public_key value as the string value, prefixed with ed25519:. Trust pins come
+from the consumer's manifest. Every selected package needs a pin, including
+transitive dependencies.
+
+Run thirsty lock to generate version 4. A signature binds the package name,
+exact release version, source SHA-256, and dependency constraints. The
+consumer selects the path under its vendor directory. An invalid, missing,
+or unpinned publisher signature stops locking and leaves the previous lock
+in place. Locked execution verifies signatures again from the lock and
+manifest, then checks the source bytes and applies normal TARL authorization.
+Unsigned catalogs continue to use version 3. Remote acquisition, publisher
+registration, and automatic key rotation remain separate work.
 
 ### Portable SQLite snapshot queries
 

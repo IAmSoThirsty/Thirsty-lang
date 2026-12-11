@@ -589,6 +589,14 @@ def main():
         "--update", action="store_true", help="Update existing lockfile"
     )
 
+    package_sign = subparsers.add_parser(
+        "package-sign", help="Sign a catalog release for a pinned package publisher"
+    )
+    package_sign.add_argument("catalog", type=Path)
+    package_sign.add_argument("name")
+    package_sign.add_argument("version")
+    package_sign.add_argument("--key-file", type=Path, required=True)
+
     perimeter_parser = subparsers.add_parser(
         "perimeter", help="Serve a local Chimera catalog session over JSON lines"
     )
@@ -703,6 +711,8 @@ def main():
             cmd_audit(args)
         elif args.command == "lock":
             cmd_lock(args)
+        elif args.command == "package-sign":
+            cmd_package_sign(args)
         elif args.command == "perimeter":
             cmd_perimeter(args)
         elif args.command == "verify-binary-admission":
@@ -4620,6 +4630,16 @@ def cmd_lock(args):
     if not pm.write_lock():
         raise OSError("Could not write thirsty.lock")
     print("Lockfile generated: thirsty.lock")
+
+
+def cmd_package_sign(args):
+    """Print the catalog field for an offline package release signature."""
+    from utf.thirsty_lang.package_catalog import sign_package_release
+
+    signature = sign_package_release(
+        args.catalog, args.name, args.version, args.key_file
+    )
+    print(f'signature = "{signature}"')
 
 
 def cmd_doctor(args):

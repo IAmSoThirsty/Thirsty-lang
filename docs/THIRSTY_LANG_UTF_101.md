@@ -677,7 +677,9 @@ A project can keep a local catalog of versioned source dependencies. Its catalog
 records requirements. `thirsty lock` selects a compatible graph and seals
 it in a v3 lock. Locked programs import packages with `import "pkg::counter" as counter`.
 Use an explicit alias and grant import on the selected file's canonical
-path. See the general-purpose guide for the catalog and manifest format.
+path. For signed catalogs, the project pins Ed25519 publisher keys by package name in its manifest.
+Lockfile v4 verifies each selected release signature and its source digest on both hosts, including
+transitive dependencies. See the general-purpose guide for the catalog and manifest format.
 
 The M3.5 checker distinguishes struct/enum constructors from their instances
 using `ConstructorType`. Aliases and collection selections retain that identity;
