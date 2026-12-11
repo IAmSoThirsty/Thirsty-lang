@@ -475,6 +475,10 @@ second module header also requires a cleared session.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.
+- The reference `thirst::process.run` adapter checks logical cancellation and
+  the run deadline before spawning and while polling child output. It keeps
+  the execution active until direct-child cleanup runs. Descendant processes
+  require a separate containment boundary.
 - Foreign callbacks and blocking I/O are cooperative boundaries. Cancellation
   does not terminate arbitrary Python, interrupt every OS call, or stop work
   independently created by a host callback.

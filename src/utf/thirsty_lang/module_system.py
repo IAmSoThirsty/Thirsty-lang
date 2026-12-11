@@ -22,6 +22,7 @@ from utf.thirsty_lang import (
     text_tools,
     time_tools,
 )
+from utf.thirsty_lang.execution import checkpoint_execution
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
@@ -731,6 +732,7 @@ def _make_process_module() -> dict:
         creation_flags = 0
         if sys.platform == "win32":
             creation_flags = subprocess.CREATE_NO_WINDOW
+        checkpoint_execution()
         process = subprocess.Popen(
             command,
             shell=False,
@@ -748,6 +750,7 @@ def _make_process_module() -> dict:
             raise RuntimeError("Process output pipe unavailable")
         try:
             while True:
+                checkpoint_execution()
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     raise subprocess.TimeoutExpired(
@@ -779,16 +782,19 @@ def _make_process_module() -> dict:
                         command[:1], timeout, output=bytes(output)
                     )
                 time.sleep(min(0.005, remaining))
+            checkpoint_execution()
             if returncode:
                 raise subprocess.CalledProcessError(
                     returncode, command[:1], output=bytes(output)
                 )
             return output.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
         finally:
-            if process.poll() is None:
-                process.kill()
-            process.wait(timeout=1)
-            pipe.close()
+            try:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=1)
+            finally:
+                pipe.close()
 
     def exit(code: int = 0) -> None:
         if type(code) is not int:

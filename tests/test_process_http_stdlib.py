@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 import urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -243,6 +244,107 @@ def test_process_timeout_and_output_overflow_reap_direct_child(monkeypatch):
         )
     assert children[-1].poll() is not None
     assert process["run"]([sys.executable, "-c", "pass"], 10, 0) == ""
+
+
+@pytest.mark.parametrize("reason", ["cancelled", "deadline exceeded"])
+def test_governed_process_stops_and_reaps_real_child(tmp_path, monkeypatch, reason):
+    from pathlib import Path
+
+    from utf.tarl.core import PolicyParser
+    from utf.tarl.runtime import TarlRuntime
+    from utf.thirsty_lang.execution import ExecutionLimits, ExecutionStopped
+    from utf.thirsty_lang.interpreter import Interpreter
+    from utf.thirsty_lang.lexer import Lexer
+    from utf.thirsty_lang.parser import Parser
+
+    ready = tmp_path / "ready"
+    release = tmp_path / "release"
+    completed = tmp_path / "completed"
+    child_source = (
+        "from pathlib import Path\n"
+        "import sys, time\n"
+        "ready, release, completed = map(Path, sys.argv[1:])\n"
+        "deadline = time.monotonic() + 25\n"
+        "ready.touch(exist_ok=False)\n"
+        "while not release.exists() and time.monotonic() < deadline:\n"
+        "    time.sleep(0.01)\n"
+        "completed.touch(exist_ok=False)\n"
+    )
+    argv = [
+        Path(sys.executable).as_posix(),
+        "-I",
+        "-B",
+        "-c",
+        child_source,
+        ready.as_posix(),
+        release.as_posix(),
+        completed.as_posix(),
+    ]
+    lexer = Lexer(
+        'module child_probe: governed\nimport "thirst::process" as child\n'
+        f"child.run({json.dumps(argv)}, 20, 0)\n"
+    )
+    parser = Parser(lexer.lex())
+    program = parser.parse()
+    assert not lexer.errors and not parser.errors
+
+    launch = subprocess.Popen
+    children = []
+
+    def track_child(*args, **kwargs):
+        process = launch(*args, **kwargs)
+        children.append(process)
+        return process
+
+    monkeypatch.setattr(subprocess, "Popen", track_child)
+    runtime = TarlRuntime(
+        PolicyParser.parse(
+            "policy process_test\n"
+            'when action == "import" and authority == "test_operator" => ALLOW\n'
+            'when action == "execute" and authority == "test_operator" => ALLOW\n'
+            "when true => DENY\n"
+        )
+    )
+    interpreter = Interpreter(
+        execution_limits=ExecutionLimits(
+            timeout_seconds=5 if reason == "deadline exceeded" else 15
+        )
+    )
+    interpreter.attach_tarl(runtime)
+    interpreter.set_authority("test_operator")
+    outcomes = []
+
+    def execute():
+        try:
+            outcomes.append(interpreter.interpret(program))
+        except BaseException as error:
+            outcomes.append(error)
+
+    worker = threading.Thread(target=execute)
+    worker.start()
+    try:
+        ready_deadline = time.monotonic() + 7
+        while not ready.exists() and worker.is_alive() and time.monotonic() < ready_deadline:
+            time.sleep(0.005)
+        assert ready.exists(), outcomes
+        assert len(children) == 1
+        assert children[0].poll() is None
+        if reason == "cancelled":
+            assert interpreter.cancel() is True
+        worker.join(8 if reason == "deadline exceeded" else 3)
+        assert not worker.is_alive(), "the interpreter is still waiting for the stopped child"
+        assert len(outcomes) == 1
+        assert isinstance(outcomes[0], ExecutionStopped)
+        assert outcomes[0].reason == reason
+        assert children[0].returncode is not None
+        assert not completed.exists()
+        assert interpreter.cancel() is False
+        assert interpreter.interpret(Parser(Lexer("42").lex()).parse()) == 42
+    finally:
+        release.touch()
+        worker.join(22)
+        if not worker.is_alive():
+            interpreter.close()
 
 
 def test_process_rejects_implicit_shell_and_invalid_arguments(monkeypatch):

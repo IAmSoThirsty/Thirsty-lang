@@ -1750,8 +1750,10 @@ services were not contacted to establish these results.
   argument strings, defaults to 30 seconds/1 MiB, and invokes no implicit shell.
   Windows batch files are rejected because the OS can invoke a shell for them.
   Successful output is UTF-8 text with stderr merged into stdout; nonzero status,
-  timeout, or overflow raises. The direct child is killed/reaped on failure;
-  descendant/process-tree containment remains an OS isolation requirement.
+  timeout, or overflow raises. A reference-host execution deadline or operator
+  cancellation stops the output loop and kills and reaps the direct child
+  before returning the execution error. Descendant containment requires OS
+  isolation.
 - JSON parsing rejects duplicate object keys and non-finite numbers; JSON output
   requires string object keys and finite numbers. TOML parsing uses `tomllib`;
   the validated serializer rejects unsupported values such as null.
