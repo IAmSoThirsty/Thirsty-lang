@@ -2207,6 +2207,7 @@ def _transpile_to_js(
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
+    from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
     from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
     from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
     from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
@@ -2368,6 +2369,7 @@ def _transpile_to_js(
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
             graphemes=GRAPHEME_MODULE in imported_paths,
+            casing=CASING_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,

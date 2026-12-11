@@ -86,6 +86,7 @@ from utf.thirsty_lang.ast import (
 )
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
+from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
 from utf.thirsty_lang.control_flow_instructions import (
     BranchInstruction,
     CleanupInstruction,
@@ -2075,6 +2076,16 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == CASING_MODULE:
+            descriptor = ModuleType(
+                CASING_MODULE,
+                {
+                    name: FunctionType(
+                        [StringType(), StringType()], StringType(), effects=frozenset()
+                    )
+                    for name in ("lower", "upper")
+                },
+            )
         elif stmt.module_path == GRAPHEME_MODULE:
             descriptor = ModuleType(
                 GRAPHEME_MODULE,
@@ -2254,14 +2265,18 @@ class Checker:
                 )
             signatures[name] = FunctionType(
                 [
-                    self._resolve_type(annotation, stmt, deferred=True)
-                    if annotation
-                    else AnyType()
+                    (
+                        self._resolve_type(annotation, stmt, deferred=True)
+                        if annotation
+                        else AnyType()
+                    )
                     for _, annotation in params
                 ],
-                self._resolve_type(result, stmt, deferred=True)
-                if result
-                else AnyType(),
+                (
+                    self._resolve_type(result, stmt, deferred=True)
+                    if result
+                    else AnyType()
+                ),
                 param_names=names,
             )
         descriptor.method_sigs.update(signatures)
@@ -3067,9 +3082,7 @@ class Checker:
                     (
                         unify(item.inner_type, VoidType())
                         if isinstance(item, ReservoirType)
-                        else item
-                        if isinstance(item, AnyType)
-                        else VoidType()
+                        else item if isinstance(item, AnyType) else VoidType()
                     )
                     for item in _alternatives(self._check_expr(expr.target))
                 ]
@@ -3199,9 +3212,11 @@ class Checker:
             ):
                 slice_type = _join_types(
                     [
-                        _slice_tuple_shape(item, bounds)
-                        if isinstance(item, PositionalTupleType)
-                        else item
+                        (
+                            _slice_tuple_shape(item, bounds)
+                            if isinstance(item, PositionalTupleType)
+                            else item
+                        )
                         for item in _alternatives(collection_type)
                     ]
                 )

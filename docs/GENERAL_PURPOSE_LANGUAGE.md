@@ -3121,6 +3121,34 @@ They refuse more than 30 consecutive nonstarters after the chosen
 decomposition to bound canonical reordering work.
 
 
+### Locale-aware Unicode casing
+
+Import `thirst::casing` to convert text with an explicit Unicode casing profile.
+
+```thirsty
+import "thirst::casing" as casing
+
+pour casing.lower("Iİ", "tr")
+pour casing.upper("Straße", "und")
+```
+
+Both `lower(value, locale)` and `upper(value, locale)` return a String.
+`und` selects default casing. `tr`, `az`, and `lt` select Turkish,
+Azerbaijani, and Lithuanian tailoring. Profile codes are ASCII
+case-insensitive. Other codes produce a catchable data error.
+
+Both hosts apply the pinned Unicode 17.0.0 rules, including contextual Greek
+final sigma and the position of combining dots in language-specific casing.
+Case conversion operates directly on the original Unicode scalars. Use `thirst::text.normalize` for explicit normalization.
+Casing uses bounded input, output, and scan work.
+
+The policy must allow importing `thirst::casing`. Its operations have no
+ambient effects and may run within an explicit empty function effect bound.
+The casing tables can be regenerated with
+`python scripts/build_casing_tables.py UCD_DIRECTORY src/utf/thirsty_lang/_casing_data.py`.
+The generator checks the hashes of the
+[Unicode 17.0.0 data files](https://www.unicode.org/Public/17.0.0/ucd/).
+
 ### Unicode grapheme clusters
 
 Use the `thirst::grapheme` namespace to work with Unicode extended grapheme

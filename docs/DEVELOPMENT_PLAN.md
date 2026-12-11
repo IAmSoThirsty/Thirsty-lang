@@ -531,7 +531,9 @@ Unicode database on both hosts. The separate
 [grapheme namespace](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
 splits and counts Unicode 17.0 extended grapheme clusters on both hosts,
 with bounded scans, import authorization, and the full Unicode
-conformance corpus. Locale-aware transforms remain open.
+conformance corpus. The [casing namespace](GENERAL_PURPOSE_LANGUAGE.md#locale-aware-unicode-casing)
+now applies bounded Unicode 17 lower and upper casing on both hosts, with
+explicit default, Turkish, Azerbaijani, and Lithuanian profiles.
 
 The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid

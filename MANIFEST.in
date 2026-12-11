@@ -1,2 +1,3 @@
 recursive-include tests/fixtures *
 include output/pdf/Thirsty-Lang-UTF-101.pdf
+include scripts/build_casing_tables.py

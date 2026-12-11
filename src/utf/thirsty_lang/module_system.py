@@ -14,6 +14,7 @@ from typing import Any
 
 from utf.thirsty_lang import (
     binary_codec,
+    casing_tools,
     crypto_tools,
     csv_codec,
     decimal_statistics,
@@ -144,6 +145,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
         }
     ),
     grapheme_tools.MODULE: frozenset({"split", "count"}),
+    casing_tools.MODULE: frozenset({"lower", "upper"}),
     decimal_statistics.MODULE: frozenset(
         {"variance", "sample_variance", "stddev", "sample_stddev"}
     ),
@@ -1718,6 +1720,7 @@ STDLIB_MODULES = {
     decimal_statistics.MODULE: decimal_statistics.exports,
     text_tools.TEXT_MODULE: _make_text_module,
     grapheme_tools.MODULE: _make_grapheme_module,
+    casing_tools.MODULE: casing_tools.exports,
     binary_codec.MODULE: lambda: {
         "encode_int": binary_codec.encode_int,
         "decode_int": binary_codec.decode_int,

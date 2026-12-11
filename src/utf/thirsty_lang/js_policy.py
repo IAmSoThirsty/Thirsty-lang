@@ -26,7 +26,8 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
-from utf.thirsty_lang import csv_codec, grapheme_tools
+from utf.thirsty_lang import casing_tools, csv_codec, grapheme_tools
+from utf.thirsty_lang._casing_data import UNICODE_VERSION as CASING_VERSION
 from utf.thirsty_lang._grapheme_data import UNICODE_VERSION
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.crypto_tools import (
@@ -129,7 +130,12 @@ _GRAPHEME_OPERATIONS = {
     grapheme_tools.SPLIT_OP: grapheme_tools.split,
     grapheme_tools.COUNT_OP: grapheme_tools.count,
 }
+_CASING_OPERATIONS = {
+    casing_tools.LOWER_OP: casing_tools.lower,
+    casing_tools.UPPER_OP: casing_tools.upper,
+}
 _DATA_IMPORTS = {
+    **dict.fromkeys(_CASING_OPERATIONS, casing_tools.MODULE),
     **dict.fromkeys(_GRAPHEME_OPERATIONS, grapheme_tools.MODULE),
     CRYPTO_COMPUTE: CRYPTO_MODULE,
     "json-parse": "thirst::json",
@@ -362,6 +368,8 @@ def _serve(
                 keys.add("hex")
             elif op == "normalize-text":
                 keys.add("form")
+            elif op in _CASING_OPERATIONS:
+                keys.update({"locale", "casing_version"})
             elif op in _GRAPHEME_OPERATIONS:
                 keys.add("grapheme_version")
             elif op == "json-parse-checked":
@@ -694,6 +702,16 @@ def _serve(
                 output = json.dumps(segments, ensure_ascii=True).encode("ascii")
             except (TypeError, ValueError) as error:
                 print(f"Grapheme operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _CASING_OPERATIONS:
+            if request["casing_version"] != CASING_VERSION:
+                print("Incompatible Unicode casing data version", file=stderr)
+                return 1
+            try:
+                result = _CASING_OPERATIONS[op](request["value"], request["locale"])
+                output = json.dumps(result, ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(f"Casing operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op == "normalize-text":
             try:

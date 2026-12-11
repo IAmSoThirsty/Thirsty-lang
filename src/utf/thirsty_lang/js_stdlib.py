@@ -5,6 +5,7 @@ import math
 import re
 
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
+from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
 from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
@@ -39,6 +40,7 @@ NODE_MODULES = (
     TIME_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,
+    CASING_MODULE,
     BINARY_MODULE,
     PATH_MODULE,
     RANGE_MODULE,
@@ -704,8 +706,7 @@ function __importStdlib(module) {
 
 
 # Register only when compiled source imports the reservoir namespace.
-RESERVOIR_RUNTIME = (
-    r"""
+RESERVOIR_RUNTIME = r"""
 function __reservoirModule() {
   return new Map([
     ['size', __stdlibFunction(list => {
@@ -729,15 +730,12 @@ function __reservoirModule() {
     }, 2)],
   ]);
 }
-"""
-    + f"__stdlib.set({json.dumps(RESERVOIR_MODULE)}, __reservoirModule);\n"
-)
+""" + f"__stdlib.set({json.dumps(RESERVOIR_MODULE)}, __reservoirModule);\n"
 
 
 FILE_CHUNK_RUNTIME = (
     f"\nconst __fileChunkMaxOffset = {FILE_CHUNK_MAX_OFFSET}n;\n"
-    f"const __fileChunkStep = {FILE_CHUNK_BYTES_PER_STEP};\n"
-    + r"""
+    f"const __fileChunkStep = {FILE_CHUNK_BYTES_PER_STEP};\n" + r"""
 function __fileChunks() {
   return new Map([['read', __stdlibFunction((path, offset, limit) => {
     __inputPath(path);
@@ -758,8 +756,7 @@ function __fileChunks() {
     return __immutable('bytes', bytes);
   }, 3)]]);
 }
-"""
-    + f"__stdlib.set({json.dumps(FILE_CHUNKS_MODULE)}, __fileChunks);\n"
+""" + f"__stdlib.set({json.dumps(FILE_CHUNKS_MODULE)}, __fileChunks);\n"
 )
 
 
