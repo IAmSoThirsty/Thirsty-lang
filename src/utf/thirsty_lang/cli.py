@@ -2222,6 +2222,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
     from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
     from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+    from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
     from utf.thirsty_lang.js_host import host_prelude
     from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, READ_TARGETS
     from utf.thirsty_lang.js_path import PATH_MODULE
@@ -2385,6 +2386,7 @@ def _transpile_to_js(
             timezones=TIMEZONE_MODULE in imported_paths,
             urls=URL_MODULE in imported_paths,
             dns=DNS_MODULE in imported_paths,
+            https=HTTPS_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,

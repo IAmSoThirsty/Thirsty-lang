@@ -1770,6 +1770,42 @@ target. A failed lookup raises a recoverable error. A run stop interrupts and
 reaps the owned resolver process. Address discovery grants no permission to
 connect. A connection or HTTP request still needs its own authorization.
 
+## Governed HTTPS retrieval
+
+Import `thirst::https` to retrieve binary content from a named HTTPS origin
+on the reference interpreter and governed Node. `get(url, peer[, timeout_ms[,
+max_bytes]])` takes an HTTPS URL and an explicit numeric peer. It returns a
+dictionary with `status` as an Int and the complete response `body` as Bytes.
+The default request deadline is 5,000 milliseconds and the response limit is
+1 MiB. The timeout accepts 1 through 15,000 milliseconds and the response
+limit accepts 0 through 1,048,576 bytes.
+
+Both hosts use one canonical TARL `network` target containing the complete URL
+and the selected peer. The encoded path and query are sent as written. The
+client dials the selected numeric address directly and verifies the URL's host
+identity against the TLS certificate. The host's trust store is used by default.
+An operator can select a custom CA bundle using `SSL_CERT_FILE` before launching
+the runtime. Keep the trust store under operator control.
+
+```thirsty
+module download: governed
+import "thirst::https" as https
+drink response = https.get("https://data.example.org/report", "192.0.2.10")
+pour response["status"]
+```
+
+```tarl
+when action == "import" and target == "thirst::https" => ALLOW
+when action == "network" and target == "thirst::https.get:https://data.example.org/report via 192.0.2.10" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+Redirects are returned as responses and require a new authorized call to
+follow. DNS lookup can supply candidate addresses through its own TARL
+permission. TLS, framing, and byte-limit failures raise recoverable errors.
+Cancellation and deadlines reap the host worker and abandon the connection.
+
 ## Serialization, SQL, crypto, and locks
 
 - `fs.read_file(path[, max_bytes])` optionally bounds the bytes read before

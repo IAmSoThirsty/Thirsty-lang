@@ -7,7 +7,7 @@ from ipaddress import ip_address
 
 import pytest
 
-from utf.thirsty_lang import dns_tools, js_policy
+from utf.thirsty_lang import dns_tools, js_policy, network_worker
 
 from .test_js_source_modules import launch, write
 
@@ -57,7 +57,7 @@ def test_normalization_and_sorting_never_open_a_connection():
 
 def test_stopped_lookup_reaps_the_real_resolver(monkeypatch):
     workers = []
-    original = dns_tools.subprocess.Popen
+    original = network_worker.subprocess.Popen
 
     def observe(*args, **kwargs):
         worker = original(*args, **kwargs)
@@ -71,7 +71,7 @@ def test_stopped_lookup_reaps_the_real_resolver(monkeypatch):
         if workers:
             raise Stopped
 
-    monkeypatch.setattr(dns_tools.subprocess, "Popen", observe)
+    monkeypatch.setattr(network_worker.subprocess, "Popen", observe)
     with pytest.raises(Stopped):
         dns_tools.lookup("localhost", 10000, checkpoint=checkpoint)
     assert len(workers) == 1
@@ -80,14 +80,14 @@ def test_stopped_lookup_reaps_the_real_resolver(monkeypatch):
 
 def test_private_broker_denies_before_worker_creation(monkeypatch):
     workers = []
-    original = dns_tools.subprocess.Popen
+    original = network_worker.subprocess.Popen
 
     def observe(*args, **kwargs):
         worker = original(*args, **kwargs)
         workers.append(worker)
         return worker
 
-    monkeypatch.setattr(dns_tools.subprocess, "Popen", observe)
+    monkeypatch.setattr(network_worker.subprocess, "Popen", observe)
     base = {
         "op": dns_tools.LOOKUP_OP,
         "value": "LOCALHOST",

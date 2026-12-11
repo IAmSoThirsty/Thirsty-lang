@@ -34,6 +34,7 @@ from utf.thirsty_lang import (
     csv_codec,
     dns_tools,
     grapheme_tools,
+    https_tools,
     timezone_tools,
     url_tools,
 )
@@ -189,6 +190,7 @@ _PRIVATE_OPS = (
     "governed-call",
     "validate-governed-context",
     dns_tools.LOOKUP_OP,
+    https_tools.GET_OP,
 )
 
 
@@ -196,8 +198,8 @@ class _OutputDeadline(TimeoutError):
     """Execution expired before a filesystem change could occur."""
 
 
-class _SnapshotDeadline(TimeoutError):
-    """Execution expired while evaluating a bounded in-memory SQL query."""
+class _DataDeadline(TimeoutError):
+    """Execution expired within an admitted data adapter."""
 
 
 class _DelimitedExpression(SafeExpr):
@@ -328,9 +330,9 @@ def _serve(
             return True
         return False
 
-    def snapshot_checkpoint() -> None:
+    def data_checkpoint() -> None:
         if expired():
-            raise _SnapshotDeadline
+            raise _DataDeadline
 
     if expired():
         return 124
@@ -392,6 +394,8 @@ def _serve(
                 keys.add("fallback")
             elif op == dns_tools.LOOKUP_OP:
                 keys.add("timeout")
+            elif op == https_tools.GET_OP:
+                keys.update({"peer", "timeout", "limit"})
             elif op == "write-file":
                 keys.add("text")
             elif op == "write-bytes":
@@ -508,6 +512,16 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = dns_tools.MODULE
             action, target = "network", dns_tools.TARGET_PREFIX + dns_name
+        elif op == https_tools.GET_OP:
+            try:
+                https_request = https_tools.prepare_get(
+                    request["value"], request["peer"], request["timeout"], request["limit"]
+                )
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = https_tools.MODULE
+            action, target = "network", https_request.policy_target
         elif op in _DATA_IMPORTS:
             action, target = "import", _DATA_IMPORTS[op]
         elif op in CLOCK_TARGETS:
@@ -784,15 +798,26 @@ def _serve(
         elif op == dns_tools.LOOKUP_OP:
             try:
                 output = json_value_reply(
-                    dns_tools.lookup(dns_name, dns_timeout, checkpoint=snapshot_checkpoint)
+                    dns_tools.lookup(dns_name, dns_timeout, checkpoint=data_checkpoint)
                 )
-            except _SnapshotDeadline:
+            except _DataDeadline:
                 return 124
             except TimeoutError:
                 print("DNS lookup timed out", file=stderr)
                 return GUEST_OPERATION_FAILED
             except (OSError, ValueError):
                 print("DNS lookup failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == https_tools.GET_OP:
+            try:
+                reply = https_tools.get_prepared(https_request, checkpoint=data_checkpoint)
+                status, body = reply["status"], reply["body"]
+                assert isinstance(status, int) and isinstance(body, bytes)
+                output = json.dumps([status, body.hex()]).encode("ascii")
+            except _DataDeadline:
+                return 124
+            except (OSError, ValueError) as error:
+                print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _URL_OPERATIONS:
             try:
@@ -816,8 +841,8 @@ def _serve(
                 return GUEST_OPERATION_FAILED
         elif op == SQLITE_SNAPSHOT_OPERATION:
             try:
-                output = snapshot_response(request["value"], snapshot_checkpoint)
-            except _SnapshotDeadline:
+                output = snapshot_response(request["value"], data_checkpoint)
+            except _DataDeadline:
                 return 124
             except (TypeError, ValueError) as error:
                 print(str(error), file=stderr)

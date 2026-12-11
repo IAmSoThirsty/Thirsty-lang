@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import socket
-import subprocess
 import sys
 from collections.abc import Callable, Iterable
 from ipaddress import IPv4Address, IPv6Address, ip_address
-from pathlib import Path
-from time import monotonic
 
 MODULE = "thirst::dns"
 LOOKUP_OP = "dns-lookup"
@@ -20,7 +16,6 @@ DEFAULT_TIMEOUT_MS = 5000
 MAX_TIMEOUT_MS = 15000
 MAX_ADDRESSES = 64
 _NAME = re.compile(r"[a-zA-Z0-9.-]{1,254}")
-_SYSTEM_ROOT = os.environ.get("SystemRoot") if os.name == "nt" else None
 
 Address = IPv4Address | IPv6Address
 
@@ -83,51 +78,17 @@ def lookup(
     checkpoint: Callable[[], None] | None = None,
 ) -> list[str]:
     """Resolve an absolute name with an owned OS worker and a total wait limit."""
+    from utf.thirsty_lang.network_worker import run_worker
+
     name = canonical_name(host)
-    deadline = monotonic() + checked_timeout(timeout_ms) / 1000
-    if checkpoint is not None:
-        checkpoint()
-    worker_file = Path(__file__).resolve()
-    # A Windows virtual-environment redirector can outlive its interpreter.
-    python = getattr(sys, "_base_executable", None) or sys.executable
-    environment = {"SystemRoot": _SYSTEM_ROOT} if _SYSTEM_ROOT else {}
-    try:
-        worker = subprocess.Popen(
-            [python, "-I", "-B", str(worker_file), name],
-            cwd=worker_file.parent,
-            env=environment,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-    except OSError:
-        raise ValueError("DNS lookup failed") from None
-    with worker:
-        permit: bytes | None = b"\x01"
-        try:
-            while True:
-                if checkpoint is not None:
-                    checkpoint()
-                remaining = deadline - monotonic()
-                if remaining <= 0:
-                    raise TimeoutError("DNS lookup timed out")
-                try:
-                    output, _ = worker.communicate(permit, timeout=min(0.05, remaining))
-                except subprocess.TimeoutExpired:
-                    permit = None
-                    continue
-                break
-            if checkpoint is not None:
-                checkpoint()
-            if monotonic() >= deadline:
-                raise TimeoutError("DNS lookup timed out")
-        finally:
-            if worker.poll() is None:
-                worker.kill()
-                worker.communicate()
-        if worker.returncode or len(output) > MAX_ADDRESSES * 50:
-            raise ValueError("DNS lookup failed")
+    output = run_worker(
+        __file__,
+        name.encode("ascii"),
+        label="DNS lookup",
+        timeout_ms=checked_timeout(timeout_ms),
+        output_limit=MAX_ADDRESSES * 50,
+        checkpoint=checkpoint,
+    )
     resolved = json.loads(output)
     if type(resolved) is not list or resolved != _addresses(resolved):
         raise ValueError("Invalid address response from the host resolver")
@@ -139,16 +100,13 @@ def exports() -> dict:
 
 
 if __name__ == "__main__":
-    if (
-        len(sys.argv) != 2
-        or _NAME.fullmatch(sys.argv[1]) is None
-        or not sys.argv[1].endswith(".")
-    ):
-        raise SystemExit(2)
-    if sys.stdin.buffer.read(1) != b"\x01":
+    if len(sys.argv) != 1 or sys.stdin.buffer.read(1) != b"\x01":
         raise SystemExit(2)
     try:
-        response = _resolve_absolute(sys.argv[1])
+        name = sys.stdin.buffer.read(255).decode("ascii")
+        if _NAME.fullmatch(name) is None or not name.endswith("."):
+            raise ValueError("Invalid absolute resolver name")
+        response = _resolve_absolute(name)
     except (OSError, ValueError):
         raise SystemExit(1) from None
     print(json.dumps(response, ensure_ascii=True), flush=True)

@@ -73,7 +73,9 @@ def test_reviewed_inventory_covers_the_shipped_registry():
     assert SENSITIVE_STDLIB_CAPABILITIES["thirst::file_chunks"] == {"read": "read"}
     assert SENSITIVE_STDLIB_CAPABILITIES["thirst::dns"] == {"lookup": "network"}
     assert not NO_AMBIENT_STDLIB_EXPORTS["thirst::dns"]
-    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 48
+    assert SENSITIVE_STDLIB_CAPABILITIES["thirst::https"] == {"get": "network"}
+    assert not NO_AMBIENT_STDLIB_EXPORTS["thirst::https"]
+    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 49
     assert all(
         isinstance(names, frozenset) for names in NO_AMBIENT_STDLIB_EXPORTS.values()
     )

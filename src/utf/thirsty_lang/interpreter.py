@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlProof
-from utf.thirsty_lang import dns_tools
+from utf.thirsty_lang import dns_tools, https_tools
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -1767,6 +1767,12 @@ class Interpreter:
                 __is_fs=is_fs,
                 __is_chunk=is_chunk,
             ):
+                if module_path == https_tools.MODULE:
+                    request = https_tools.prepare_get(*args)
+                    self._gate_capability(__action, request.policy_target)
+                    return https_tools.get_prepared(
+                        request, checkpoint=self._execution_domain.checkpoint
+                    )
                 target_detail = args[0] if args else ""
                 if __is_fs or __is_chunk:
                     from utf.thirsty_lang.js_input import file_path_string
