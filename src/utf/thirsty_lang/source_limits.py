@@ -130,9 +130,20 @@ class BoundedDiagnostics(list[Diagnostic]):
 
 
 def check_ast_bounds(root: object) -> None:
-    """Check the tree before recursive downstream visitors, including flat operator chains."""
+    """Validate source before recursive visitors, including flat operator chains."""
+    for _ in walk_ast(root, max_nodes=MAX_AST_NODES):
+        pass
+
+
+def walk_ast(
+    root: object,
+    *,
+    max_nodes: int,
+    max_items: int | None = None,
+) -> Iterator[object]:
+    """Yield syntax nodes in traversal order under structural and traversal bounds."""
     pending: list[tuple[Iterator[object], int]] = [(iter((root,)), 1)]
-    visited = 0
+    nodes = items = 0
     while pending:
         children, depth = pending[-1]
         try:
@@ -140,6 +151,12 @@ def check_ast_bounds(root: object) -> None:
         except StopIteration:
             pending.pop()
             continue
+        if max_items is not None:
+            items += 1
+            if items > max_items:
+                raise SourceLimitError(
+                    f"AST traversal exceeds {max_items} syntax and field visits"
+                )
         if isinstance(node, (tuple, list)):
             if depth > MAX_AST_DEPTH:
                 raise SourceLimitError(f"AST nesting exceeds {MAX_AST_DEPTH} levels")
@@ -147,9 +164,10 @@ def check_ast_bounds(root: object) -> None:
         elif is_dataclass(node) and not isinstance(node, type):
             if depth > MAX_AST_DEPTH:
                 raise SourceLimitError(f"AST nesting exceeds {MAX_AST_DEPTH} levels")
-            visited += 1
-            if visited > MAX_AST_NODES:
-                raise SourceLimitError(f"AST exceeds {MAX_AST_NODES} nodes")
+            nodes += 1
+            if nodes > max_nodes:
+                raise SourceLimitError(f"AST exceeds {max_nodes} nodes")
+            yield node
             members = tuple(
                 getattr(node, field.name)
                 for field in fields(node)

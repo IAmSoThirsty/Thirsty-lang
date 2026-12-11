@@ -132,9 +132,7 @@ from utf.thirsty_lang.source_diagnostics import (
     mark_js_lines,
     runtime_location,
 )
-from utf.thirsty_lang.source_limits import (
-    read_source_text,
-)
+from utf.thirsty_lang.source_limits import SourceLimitError, read_source_text, walk_ast
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
@@ -2090,44 +2088,35 @@ def _authorize_build_governance_loss(target: str, allowed: bool) -> bool:
     return True
 
 
-def _validate_build_mode(ast) -> None:
-    """Preserve strict initialization before any backend artifact is emitted."""
-    import dataclasses
+_BUILD_MAX_AST_NODES = 5_000
+_BUILD_MAX_AST_ITEMS = 100_000
 
+
+def _build_syntax_nodes(ast, *, target: str) -> tuple[object, ...]:
+    try:
+        return tuple(
+            walk_ast(
+                ast, max_nodes=_BUILD_MAX_AST_NODES, max_items=_BUILD_MAX_AST_ITEMS
+            )
+        )
+    except SourceLimitError as error:
+        raise ValueError(f"{target} AST analysis budget exceeded: {error}") from error
+
+
+def _validate_build_mode(ast, syntax_nodes: tuple[object, ...] | None = None) -> None:
+    """Preserve strict initialization before any backend artifact is emitted."""
     if not ast.header or ast.header.mode != "strict":
         return
-    pending = [ast]
-    visited = 0
-    while pending:
-        visited += 1
-        if visited > 5000:
-            raise ValueError("Strict build AST analysis budget exceeded")
-        node = pending.pop()
+    if syntax_nodes is None:
+        syntax_nodes = _build_syntax_nodes(ast, target="Strict build")
+    for node in syntax_nodes:
         if isinstance(node, VariableDecl) and node.init_expr is None:
             raise ValueError("Strict build requires every variable to be initialized")
-        if dataclasses.is_dataclass(node):
-            pending.extend(
-                getattr(node, field.name)
-                for field in dataclasses.fields(node)
-                if field.name != "span"
-            )
-        elif isinstance(node, (list, tuple)):
-            if len(node) > 5000:
-                raise ValueError("Strict build AST analysis budget exceeded")
-            pending.extend(node)
 
 
-def _uses_callable_annotations(program) -> bool:
+def _uses_callable_annotations(syntax_nodes: Iterable[object]) -> bool:
     """Keep code generation stable for programs without callable annotations."""
-    from dataclasses import fields, is_dataclass
-
-    pending = [program]
-    visited = 0
-    while pending:
-        node = pending.pop()
-        visited += 1
-        if visited > 100_000:
-            raise ValueError("JS AST analysis budget exceeded")
+    for node in syntax_nodes:
         annotations: tuple[str | None, ...]
         if isinstance(node, VariableDecl):
             annotations = (node.var_type,)
@@ -2149,10 +2138,6 @@ def _uses_callable_annotations(program) -> bool:
             for annotation in annotations
         ):
             return True
-        if is_dataclass(node):
-            pending.extend(getattr(node, field.name) for field in fields(node))
-        elif isinstance(node, (list, tuple)):
-            pending.extend(node)
     return False
 
 
@@ -2190,9 +2175,9 @@ def _transpile_to_js(
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
-    _validate_build_mode(ast)
     block = module_shield(ast)
     if block is not None:
+        _validate_build_mode(ast)
         if policy is None:
             raise ValueError("a shield requires a policy-bound Node host")
         return header + _shield_javascript(
@@ -2207,6 +2192,11 @@ def _transpile_to_js(
         *(module for module, _ in READ_TARGETS.values()),
     }
     programs = tuple(module.program for module in modules) if modules else (ast,)
+    if programs[0] is not ast:
+        raise ValueError("Governed JavaScript requires the checked module instance")
+    program_syntax = tuple(
+        _build_syntax_nodes(program, target="JS") for program in programs
+    )
     if not guarded and any(isinstance(stmt, TypeAliasDecl) for stmt in ast.stmts):
         raise ValueError("Type aliases require a policy-bound JavaScript host")
     interfaces = any(
@@ -2224,7 +2214,7 @@ def _transpile_to_js(
     callables = (
         interfaces
         or payload_enums
-        or any(_uses_callable_annotations(program) for program in programs)
+        or any(_uses_callable_annotations(nodes) for nodes in program_syntax)
     )
     if callables and not guarded:
         raise ValueError("Callable annotations require a policy-bound JavaScript host")
@@ -2242,6 +2232,7 @@ def _transpile_to_js(
     fountain_tests: set[int] = set()
     module_metadata = []
     for index, program in enumerate(programs):
+        syntax_nodes = program_syntax[index]
         checked = None
         tags: dict[int, str] = {}
         if guarded:
@@ -2251,10 +2242,12 @@ def _transpile_to_js(
                     raise ValueError(
                         "Governed JavaScript requires the checked module instance"
                     )
-            tags, tested_fountains = _js_nominal_metadata(program, index, checked)
+            tags, tested_fountains = _js_nominal_metadata(
+                program, index, checked, syntax_nodes
+            )
             closure_tags.update(tags)
             fountain_tests.update(tested_fountains)
-        module_metadata.append((checked, tags))
+        module_metadata.append((checked, tags, syntax_nodes))
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -2390,9 +2383,9 @@ def _transpile_to_js(
     return code
 
 
-def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[int]]:
-    import dataclasses
-
+def _js_nominal_metadata(
+    ast, index: int, checked, syntax_nodes: tuple[object, ...]
+) -> tuple[dict[int, str], set[int]]:
     from utf.thirsty_lang.typesys import FountainType
 
     prefix = f"{index}:" if index else ""
@@ -2403,11 +2396,8 @@ def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[
     }
     # Local fountains can be used in nested signatures and field annotations.
     # Their contracts use the same module/declaration tag as their factories.
-    pending = [ast]
-    visited = set()
     tested_fountains: set[int] = set()
-    while pending:
-        node = pending.pop()
+    for node in syntax_nodes:
         if isinstance(node, ClassDecl):
             tags[id(node)] = _js_fountain_tag(node, index)
         if checked is not None and isinstance(node, TypeTest):
@@ -2418,19 +2408,6 @@ def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[
                 instruction.target_type, FountainType
             ):
                 tested_fountains.add(id(instruction.target_type.declaration_id))
-        if id(node) in visited:
-            continue
-        visited.add(id(node))
-        if len(visited) > 5000:
-            raise ValueError("JS AST analysis budget exceeded")
-        if dataclasses.is_dataclass(node):
-            pending.extend(
-                getattr(node, field.name)
-                for field in dataclasses.fields(node)
-                if field.name != "span"
-            )
-        elif isinstance(node, (list, tuple)):
-            pending.extend(node)
     return tags, tested_fountains
 
 
@@ -2455,6 +2432,7 @@ def _emit_js_module(
     fountain_tests,
     checked,
     nominal_tags,
+    syntax_nodes: tuple[object, ...],
     *,
     callables=False,
     payload_enums=False,
@@ -2466,10 +2444,8 @@ def _emit_js_module(
     from utf.thirsty_lang.js_host import collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
 
-    _validate_build_mode(ast)
+    _validate_build_mode(ast, syntax_nodes)
     pure = bool(ast.header and ast.header.mode == "pure")
-    # Governed Node also accepts anonymous callable values.
-    import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
     from utf.thirsty_lang.typesys import (
@@ -2552,13 +2528,10 @@ def _emit_js_module(
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
     type_aliases = {id(stmt) for stmt in ast.stmts if isinstance(stmt, TypeAliasDecl)}
 
-    visited = 0
     runtime_features: set[type] = set()
     method_receivers: dict[int, str] = {}
 
-    def validate_calls(node, depth=0):
-        nonlocal visited
-        visited += 1
+    for node in syntax_nodes:
         if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt, TypeTest)):
             runtime_features.add(type(node))
         if isinstance(node, MatchStmt) and node.bindings:
@@ -2570,9 +2543,7 @@ def _emit_js_module(
             runtime_features.add(GeneratorDecl)
         if isinstance(node, SipStmt) and not isinstance(node.target, Identifier):
             raise ValueError("Governed Node sip requires a named mutable target")
-        if visited > 5000 or depth > 64:
-            raise ValueError("JS AST analysis budget exceeded")
-        if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
+        if type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
         if isinstance(node, ClassDecl):
             runtime_features.add(ClassDecl)
@@ -2644,15 +2615,6 @@ def _emit_js_module(
             callee = node.callee
             if not isinstance(callee, Identifier) or callee.name not in functions:
                 raise ValueError("JS target only supports calls to modeled functions")
-        if dataclasses.is_dataclass(node):
-            for field in dataclasses.fields(node):
-                if field.name != "span":
-                    validate_calls(getattr(node, field.name), depth + 1)
-        elif isinstance(node, (list, tuple)):
-            for item in node:
-                validate_calls(item, depth + 1)
-
-    validate_calls(ast)
 
     def validate_scope(statements, names=()):
         seen = set(names)
@@ -2694,7 +2656,7 @@ def _emit_js_module(
         from utf.thirsty_lang.checked_ir import check_module_ir
 
         checked = check_module_ir(ast)
-        _, tested_fountains = _js_nominal_metadata(ast, index, checked)
+        _, tested_fountains = _js_nominal_metadata(ast, index, checked, syntax_nodes)
         fountain_tests.update(tested_fountains)
 
     def contract_for(

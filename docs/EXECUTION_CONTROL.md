@@ -534,6 +534,12 @@ formatter and compiler reject the input before replacing their output. The REPL 
 checks its accumulated declarations against the AST limits. Use `.clear` to
 start a fresh session when the retained declarations reach those limits.
 
+The JavaScript compiler and the strict-build initialization check use the
+same syntax traversal as the frontend. Each compiled JavaScript module has
+an analysis limit of 5,000 syntax nodes and 100,000 total visits, including
+list entries and literal fields. The frontend nesting limit still applies.
+The compiler checks those limits before writing the JavaScript artifact.
+
 ## Local source import budget
 
 The reference interpreter and Node artifact compiler each allow up to 48
