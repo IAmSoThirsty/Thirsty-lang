@@ -76,6 +76,32 @@ third record. With a limit of nine, the empty third record also fits.
 Rebuild existing Node artifacts to adopt this runtime change. Shield runs
 continue to use their signed one-use output grants and reject this flag.
 
+## Cumulative stdin budget
+
+An ordinary run starts with 1,048,576 bytes of input allowance. Use
+`--max-stdin-bytes N` with `thirsty run` or `thirsty run-js` to choose a
+nonnegative limit. Each `sip` still needs its own TARL admission. The allowance
+is shared across imported calls and, on the reference host, across joined
+interpreters and cascades for the lifetime of the run. A fresh run starts
+with a fresh allowance.
+
+For redirected byte streams, the limit counts every consumed byte, including
+LF, both bytes of CRLF, and bytes from malformed UTF-8 or oversized lines.
+A line that ends within the allowance can be returned. When a read needs
+another byte with the allowance spent, the run stops with exit status 1.
+A partial line remains unavailable to the guest, and its unread suffix stays
+in the stream. This rule also applies when checking for EOF after an
+unterminated line that consumed the last available byte. EOF itself consumes
+zero bytes. A zero-byte allowance permits no input read after admission.
+
+Reference interactive and embedded text adapters supply a complete line.
+They are checked before invocation when the allowance is zero, and the
+returned UTF-8 text plus one canonical LF is charged before the guest sees
+the result. Host-side buffering and cancellation remain properties of the
+adapter. The Node launcher meters verified artifacts at the read boundary
+without changing their signed JavaScript bytes. Shield modules reject the
+ordinary input budget option.
+
 ## Host API and default limits
 
 The reference interpreter accepts one additional keyword-only option:

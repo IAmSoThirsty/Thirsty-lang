@@ -13,12 +13,12 @@ class LineStatus(IntEnum):
     LINE = 0
     EOF = 3
     OVERSIZED = 4
-    STEP_LIMIT = 5
+    READ_LIMIT = 5
 
 
 def read_line(
     fd: int, budget: int, *, before_read: Callable[[], None] | None = None
-) -> tuple[LineStatus, int, bytes]:
+) -> tuple[LineStatus, int, int, bytes]:
     line = bytearray()
     for attempts in range(1, budget + 1):
         if before_read is not None:
@@ -26,16 +26,16 @@ def read_line(
         byte = os.read(fd, 1)
         if not byte:
             if not line:
-                return LineStatus.EOF, attempts, b""
-            return LineStatus.LINE, attempts, bytes(line)
+                return LineStatus.EOF, attempts, 0, b""
+            return LineStatus.LINE, attempts, attempts - 1, bytes(line)
         if byte == b"\n":
             if line.endswith(b"\r"):
                 line.pop()
-            return LineStatus.LINE, attempts, bytes(line)
+            return LineStatus.LINE, attempts, attempts, bytes(line)
         if len(line) >= STDIN_LINE_LIMIT:
-            return LineStatus.OVERSIZED, attempts, b""
+            return LineStatus.OVERSIZED, attempts, attempts, b""
         line.extend(byte)
-    return LineStatus.STEP_LIMIT, budget, b""
+    return LineStatus.READ_LIMIT, budget, budget, b""
 
 
 def main() -> int:
@@ -46,8 +46,12 @@ def main() -> int:
         import msvcrt
 
         msvcrt.setmode(0, os.O_BINARY)
-    status, attempts, line = read_line(0, budget)
-    sys.stdout.buffer.write(attempts.to_bytes(FRAME_COUNT_BYTES, "little") + line)
+    status, attempts, consumed, line = read_line(0, budget)
+    sys.stdout.buffer.write(
+        attempts.to_bytes(FRAME_COUNT_BYTES, "little")
+        + consumed.to_bytes(FRAME_COUNT_BYTES, "little")
+        + line
+    )
     return status
 
 

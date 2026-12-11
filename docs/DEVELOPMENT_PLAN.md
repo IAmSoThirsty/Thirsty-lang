@@ -660,7 +660,9 @@ unadmitted pipe bytes unread, including after an earlier allowed line.
 Both launchers can interrupt a blocked pipe read at the run deadline, even
 when another reader took the available input. The reference launcher bounds
 each admitted reader by the remaining step allowance and reaps it when the
-run stops.
+run stops. Both launchers can enforce a
+[cumulative stdin byte allowance](EXECUTION_CONTROL.md#cumulative-stdin-budget)
+across imported calls, without consuming any byte beyond that allowance.
 
 The reference and governed Node hosts can validate incoming JSON against an
 explicit structural schema before returning the decoded data. The same validator

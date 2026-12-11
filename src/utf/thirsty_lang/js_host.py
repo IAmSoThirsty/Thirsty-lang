@@ -734,7 +734,13 @@ def launch_verified(
     if context_schema is not None:
         env["THIRSTY_JS_CONTEXT_SCHEMA_HASH"] = context_schema.fingerprint()
     if uses_stdin(expected):
-        return launch_with_stdin(node, code, env, limits.timeout_seconds)
+        return launch_with_stdin(
+            node,
+            code,
+            env,
+            limits.timeout_seconds,
+            max_stdin_bytes=limits.max_stdin_bytes,
+        )
     return run_with_deadline(
         [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
     )

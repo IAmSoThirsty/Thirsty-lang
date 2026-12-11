@@ -16,7 +16,12 @@ def uses_stdin(verified_source: str) -> bool:
 
 
 def launch_with_stdin(
-    node: str, code: bytes, env: dict[str, str], timeout: float
+    node: str,
+    code: bytes,
+    env: dict[str, str],
+    timeout: float,
+    *,
+    max_stdin_bytes: int,
 ) -> int:
     """Publish a private copy after the child is inside deadline containment."""
     with TemporaryDirectory(prefix="thirsty-node-stdin-") as directory:
@@ -33,6 +38,7 @@ def launch_with_stdin(
                 str(published),
                 str(len(code)),
                 hashlib.sha256(code).hexdigest(),
+                str(max_stdin_bytes),
             ],
             None,
             env,
@@ -46,7 +52,7 @@ _BOOTSTRAP = r"""
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
 const {compileFunction} = require('node:vm');
-const [path, size, digest] = process.argv.slice(1);
+const [path, size, digest, stdinAllowance] = process.argv.slice(1);
 function loadVerified() {
   // The launcher publishes this copy only after installing process containment.
   const wait = new Int32Array(new SharedArrayBuffer(4));
@@ -80,16 +86,41 @@ function loadVerified() {
   }
 }
 let source;
+let stdinBytesLeft;
 try {
   source = loadVerified();
+  if (!/^[0-9]+$/.test(stdinAllowance)) throw new Error('Invalid stdin allowance');
+  stdinBytesLeft = BigInt(stdinAllowance);
 } catch {
   console.error('Verified Node program handoff failed');
   process.exit(1);
 }
-compileFunction(source, ['require'], {filename: 'verified-thirsty-program.js'})(require);
+function stopInput(reason) {
+  try {
+    fs.writeSync(2, 'execution stopped: ' + reason + '\n');
+  } finally {
+    process.exit(1);
+  }
+}
+// Governed code checks TARL before asking fs to read one byte from fd 0.
+// Apply the launch limit here so an already signed program keeps its bytes.
+const programFs = Object.create(fs, {
+  readSync: {value(fd, ...args) {
+    if (fd !== 0) return fs.readSync(fd, ...args);
+    if (args[2] !== 1) stopInput('unexpected governed stdin read size');
+    if (stdinBytesLeft === 0n) stopInput('stdin byte limit exceeded');
+    const consumed = fs.readSync(fd, ...args);
+    stdinBytesLeft -= BigInt(consumed);
+    return consumed;
+  }},
+});
+const programRequire = name => name === 'node:fs' ? programFs : require(name);
+compileFunction(source, ['require'], {filename: 'verified-thirsty-program.js'})(programRequire);
 """
 
-STDIN_RUNTIME = f"const __stdinLineLimit = {STDIN_LINE_LIMIT};\n" + r"""
+STDIN_RUNTIME = (
+    f"const __stdinLineLimit = {STDIN_LINE_LIMIT};\n"
+    + r"""
 const {readSync: __readStdinByte} = require('node:fs');
 let __stdinLineFailed = false;
 function __sip(loc) {
@@ -122,3 +153,4 @@ function __sip(loc) {
   }
 }
 """
+)
