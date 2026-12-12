@@ -175,6 +175,39 @@ adapter. The Node launcher meters verified artifacts at the read boundary
 without changing their signed JavaScript bytes. Shield modules reject the
 ordinary input budget option.
 
+## Cumulative network budgets
+
+An ordinary run starts with 256 network operations and 16 MiB of network
+payload delivery. Set the allowances with `--max-network-operations N` and
+`--max-network-input-bytes N` on `thirsty run`, `thirsty repl`, and
+`thirsty run-js`. Reference embeddings can set the corresponding
+`ExecutionLimits` fields. Both values accept nonnegative signed 64-bit
+integers. Every new run starts with fresh allowances.
+
+TARL authorizes the effect first. An authorized dispatch attempt spends
+one operation, including an attempt that fails to connect or start its
+worker. A replayed HTTPS stream spends one operation each time it opens.
+Task readiness checks, waits, joins, and cancellation use the original
+operation. Stream pulls use the connection opened for that traversal.
+The reference host also counts legacy HTTP and socket operations.
+Closing a socket or stream is cleanup.
+
+The byte counter measures HTTPS body bytes, the canonical address strings
+returned by DNS, and payloads returned by the reference HTTP and socket
+adapters. Each chunk or result must fit before guest delivery, and a
+zero-byte allowance can admit an empty result. The underlying adapters
+enforce their own limits on protocol framing, timeouts, and in-flight
+responses. A canceled task retains its dispatch charge. Results admitted
+for guest delivery spend the byte allowance.
+
+An attempt that exceeds either allowance stops the run with exit status
+1, including inside guest recovery. On the reference host, calls,
+imports, and cascades share the balances. A tighter interpreter joining
+the same run retains the existing charges. The verified Node launcher
+passes both limits to its launch-owned private broker, which also serves
+previously verified artifacts. Shield launches use their own effect
+grants.
+
 ## Sequence result limits
 
 Native sequence repetition and concatenation share a ceiling of 1,000,000
@@ -272,6 +305,8 @@ Interpreter(
 | `max_stdout_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_stdin_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through 1,000,000 |
+| `max_network_operations` | `256` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_network_input_bytes` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
 
 `ExecutionLimits` is an immutable dataclass. Booleans, numeric subclasses,
 nonpositive values, infinite or NaN deadlines, and unrepresentable integer
@@ -518,8 +553,9 @@ separate: retaining lexical names does not remove caller restrictions.
 ## CLI and REPL behavior
 
 `thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
-`--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`, and
-`--max-comprehension-entries`. Omitted values use the defaults
+`--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`,
+`--max-comprehension-entries`, `--max-network-operations`, and
+`--max-network-input-bytes`. Omitted values use the defaults
 above. Invalid values fail
 before interpreter/runtime/archive acquisition. `--unsafe-core` does not disable
 these limits.

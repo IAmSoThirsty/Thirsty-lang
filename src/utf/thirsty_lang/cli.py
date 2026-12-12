@@ -208,6 +208,16 @@ def _add_execution_limit_options(parser, *, node=False):
         help="Maximum guest file payload bytes per run (default: 16777216)",
     )
     parser.add_argument(
+        "--max-network-operations",
+        type=int,
+        help="Maximum network adapter operations per run (default: 256)",
+    )
+    parser.add_argument(
+        "--max-network-input-bytes",
+        type=int,
+        help="Maximum bytes of network response payload delivered per run (default: 16777216)",
+    )
+    parser.add_argument(
         "--max-comprehension-entries",
         type=int,
         help=f"Maximum entries per comprehension (default: {MAX_SEQUENCE_RESULT_UNITS})",
@@ -226,6 +236,8 @@ def _execution_limits(args):
             "max_comprehension_entries",
             "max_file_input_bytes",
             "max_file_output_bytes",
+            "max_network_operations",
+            "max_network_input_bytes",
         )
         if (value := getattr(args, name, None)) is not None
     }
@@ -1105,6 +1117,8 @@ result
                 "max_comprehension_entries",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
+                "max_network_operations",
+                "max_network_input_bytes",
                 "policy",
                 "context_schema",
                 "authority",
@@ -1180,6 +1194,8 @@ result
             "max_comprehension_entries",
             "max_file_input_bytes",
             "max_file_output_bytes",
+            "max_network_operations",
+            "max_network_input_bytes",
         ):
             if getattr(args, name, None) is not None:
                 option = name.replace("_", "-")
@@ -1902,6 +1918,8 @@ def cmd_run_js(args):
                 "max_comprehension_entries",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
+                "max_network_operations",
+                "max_network_input_bytes",
             )
         ):
             raise ValueError(

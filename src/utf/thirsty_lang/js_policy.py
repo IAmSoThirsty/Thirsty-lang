@@ -108,6 +108,12 @@ from utf.thirsty_lang.js_stdlib import (
     json_value_reply,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
+from utf.thirsty_lang.network_budget import (
+    NETWORK_INPUT_ENV,
+    NETWORK_OPERATIONS_ENV,
+    NetworkBudget,
+    NetworkBudgetExceeded,
+)
 from utf.thirsty_lang.node_file_output import (
     BUDGET_ENV,
     FILE_INPUT_STOP_STATUS,
@@ -217,6 +223,13 @@ _PRIVATE_OPS = (
 )
 
 
+_NETWORK_DISPATCH_OPS = {
+    dns_tools.LOOKUP_OP, async_dns.BEGIN_OP, https_tools.GET_OP, https_tools.POST_OP,
+    *async_https.BEGIN_OPS, https_stream.OPEN_OP,
+}
+_NETWORK_METERED_OPS = _NETWORK_DISPATCH_OPS | {
+    async_dns.JOIN_OP, async_https.JOIN_OP, https_stream.PULL_OP,
+}
 _TASK_MODULES = {async_dns.TASK_TAG: async_dns, async_https.TASK_TAG: async_https}
 
 
@@ -392,6 +405,7 @@ def _serve(
     private_session: bool = False,
     tasks: TaskScope | None = None,
     streams: https_stream.HttpsStreamScope | None = None,
+    network_budget: NetworkBudget | None = None,
 ) -> int:
     deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
 
@@ -513,7 +527,13 @@ def _serve(
         if type(authority) is not str or not authority.strip():
             raise ValueError("a nonblank host authority is required")
         authority.encode("utf-8")
+        if op in _NETWORK_METERED_OPS and network_budget is None and any(
+            key in os.environ for key in ("THIRSTY_JS_PYTHON", NETWORK_OPERATIONS_ENV, NETWORK_INPUT_ENV)
+        ):
+            print("Node network budget requires a verified private broker session", file=stderr)
+            return 1
         output = b""
+        network_input_bytes = None
         action, target = "write", "stdout"
         operation_module = None
         source_integrity = None
@@ -935,9 +955,8 @@ def _serve(
                 except (OSError, ValueError) as error:
                     print(str(error), file=stderr)
                     return GUEST_OPERATION_FAILED
-                stdout.write(json.dumps(None if chunk is None else chunk.hex()).encode("ascii"))
-                stdout.flush()
-                return 0
+                network_input_bytes = len(chunk) if chunk is not None else 0
+                output = json.dumps(None if chunk is None else chunk.hex()).encode("ascii")
             if op == "make-directory":
                 try:
                     missing = missing_directories(destination)
@@ -973,6 +992,12 @@ def _serve(
             return 2
         if expired():
             return 124
+        if network_budget is not None and op in _NETWORK_DISPATCH_OPS:
+            try:
+                network_budget.spend(operations=1)
+            except NetworkBudgetExceeded as error:
+                print(f"execution stopped: {error}", file=stderr)
+                return 1
         if op in PATH_OPERATIONS:
             try:
                 output = path_response(op, pathname_args)
@@ -1055,12 +1080,14 @@ def _serve(
                         async_dns.KIND, ticket, data_checkpoint, subject=authority,
                         authorize_delivery=authorize_delivery,
                     )
+                    network_input_bytes = sum(len(address) for address in addresses)
                     output = json_value_reply(list(addresses))
                 else:
                     https_response = tasks.join(
                         async_https.KIND, ticket, data_checkpoint, subject=authority,
                         authorize_delivery=authorize_delivery,
                     )
+                    network_input_bytes = https_tools.response_body_size(https_response)
                     output = _https_reply(https_response)
             except (_DataDeadline, TaskCancelled):
                 return 124
@@ -1078,9 +1105,9 @@ def _serve(
                 return GUEST_OPERATION_FAILED
         elif op == dns_tools.LOOKUP_OP:
             try:
-                output = json_value_reply(
-                    dns_tools.lookup(dns_name, dns_timeout, checkpoint=data_checkpoint)
-                )
+                resolved = dns_tools.lookup(dns_name, dns_timeout, checkpoint=data_checkpoint)
+                network_input_bytes = sum(len(address) for address in resolved)
+                output = json_value_reply(resolved)
             except _DataDeadline:
                 return 124
             except TimeoutError:
@@ -1102,6 +1129,7 @@ def _serve(
         elif op in {https_tools.GET_OP, https_tools.POST_OP}:
             try:
                 reply = https_tools.dispatch_prepared(https_request, checkpoint=data_checkpoint)
+                network_input_bytes = https_tools.response_body_size(reply)
                 output = _https_reply(reply)
             except _DataDeadline:
                 return 124
@@ -1302,6 +1330,12 @@ def _serve(
         elif private_json:
             if expired():
                 return 124
+            if network_budget is not None and network_input_bytes is not None:
+                try:
+                    network_budget.spend(input_bytes=network_input_bytes)
+                except NetworkBudgetExceeded as error:
+                    print(f"execution stopped: {error}", file=stderr)
+                    return 1
             stdout.write(output)
             stdout.flush()
         return 0
@@ -1310,10 +1344,24 @@ def _serve(
     return 1
 
 
+def _session_network_budget() -> NetworkBudget | None:
+    operations = os.environ.get(NETWORK_OPERATIONS_ENV)
+    input_bytes = os.environ.get(NETWORK_INPUT_ENV)
+    if operations is None and input_bytes is None:
+        return None
+    if (
+        operations is None or re.fullmatch(r"[0-9]{1,19}", operations) is None
+        or input_bytes is None or re.fullmatch(r"[0-9]{1,19}", input_bytes) is None
+    ):
+        raise ValueError("Invalid Node network limit configuration")
+    return NetworkBudget(int(operations), int(input_bytes))
+
+
 def main() -> int:
     try:
         arguments = sys.argv[1:]
         if arguments == ["--private-session"]:
+            network_budget = _session_network_budget()
             deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
 
             def check_background() -> None:
@@ -1328,7 +1376,10 @@ def main() -> int:
                 return serve_session(
                     sys.stdin.buffer,
                     sys.stdout.buffer,
-                    partial(_serve, private_json=True, private_session=True, tasks=tasks, streams=streams),
+                    partial(
+                        _serve, private_json=True, private_session=True, tasks=tasks,
+                        streams=streams, network_budget=network_budget,
+                    ),
                 )
         if arguments not in ([], ["--private-json"]):
             raise ValueError("unknown Node broker mode")

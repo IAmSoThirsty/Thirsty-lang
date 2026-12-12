@@ -4,7 +4,11 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from utf.thirsty_lang import https_tools
-from utf.thirsty_lang.execution import active_tasks, checkpoint_execution
+from utf.thirsty_lang.execution import (
+    active_tasks,
+    charge_network,
+    checkpoint_execution,
+)
 from utf.thirsty_lang.task_scope import (
     TaskAuthorization,
     TaskBinder,
@@ -71,11 +75,13 @@ def _begin(
     target = request.policy_target
     authorize(target)
     scope = active_tasks()
+    charge_network(operations=1)
     ticket = start(scope, request)
 
     redeem, ready, observe = bind_task_access(
         scope, KIND, ticket, target, authorize, bind, checkpoint_execution,
         authorize_observation,
+        charge_delivery=lambda response: charge_network(input_bytes=https_tools.response_body_size(response)),
     )
     return HttpsTask(scope, ticket, redeem, ready, observe)
 

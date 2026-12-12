@@ -237,7 +237,11 @@ def get(
     bind: Callable | None = None,
 ) -> UnfoldValue:
     """Construct a stream that opens a fresh dial only when traversed."""
-    from utf.thirsty_lang.execution import active_https_streams, checkpoint_execution
+    from utf.thirsty_lang.execution import (
+        active_https_streams,
+        charge_network,
+        checkpoint_execution,
+    )
     from utf.thirsty_lang.generator_cursor import GeneratorState
     from utf.thirsty_lang.stream_tools import owned_stream
 
@@ -254,6 +258,7 @@ def get(
         scope = active_https_streams()
         if authorize is not None:
             authorize(request.target)
+        charge_network(operations=1)
         ticket = scope.open(request, checkpoint_execution)
         def authorize_delivery(chunk: bytes | None) -> None:
             if chunk is not None:
@@ -269,6 +274,7 @@ def get(
                 chunk = scope.pull(ticket, checkpoint_execution, authorize_delivery=authorize_delivery)
                 if chunk is None:
                     return
+                charge_network(input_bytes=len(chunk))
                 yield chunk
         finally:
             scope.release(ticket)

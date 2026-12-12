@@ -74,6 +74,7 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_TAG,
 )
 from utf.thirsty_lang.mutable_contracts import MAX_DICTIONARY_ENTRIES
+from utf.thirsty_lang.network_budget import NETWORK_INPUT_ENV, NETWORK_OPERATIONS_ENV
 from utf.thirsty_lang.node_file_output import (
     BUDGET_ENV,
     FILE_INPUT_STOP_STATUS,
@@ -895,6 +896,8 @@ def launch_verified(
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
         THIRSTY_JS_MAX_COMPREHENSION_ENTRIES=str(limits.max_comprehension_entries),
     )
+    env[NETWORK_OPERATIONS_ENV] = str(limits.max_network_operations)
+    env[NETWORK_INPUT_ENV] = str(limits.max_network_input_bytes)
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
     if context_schema is not None:
@@ -997,6 +1000,8 @@ def _verified_node(
         "THIRSTY_JS_MAX_COMPREHENSION_ENTRIES",
         "THIRSTY_JS_LAUNCH_BINDING",
         BUDGET_ENV,
+        NETWORK_INPUT_ENV,
+        NETWORK_OPERATIONS_ENV,
     }
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected

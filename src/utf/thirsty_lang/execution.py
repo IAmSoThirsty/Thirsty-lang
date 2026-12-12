@@ -10,6 +10,12 @@ from threading import RLock, get_ident
 from time import monotonic
 
 from utf.thirsty_lang.https_stream import HttpsStreamScope
+from utf.thirsty_lang.network_budget import (
+    DEFAULT_MAX_NETWORK_INPUT_BYTES,
+    DEFAULT_MAX_NETWORK_OPERATIONS,
+    NetworkBudget,
+    NetworkBudgetExceeded,
+)
 from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
 from utf.thirsty_lang.task_scope import TaskCancelled, TaskScope
@@ -56,6 +62,8 @@ class ExecutionLimits:
     max_comprehension_entries: int = MAX_SEQUENCE_RESULT_UNITS
     max_file_output_bytes: int = 16_777_216
     max_file_input_bytes: int = 16_777_216
+    max_network_operations: int = DEFAULT_MAX_NETWORK_OPERATIONS
+    max_network_input_bytes: int = DEFAULT_MAX_NETWORK_INPUT_BYTES
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
@@ -67,6 +75,8 @@ class ExecutionLimits:
             "max_stdin_bytes",
             "max_file_input_bytes",
             "max_file_output_bytes",
+            "max_network_operations",
+            "max_network_input_bytes",
         ):
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value < 2**63:
@@ -117,6 +127,7 @@ class _ExecutionRun:
         self.domains: list[ExecutionDomain] = []
         self.tasks: TaskScope | None = None
         self.https_streams: HttpsStreamScope | None = None
+        self.network_budget: NetworkBudget | None = None
 
     def check_background(self) -> None:
         """Let a native worker observe cancellation without entering guest execution."""
@@ -182,6 +193,17 @@ class _ExecutionRun:
                 self.max_comprehension_entries = min(
                     self.max_comprehension_entries, limits.max_comprehension_entries
                 )
+                if self.network_budget is None:
+                    self.network_budget = NetworkBudget(
+                        limits.max_network_operations, limits.max_network_input_bytes,
+                    )
+                else:
+                    try:
+                        self.network_budget.restrict(
+                            limits.max_network_operations, limits.max_network_input_bytes,
+                        )
+                    except NetworkBudgetExceeded as error:
+                        self.stop(str(error))
                 deadline = self.started + limits.timeout_seconds
                 self.deadline = min(self.deadline or deadline, deadline)
             # A tighter definer limit accounts for work already done by callers.
@@ -303,6 +325,21 @@ def active_tasks() -> TaskScope:
     if run.tasks is None:
         run.tasks = TaskScope(run.check_background)
     return run.tasks
+
+
+def charge_network(*, operations: int = 0, input_bytes: int = 0) -> None:
+    """Debit the current execution before a network operation or guest delivery."""
+    run = _CURRENT_RUN.get()
+    if run is None:
+        return
+    with _STATE_LOCK:
+        run.check()
+        assert run.network_budget is not None
+        try:
+            run.network_budget.spend(operations=operations, input_bytes=input_bytes)
+        except NetworkBudgetExceeded as error:
+            run.stop(str(error))
+            run.check()
 
 
 def active_https_streams() -> HttpsStreamScope:

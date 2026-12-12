@@ -241,6 +241,7 @@ def bind_task_access(
     bind: TaskBinder,
     checkpoint: Callable[[], None],
     authorize_observation: Callable[[str], TaskAuthorization] | None = None,
+    charge_delivery: Callable[[T], None] | None = None,
 ) -> tuple[Callable[[], T], Callable[[], bool], Callable[[], TaskAuthorization]]:
     """Apply creator and live consumer restrictions to task observations."""
 
@@ -250,9 +251,12 @@ def bind_task_access(
 
     def redeem() -> T:
         check_access()
-        return scope.join(
+        result = scope.join(
             kind, ticket, checkpoint, authorize_delivery=partial(authorize, target),
         )
+        if charge_delivery is not None:
+            charge_delivery(result)
+        return result
 
     def ready() -> bool:
         check_access()

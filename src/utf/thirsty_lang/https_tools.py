@@ -435,6 +435,12 @@ def dispatch_prepared(
     return {"status": response[0], "body": bytes.fromhex(response[1])}
 
 
+def response_body_size(response: dict[str, int | bytes]) -> int:
+    body = response["body"]
+    assert isinstance(body, bytes)
+    return len(body)
+
+
 def get(
     url: str,
     peer: str,

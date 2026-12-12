@@ -5,7 +5,11 @@ from dataclasses import dataclass
 from functools import partial
 
 from utf.thirsty_lang import dns_tools
-from utf.thirsty_lang.execution import active_tasks, checkpoint_execution
+from utf.thirsty_lang.execution import (
+    active_tasks,
+    charge_network,
+    checkpoint_execution,
+)
 from utf.thirsty_lang.task_scope import (
     TaskAuthorization,
     TaskBinder,
@@ -86,11 +90,13 @@ def begin(
     target = dns_tools.TARGET_PREFIX + name
     authorize(target)
     scope = active_tasks()
+    charge_network(operations=1)
     ticket = start(scope, name, timeout)
 
     redeem, ready, observe = bind_task_access(
         scope, KIND, ticket, target, authorize, bind, checkpoint_execution,
         authorize_observation,
+        charge_delivery=lambda addresses: charge_network(input_bytes=sum(len(address) for address in addresses)),
     )
     return DnsTask(scope, ticket, redeem, ready, observe)
 

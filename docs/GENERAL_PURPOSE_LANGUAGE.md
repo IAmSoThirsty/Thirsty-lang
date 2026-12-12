@@ -1932,6 +1932,12 @@ A send receipt does not establish delivery, authorization, or successful
 processing by the peer. Loopback tests exercise OS behavior; public network
 services were not contacted to establish these results.
 
+Ordinary runs share host-selected operation and response-payload
+allowances across their network adapters. An over-budget dispatch stops
+before contacting the peer. A response that exceeds the remaining byte
+allowance stops before delivery to guest code. See
+[cumulative network budgets](EXECUTION_CONTROL.md#cumulative-network-budgets).
+
 ## Governed DNS address lookup
 
 Import `thirst::dns` to resolve a DNS name through the host system resolver on

@@ -32,7 +32,7 @@ from utf.thirsty_lang import (
     timezone_tools,
     url_tools,
 )
-from utf.thirsty_lang.execution import checkpoint_execution
+from utf.thirsty_lang.execution import charge_network, checkpoint_execution
 from utf.thirsty_lang.file_lines import read_lines
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
@@ -648,12 +648,15 @@ def _make_http_module() -> dict:
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=encoded, headers=headers, method=method)
         opener = urllib.request.build_opener(ExplicitRedirects())
+        charge_network(operations=1)
         try:
             with opener.open(req, timeout=float(timeout)) as response:
-                body = response.read(max_bytes + 1)
+                body: bytes = response.read(max_bytes + 1)
                 if len(body) > max_bytes:
                     raise ValueError("HTTP response exceeds max_bytes")
-                return str(body.decode("utf-8"))
+                text = body.decode("utf-8")
+                charge_network(input_bytes=len(body))
+                return text
         except urllib.error.HTTPError as exc:
             exc.close()
             raise
@@ -1341,6 +1344,7 @@ def _make_net_module() -> dict:
     def tcp_connect(host: str, port: int, timeout: float = 10) -> dict:
         family, endpoint = address(host, port)
         seconds = deadline(timeout)
+        charge_network(operations=1)
         sock = socket.socket(family, socket.SOCK_STREAM)
         try:
             sock.settimeout(seconds)
@@ -1363,6 +1367,7 @@ def _make_net_module() -> dict:
         family, endpoint = address(host, port, binding=True)
         seconds = deadline(timeout)
         bounded_int(backlog, 1, 128, "backlog")
+        charge_network(operations=1)
         sock = socket.socket(family, socket.SOCK_STREAM)
         try:
             sock.settimeout(seconds)
@@ -1382,6 +1387,7 @@ def _make_net_module() -> dict:
 
     def tcp_accept(handle: str) -> dict:
         with operation(handle, "listener") as (listener, seconds):
+            charge_network(operations=1)
             accepted, peer = listener.accept()
             try:
                 accepted.settimeout(seconds)
@@ -1400,18 +1406,22 @@ def _make_net_module() -> dict:
     def tcp_send(handle: str, data: str | list[int] | bytes) -> dict:
         encoded = payload(data)
         with operation(handle, "tcp") as (sock, _):
+            charge_network(operations=1)
             sock.sendall(encoded)
         return {"sent": len(encoded)}
 
     def tcp_receive(handle: str, max_bytes: int = 65536) -> dict:
         bounded_int(max_bytes, 1, max_transfer, "max_bytes")
         with operation(handle, "tcp") as (sock, _):
+            charge_network(operations=1)
             data = sock.recv(max_bytes)
+        charge_network(input_bytes=len(data))
         return {"data": list(data), "received": len(data), "eof": not data}
 
     def udp_bind(port: int, host: str = "127.0.0.1", timeout: float = 10) -> dict:
         family, endpoint = address(host, port, binding=True)
         seconds = deadline(timeout)
+        charge_network(operations=1)
         sock = socket.socket(family, socket.SOCK_DGRAM)
         try:
             sock.settimeout(seconds)
@@ -1434,6 +1444,7 @@ def _make_net_module() -> dict:
         family, endpoint = address(host, port)
         seconds = deadline(timeout)
         encoded = payload(data, max_datagram)
+        charge_network(operations=1)
         with socket.socket(family, socket.SOCK_DGRAM) as sock:
             sock.settimeout(seconds)
             sent = sock.sendto(encoded, endpoint)
@@ -1442,11 +1453,13 @@ def _make_net_module() -> dict:
     def udp_receive(handle: str, max_bytes: int = max_datagram) -> dict:
         bounded_int(max_bytes, 1, max_datagram, "max_bytes")
         with operation(handle, "udp") as (sock, _):
+            charge_network(operations=1)
             # One extra byte detects truncation instead of returning incomplete
             # data as a successful full datagram. Windows may raise WSAEMSGSIZE.
             data, peer = sock.recvfrom(max_bytes + 1)
         if len(data) > max_bytes:
             raise ValueError("UDP datagram exceeds max_bytes; datagram discarded")
+        charge_network(input_bytes=len(data))
         return {
             "data": list(data),
             "received": len(data),

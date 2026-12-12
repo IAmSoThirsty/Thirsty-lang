@@ -113,6 +113,7 @@ from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
     ExecutionLimits,
+    charge_network,
     execution_diagnostic_token,
     resolve_execution_mode,
 )
@@ -1831,9 +1832,12 @@ class Interpreter:
                     else:
                         request = https_tools.prepare_get(*args)
                     self._gate_capability(__action, request.policy_target)
-                    return https_tools.dispatch_prepared(
+                    charge_network(operations=1)
+                    response = https_tools.dispatch_prepared(
                         request, checkpoint=self._execution_domain.checkpoint
                     )
+                    charge_network(input_bytes=https_tools.response_body_size(response))
+                    return response
                 target_detail = args[0] if args else ""
                 if __is_fs or __is_chunk:
                     from utf.thirsty_lang.js_input import file_path_string
@@ -1981,7 +1985,10 @@ class Interpreter:
                         return __fn(fixed_name, *args[1:])
                 self._gate_capability(__action, target, path=path)
                 if module_path == dns_tools.MODULE:
-                    return __fn(*args, checkpoint=self._execution_domain.checkpoint)
+                    charge_network(operations=1)
+                    addresses = __fn(*args, checkpoint=self._execution_domain.checkpoint)
+                    charge_network(input_bytes=sum(len(address) for address in addresses))
+                    return addresses
                 if module_path in {"thirst::log", "thirst::test"}:
                     return __fn(
                         *args,
