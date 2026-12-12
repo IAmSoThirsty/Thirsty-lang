@@ -433,8 +433,10 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 The [permission report](GENERAL_PURPOSE_LANGUAGE.md#permission-report) covers
 M5 and M7 with schema-checked input, ordered set comparison, dictionary
 updates and a policy restricted to two imports and console I/O. The reference
-and governed Node hosts expose the same 26 collection functions. The portable
-key and member domains remain narrower on Node.
+and governed Node hosts expose the same 26 collection functions. Both support
+structural set membership for bytes, tuples and nested ordered sets with
+bounded traversal. Dictionary and grouping keys remain limited to strings on
+governed Node.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|

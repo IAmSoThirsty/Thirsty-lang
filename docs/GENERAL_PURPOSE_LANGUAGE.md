@@ -938,6 +938,19 @@ keep their first representation, so a Bool encountered before an equal
 Int stays a Bool. Dictionary items and zip rows are immutable tuples. The
 children of a shallow copy retain any writable type restrictions.
 
+`set` and `unique` accept `none`, booleans, integers, finite floats, strings,
+bytes, and tuples or ordered sets of these values. Tuples compare by position,
+bytes by content, and sets by membership regardless of insertion order.
+For example, `c.unique([c.tuple([true]), c.tuple([1])])` keeps the first
+tuple. A tuple containing a list or dictionary is invalid as a member.
+
+Each member can contain up to 100,000 values including the root at depth
+zero. Nesting can reach depth 64. A shared child counts each time it occurs.
+Bytes and strings each count as a single value. Checking a bytes key charges
+one execution step per started block of 256 bytes. These limits also apply to
+keys validated by the reference collection library. Exceeding either limit
+raises a recoverable error. Exhausting the host step budget stops execution.
+
 `filter` tests the truth of each callback result, including empty collections.
 `reduce` folds from the left. An explicit `none` counts as an initial value.
 With no initial value, a singleton returns its member without a callback.
@@ -950,8 +963,9 @@ cells before allocating rows. Zero inputs produce an empty list. The host
 can stop traversal earlier when the execution budget runs out.
 
 For a stable exchange format use `json.stringify` on JSON-compatible values.
-Direct console display of a list or dictionary may quote strings differently
-on Python and Node.
+The reference and governed Node hosts use the same string quotation rules
+inside lists, dictionaries, tuples and ordered sets. A direct `pour` of a
+string still prints the text without surrounding quotes.
 
 ### Permission report
 
@@ -2884,9 +2898,9 @@ Integers retain up to 4,300 decimal digits.
 Governed Node provides all 26 functions in the collection library.
 Callbacks run under the active effect bounds and policy. Sorting takes a
 shallow snapshot before calling its key function. For portable programs,
-use strings for dictionary and grouping keys and finite immutable scalars
-for set membership and uniqueness. `length`, `size` and typed list `push` are
-available as builtins. Dictionary fields can be read with dot notation.
+use strings for dictionary and grouping keys. Both hosts accept bytes,
+tuples and nested ordered sets as immutable members of a set. The builtins
+include `length`, `size` and typed list `push`. Dictionary fields can be read with dot notation.
 
 The collections namespace also provides `tuple`, `bytes`, `to_list`,
 `encode_utf8` and `decode_utf8` on both hosts. A tuple copies the outer

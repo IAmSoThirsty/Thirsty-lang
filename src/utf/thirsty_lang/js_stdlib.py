@@ -27,7 +27,12 @@ from utf.thirsty_lang.js_time import TIME_RUNTIME
 from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
 from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
-from utf.thirsty_lang.sequences import RESERVOIR_MODULE
+from utf.thirsty_lang.sequences import (
+    COLLECTION_KEY_BYTES_PER_STEP,
+    MAX_COLLECTION_KEY_DEPTH,
+    MAX_COLLECTION_KEY_NODES,
+    RESERVOIR_MODULE,
+)
 from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
 from utf.thirsty_lang.task_operations import MODULE as TASK_OPERATIONS_MODULE
 from utf.thirsty_lang.text_tools import (
@@ -205,6 +210,8 @@ NODE_STDLIB = (
     TIME_RUNTIME
     + PATH_RUNTIME
     + f"const __textMaxBytes = {MAX_TEXT_BYTES}, __textMaxParts = {MAX_PARTS};\n"
+    + f"const __keyBytesPerStep = {COLLECTION_KEY_BYTES_PER_STEP};\n"
+    + f"const __keyDepth = {MAX_COLLECTION_KEY_DEPTH}, __keyNodes = {MAX_COLLECTION_KEY_NODES};\n"
     + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
     + f"const __normalizationForms = {json.dumps(NORMALIZATION_FORMS)};\n"
     + r"""
@@ -316,13 +323,60 @@ function __decodeUtf8(value) {
   if (!input.equals(Buffer.from(text, 'utf8'))) throw new TypeError('Invalid UTF-8 bytes');
   return text;
 }
-function __setKey(value) {
-  if (value === null || typeof value === 'string' || typeof value === 'bigint') return value;
-  if (typeof value === 'boolean') return BigInt(value);
-  if (typeof value === 'number' && Number.isFinite(value)) {
-    return Number.isInteger(value) ? BigInt(value) : value;
+// Use one identity table for both operands of an operation. Only integer IDs
+// enter a composite signature, so strings cannot impersonate a tuple or set.
+function __collectionKeys() {
+  const atoms = new Map(), structures = new Map();
+  let next = 0;
+  function intern(table, key) {
+    if (!table.has(key)) table.set(key, next++);
+    return table.get(key);
   }
-  throw new TypeError('Expected a finite immutable scalar set member');
+  let remaining;
+  function visit(value, depth) {
+    if (depth > __keyDepth || --remaining < 0) throw new RangeError('Collection key traversal limit exceeded');
+    if (value === null || typeof value === 'string' || typeof value === 'bigint') return intern(atoms, value);
+    if (typeof value === 'boolean') return intern(atoms, BigInt(value));
+    if (typeof value === 'number' && Number.isFinite(value)) {
+      return intern(atoms, Number.isInteger(value) ? BigInt(value) : value);
+    }
+    const sequence = __immutableSequences.get(value);
+    if (sequence?.kind === 'bytes') {
+      const bytes = Buffer.alloc(sequence.items.length);
+      for (let i = 0; i < sequence.items.length; i++) {
+        if (i % __keyBytesPerStep === 0) __step('bytes key');
+        bytes[i] = Number(sequence.items[i]);
+      }
+      return intern(structures, 'bytes:' + bytes.toString('base64'));
+    }
+    if (sequence?.kind !== 'tuple' && !(value instanceof Set)) {
+      throw new TypeError('Collection keys and set members must be finite immutable guest values');
+    }
+    const ids = [];
+    for (const child of sequence ? sequence.items : value) {
+      __step('collection key');
+      ids.push(visit(child, depth + 1));
+    }
+    if (!sequence) ids.sort((a, b) => a - b);
+    return intern(structures, (sequence ? 'tuple:' : 'set:') + ids.join(','));
+  }
+  return value => {
+    remaining = __keyNodes;
+    return visit(value, 0);
+  };
+}
+function __equalSets(a, b) {
+  const keyOf = __collectionKeys();
+  const keys = new Set();
+  for (const item of b) {
+    __step('set equality');
+    keys.add(keyOf(item));
+  }
+  for (const item of a) {
+    __step('set equality');
+    if (!keys.has(keyOf(item))) return false;
+  }
+  return true;
 }
 function __kind(value) {
   if (value === null) return 'none';
@@ -401,11 +455,11 @@ function __zip(...values) {
   }
   return result;
 }
-function __distinct(values, loc) {
+function __distinct(values, loc, keyOf = __collectionKeys()) {
   const first = new Map();
   for (const item of values) {
     __step(loc);
-    const key = __setKey(item);
+    const key = keyOf(item);
     if (first.has(key)) continue;
     if (first.size >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
     first.set(key, item);
@@ -418,11 +472,12 @@ function __setOperation(left, right, op) {
     function* joined() { yield* left; yield* right; }
     return new Set(__distinct(joined(), op).values());
   }
-  const members = __distinct(right, op);
+  const keyOf = __collectionKeys();
+  const members = __distinct(right, op, keyOf);
   const result = new Set();
   for (const item of left) {
     __step(op);
-    if (members.has(__setKey(item)) === (op === 'intersection')) result.add(item);
+    if (members.has(keyOf(item)) === (op === 'intersection')) result.add(item);
   }
   return result;
 }

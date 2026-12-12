@@ -44,7 +44,13 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_setitem,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
-from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS, RESERVOIR_MODULE
+from utf.thirsty_lang.sequences import (
+    COLLECTION_KEY_BYTES_PER_STEP,
+    MAX_COLLECTION_KEY_DEPTH,
+    MAX_COLLECTION_KEY_NODES,
+    MAX_SEQUENCE_RESULT_UNITS,
+    RESERVOIR_MODULE,
+)
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     SourceImportLimitError,
@@ -956,20 +962,32 @@ def _make_test_module() -> dict:
 
 def _hashable_guest(value: object) -> None:
     """Restrict collection keys to immutable guest values with stable equality."""
-    import math
+    _visit_collection_key(value, 0, MAX_COLLECTION_KEY_NODES)
 
-    if value is None or type(value) in (bool, int, str, bytes):
-        return
+
+def _visit_collection_key(value: object, depth: int, remaining: int) -> int:
+    # Count occurrences, including repeated aliases, before Python hashes a tuple.
+    # A small graph of shared tuples can otherwise require exponential work.
+    if depth > MAX_COLLECTION_KEY_DEPTH or remaining == 0:
+        raise ValueError("Collection key traversal limit exceeded")
+    remaining -= 1
+    if value is None or type(value) in (bool, int, str):
+        return remaining
+    if type(value) is bytes:
+        for _ in range(0, len(value), COLLECTION_KEY_BYTES_PER_STEP):
+            checkpoint_execution(step=True)
+        return remaining
     if type(value) is float:
+        import math
+
         if not math.isfinite(value):
             raise ValueError("Collection keys must be finite")
-        return
-    if isinstance(value, tuple):
-        for item in value:
-            _hashable_guest(item)
-        return
-    if isinstance(value, _OrderedSet):
-        return
+        return remaining
+    if isinstance(value, (tuple, _OrderedSet)):
+        for child in value:
+            checkpoint_execution(step=True)
+            remaining = _visit_collection_key(child, depth + 1, remaining)
+        return remaining
     raise TypeError("Collection keys and set members must be immutable guest values")
 
 

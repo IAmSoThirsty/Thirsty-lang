@@ -3125,8 +3125,7 @@ function __equal(a, b) {
   }
   if (a instanceof Set) {
     if (!(b instanceof Set) || a.size !== b.size) return false;
-    const keys = new Set(Array.from(b, __setKey));
-    return Array.from(a).every(value => keys.has(__setKey(value)));
+    /*__SET_EQUALITY__*/
   }
   const numeric = x => ['number', 'bigint', 'boolean'].includes(typeof x);
   return numeric(a) && numeric(b) ? a == b : a === b;
@@ -3307,6 +3306,7 @@ _JS_PRIMITIVES_WITH_CONCAT = (
         "{\n    __checkSequenceConcatenation(a.length, b.length);\n    ",
     )
     .replace("/*__CONCAT_AFTER__*/", "\n  }")
+    .replace("/*__SET_EQUALITY__*/", "return __equalSets(a, b);")
 )
 _JS_PRIMITIVES = _plain_integer_arithmetic(_JS_PRIMITIVES_WITH_CONCAT)
 _JS_GOVERNED_PRIMITIVES = (
@@ -3317,6 +3317,7 @@ _JS_GOVERNED_PRIMITIVES = (
         .replace("/*__MAX_INTEGER_BITS__*/", str(MAX_INTEGER_BITS))
         .replace("/*__INTEGER_LIMIT_ERROR__*/", json.dumps(INTEGER_BIT_LIMIT_ERROR)),
     )
+    .replace("quoted = false", "quoted = true")
     .replace("/*__INTEGER_LIMIT_NEGATION__*/", "  __checkIntegerWidth(v);\n")
     .replace("/*__INTEGER_LIMIT_OPERANDS__*/", _JS_INTEGER_LIMIT_OPERANDS)
     .replace("/*__INTEGER_ARITHMETIC_RESULTS__*/", _JS_BOUNDED_ARITHMETIC_RESULTS)
@@ -3328,6 +3329,11 @@ _JS_SHIELD_PRIMITIVES = _plain_integer_arithmetic(
     .replace("/*__CONCAT_HELPER__*/", "")
     .replace("/*__CONCAT_BEFORE__*/", "")
     .replace("/*__CONCAT_AFTER__*/", "")
+    .replace(
+        "/*__SET_EQUALITY__*/",
+        "const keys = new Set(Array.from(b, __setKey));\n"
+        "    return Array.from(a).every(value => keys.has(__setKey(value)));",
+    )
 )
 
 
