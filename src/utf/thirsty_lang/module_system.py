@@ -1889,7 +1889,7 @@ class LockedImports:
     """
 
     def __init__(self, project_root: str = "."):
-        from utf.thirsty_lang.package_manager import PackageManager, content_integrity
+        from utf.thirsty_lang.package_manager import PackageManager
 
         self.root = Path(project_root).resolve()
         manager = PackageManager(str(self.root))
@@ -1904,12 +1904,27 @@ class LockedImports:
                     f"integrity check failed: {names}; regenerate thirsty.lock"
                 )
             self.catalog = manager.verified_catalog
-            serialized = json.dumps(
-                self.lock, sort_keys=True, separators=(",", ":"), allow_nan=False
-            )
-            self.fingerprint = content_integrity(serialized.encode("utf-8"))
+            self.fingerprint = self._inventory_fingerprint()
         except (OSError, ValueError, TypeError) as exc:
             raise ImportError(f"Lockfile check failed: {exc}") from exc
+
+    def _inventory_fingerprint(self) -> str:
+        from utf.thirsty_lang.package_manager import content_integrity
+
+        serialized = json.dumps(
+            self.lock, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        return content_integrity(serialized.encode("utf-8"))
+
+    def verified_fingerprint(self) -> str:
+        """Reject edits to the active inventory, including transitive dependencies."""
+        try:
+            current = self._inventory_fingerprint()
+        except (TypeError, ValueError, RecursionError, OverflowError) as exc:
+            raise ImportError("Invalid active lock inventory") from exc
+        if current != self.fingerprint:
+            raise ImportError("Verified lock inventory changed")
+        return current
 
     def package_source(self, requester: Path | None, name: str) -> Path:
         if self.catalog is None:
@@ -2041,7 +2056,7 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
             raise ImportError(f"File not found: {path_str}")
         # Lazy imports: the interpreter imports this module at top level.
         from utf.thirsty_lang.checker import check_ast
-        from utf.thirsty_lang.interpreter import Interpreter
+        from utf.thirsty_lang.interpreter import Interpreter, _ImportedSource
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
 
@@ -2069,6 +2084,9 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
             if lock_context.catalog is not None:
                 interp._import_stack = (entry,)
             interp.set_locked(lock_context)
+        interp._imported_source = _ImportedSource.capture(
+            entry, ((interp._restrictions, lock_context),)
+        )
         baseline = set(interp.env.vars)  # builtins to exclude from the module
         interp.interpret(ast)
         module = {

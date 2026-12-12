@@ -3978,6 +3978,32 @@ authorization after those callbacks return. Nested imports and exported
 functions retain the caller’s governance. The launcher opens the
 command-line entry file.
 
+### Retained functions from reference source imports
+
+A function imported under a verified `LockedImports` context keeps the
+canonical project root, full lock fingerprint, runtime fingerprint and
+defining file digest from its load. The interpreter checks these against
+the active locks when the function is called and before mediated effects.
+A method, nested closure, suspended generator or `cascade` retains the same
+requirements. A conflicting lock or withdrawal of an original lock provider
+raises `GovernanceViolation` before the next guarded operation. A guest
+`spillage` handler cannot convert this denial into a successful return.
+
+An embedding host can replace a lock with a newly verified equivalent lock
+for the same root. After an upgrade, import the module again and use its new
+exports. Even if the defining file is unchanged, a different dependency
+inventory invalidates the retained function. The interpreter recomputes
+the canonical fingerprint of the in-memory inventory, so editing a dependency
+digest in place also blocks the call. Enabling a lock after an
+unlocked import also requires a fresh import. Calls use the already loaded
+code and the current lock contexts. They do not reread files on every call.
+
+This applies to guest source imported through the reference interpreter
+and the standalone file resolver. Custom Python lock adapters still govern
+their own reads. Only the built-in verified lock supplies this source
+identity. Directly supplied entry ASTs and arbitrary Python callbacks
+remain trusted host inputs.
+
 ### Local source modules on governed Node
 
 Use module-scope imports such as `import "workers/report.thirsty" as report`.
@@ -4314,10 +4340,10 @@ additional behavior is safe to ignore.
 
 OS isolation, complete runtime resource limits, descriptor-relative file I/O,
 full static effect typing, and a constrained Python bridge remain planned.
-Imports are checked by all active caller/definer lock restrictions. A lockfile
-does not yet prove the defining-source identity of a foreign callable already
-injected by the embedding host; that M6 provenance boundary remains open, and
-Python embedding remains trusted. Static obligation reports are syntactic and
+The reference interpreter checks the [defining lock of imported guest
+functions](#retained-functions-from-reference-source-imports). Arbitrary
+Python callbacks and host-supplied ASTs still depend on trusted embedding.
+Static obligation reports are syntactic and
 do not claim complete discovery through dynamic calls or imported-module bodies.
 Robotics and swarm work is deferred until priority fixes and the general-purpose
 language milestones are implemented and verified.

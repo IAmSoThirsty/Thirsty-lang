@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
@@ -221,6 +221,7 @@ def _merge_execution_frames(frames):
 @contextmanager
 def _execution_scope(frames):
     combined = _merge_execution_frames((*_EXECUTION_FRAMES.get(), *frames))
+    _check_imported_sources(combined)
     token = _EXECUTION_FRAMES.set(combined)
     pure_token = _PURE_EXECUTION.set(
         _PURE_EXECUTION.get() or any(frame.pure for frame in combined)
@@ -248,6 +249,77 @@ class _ExecutionRestrictions:
     lock: Any = field(default_factory=RLock, repr=False, compare=False)
     native_values: NativeValueRegistry = field(default_factory=NativeValueRegistry)
     mutable_contracts: MutableContracts = field(default_factory=MutableContracts)
+
+
+class _LockIdentity(NamedTuple):
+    root: Path
+    fingerprint: str
+    runtime: str
+    digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ImportedSource:
+    """Identity of the bytes admitted for a reference source module."""
+
+    path: Path
+    providers: tuple[_ExecutionRestrictions, ...]
+    identity: _LockIdentity | None
+
+    @classmethod
+    def capture(cls, path: Path, bindings):
+        providers = []
+        identity = None
+        for restrictions, lock in bindings:
+            if type(lock) is not LockedImports:
+                continue
+            candidate = cls._identity(lock, path)
+            if identity is not None and candidate != identity:
+                raise GovernanceViolation(str(path), "conflicting source locks")
+            identity = candidate
+            providers.append(restrictions)
+        return cls(path, tuple(providers), identity)
+
+    @staticmethod
+    def _identity(lock: LockedImports, path: Path) -> _LockIdentity:
+        try:
+            return _LockIdentity(
+                lock.root,
+                lock.verified_fingerprint(),
+                lock.lock["runtime_integrity"],
+                lock.source_integrity(path),
+            )
+        except (ImportError, KeyError, TypeError, ValueError) as error:
+            raise GovernanceViolation(
+                str(path), "defining source or active lock inventory is invalid"
+            ) from error
+
+    def check(self, current: dict[int, LockedImports]) -> None:
+        if any(id(provider) not in current for provider in self.providers):
+            raise GovernanceViolation(str(self.path), "defining source lock withdrawn")
+        for lock in current.values():
+            if (
+                self.identity is None
+                or self._identity(lock, self.path) != self.identity
+            ):
+                raise GovernanceViolation(
+                    str(self.path), "defining source does not match the active lock"
+                )
+
+
+def _check_imported_sources(frames: tuple[_ExecutionFrame, ...]) -> None:
+    """Require every original provider and every active native lock to agree."""
+    if not any(frame.owner._imported_source is not None for frame in frames):
+        return
+    current = {
+        id(frame.owner._restrictions): lock
+        for frame in frames
+        if type(lock := frame.owner.locked_imports) is LockedImports
+    }
+    for frame in frames:
+        origin = frame.owner._imported_source
+        if origin is not None:
+            origin.check(current)
 
 
 @dataclass
@@ -490,6 +562,7 @@ class Interpreter:
         self._allow_ungoverned = allow_ungoverned
         self._execution_governed = governed
         self._restrictions = _ExecutionRestrictions()
+        self._imported_source: _ImportedSource | None = None
         self.source_directory = Path.cwd()
         self._import_stack: tuple[Path, ...] = ()
         self._diagnostic_paths: tuple[Path, ...] = ()
@@ -627,15 +700,18 @@ class Interpreter:
             bound.__dict__["_thirsty_callable_signature"] = signature
         return bound
 
-    def _active_import_locks(self):
-        locks = []
-        seen = set()
-        for frame in (*_EXECUTION_FRAMES.get(), self._execution_frame()):
-            locked = frame.owner.locked_imports
-            if locked is not None and id(locked) not in seen:
-                seen.add(id(locked))
-                locks.append(locked)
-        return locks
+    def _import_bindings(self):
+        providers = {
+            id(frame.owner._restrictions): frame.owner._restrictions
+            for frame in (*_EXECUTION_FRAMES.get(), self._execution_frame())
+        }
+        return tuple((owner, owner.locked_imports) for owner in providers.values())
+
+    def _active_import_locks(self, bindings=None):
+        if bindings is None:
+            bindings = self._import_bindings()
+        distinct = {id(lock): lock for _, lock in bindings if lock is not None}
+        return list(distinct.values())
 
     @property
     def tarl_runtime(self):
@@ -1487,6 +1563,7 @@ class Interpreter:
         frames = _merge_execution_frames(
             (*_EXECUTION_FRAMES.get(), self._execution_frame())
         )
+        _check_imported_sources(frames)
         if any(
             frame.effects is not None and (action, target) not in frame.effects
             for frame in frames
@@ -1538,6 +1615,7 @@ class Interpreter:
         )
 
         def check_live_controls() -> None:
+            _check_imported_sources(frames)
             for owner, snapshot in snapshots:
                 changed = owner._changed_authorization(snapshot, action, target)
                 violation = changed or owner._hardened_precheck(action, target)
@@ -1545,6 +1623,7 @@ class Interpreter:
                     raise violation
 
         def check_bindings() -> None:
+            _check_imported_sources(frames)
             for owner, snapshot in snapshots:
                 violation = owner._changed_authorization(snapshot, action, target)
                 if violation is not None:
@@ -2034,7 +2113,8 @@ class Interpreter:
         source_path = Path(path)
         if not source_path.is_absolute():
             source_path = Path(self.source_directory) / source_path
-        locks = self._active_import_locks()
+        bindings = self._import_bindings()
+        locks = self._active_import_locks(bindings)
         requester = self._import_stack[-1] if self._import_stack else None
         if not package:
             source_path = source_path.resolve()
@@ -2099,6 +2179,14 @@ class Interpreter:
                     raise ImportError("active import locks disagree about source bytes")
             else:
                 source = self._invoke(read_source_text, source_path, budget=budget)
+        # Bind this read before parsing and any further authorization callbacks.
+        origin = _ImportedSource.capture(source_path, bindings)
+        if (
+            (guarded_name is not None or package)
+            and origin.identity is not None
+            and expected_digest != origin.identity.digest
+        ):
+            raise GovernanceViolation(name, "source lock changed during import")
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:
@@ -2136,6 +2224,7 @@ class Interpreter:
         child._execution_domain.close()
         child._execution_domain = self._execution_domain
         child._restrictions = self._restrictions
+        child._imported_source = origin
         child.source_directory = source_path.parent
         child._import_stack = (*self._import_stack, source_path)
         child._diagnostic_paths = (*self._diagnostic_paths, source_path)
@@ -3381,6 +3470,7 @@ class Interpreter:
         frames = _merge_execution_frames(
             (self._execution_frame(), *_EXECUTION_FRAMES.get())
         )
+        _check_imported_sources(frames)
         owners = [self]
         seen_bindings = {self._policy_binding_key()}
         for frame in frames:
