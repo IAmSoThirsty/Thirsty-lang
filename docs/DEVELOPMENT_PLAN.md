@@ -417,10 +417,11 @@ source enrichment retains its separate evaluated-context checks. Exit contracts
 and projection do not add a new TARL exit-policy decision.
 
 The [native context contract](GOVERNED_VALUE_CONTEXT.md) defines the bounded
-surface and remaining requirements. Checkpoints do not detect mutate-and-restore
-between checks, guarantee atomicity against concurrent host mutation, or bind
-dictionary insertion order and alias identity. Scope tokens are not portable
-source provenance; arbitrary host code remains trusted. Global resource
+surface and remaining requirements. Both hosts check dictionary order and
+shared collections locally. Checkpoints cannot detect mutations restored
+between checks or guarantee atomicity against concurrent host mutation.
+Scope tokens alone cannot establish portable source provenance. Arbitrary
+host code remains trusted. Global resource
 containment, native external handoff validation, composite call receipts,
 closure provenance, literal dictionary-key policy semantics, and rollback of
 effects preceding exit denial require separate work. M3-M7 remain incomplete;
@@ -429,12 +430,18 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+The [permission report](GENERAL_PURPOSE_LANGUAGE.md#permission-report) covers
+M5 and M7 with schema-checked input, ordered set comparison, dictionary
+updates and a policy restricted to two imports and console I/O. The reference
+and governed Node hosts expose the same 26 collection functions. The portable
+key and member domains remain narrower on Node.
+
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |
 | M2: usable data/application foundation | M1; collections, dictionary literals, enums/structs, binary/text conversion, real bounded network, practical application example | End-to-end .thirsty programs, malformed data controls, capability denial before effect, cleanup on failures |
 | M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, and broader diagnostics | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
-| M4: one complete portable execution target | M3; governed Node lowers runtime contracts, declared effect bounds, and typed instructions for console I/O, imports, calls, constructors, pipelines, branches, enum matches, loops, returns, yields, throws, recovery, variable declarations, writes, unary and binary operators, eager combinations, guarded expressions, type tests, member access, indexing, slicing, comprehension clauses and projections, reservoir and dictionary literals, Result and quenched construction, and condense expressions from checked module facts. Named fountain annotations enforce declaration identity on both hosts. Broader instruction-level typed/effect-aware IR, resource accounting, cancellation, scheduler ownership and deterministic teardown remain open. Ordinary governed Node runs have host-selected step, call-depth and elapsed-time limits. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
+| M4: one complete portable execution target | M3; governed Node lowers runtime contracts, declared effect bounds, and typed instructions for console I/O, imports, calls, constructors, pipelines, branches, enum matches, loops, returns, yields, throws, recovery, variable and symbol declarations, writes, unary and binary operators, eager combinations, guarded expressions, type tests, member access, indexing, slicing, comprehension clauses and projections, reservoir and dictionary literals, Result and quenched construction, and the `flood`, `drip`, `evaporate` and `condense` expressions from checked module facts. Named fountain annotations enforce declaration identity on both hosts. Broader instruction-level typed/effect-aware IR, resource accounting, cancellation, scheduler ownership and deterministic teardown remain open. Ordinary governed Node runs have host-selected step, call-depth and elapsed-time limits. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
 | M5: practical standard library and interoperability | M3-M4; paths and atomic I/O, decimal/statistics/date/time, async streams, TLS/DNS, serialization schemas, constrained Python/FFI adapter | Real integration fixtures; permission and error tests; defined ownership/encoding/cancellation across every foreign boundary |
 | M6: distribution and ecosystem | M4-M5; package identity, artifact signatures, resolver constraints, transitive lock graph, isolated dependency builds, language server and documentation tooling | Reproducible clean installation, offline locked operation, malicious package tests, upgrade/rollback compatibility corpus |
 | M7: sustained usefulness | M2 onward; CLI automation, report processing, small local services, database programs and package consumers | Maintained applications; published reproducible benchmarks with workload/hardware/version data; compatibility policy |
@@ -821,7 +828,8 @@ uses the same commands at the compiler's guest statement locations.
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |
-| Snapshot hashes omit order/alias identity and mutations hidden between checkpoints | Requires separate follow-up work | Specify an execution-sensitive witness or ownership/freeze model; test concurrent mutation, mutate/restore, insertion order, and shared aliases. No atomicity or immutability claim. |
+| Governed predicates could reorder a dictionary or split shared collections without changing the policy hash | Fixed at checkpoints in local development | Both hosts compare order and sharing during projection. See `test_governed_container_integrity.py`. |
+| Mutations hidden between checkpoints and aliases outside the snapshot | Requires separate follow-up work | Define ownership or versioned mutation semantics and test concurrent mutation and restoration. |
 | Native profile portability, complete call receipts, and policy namespace migration | Requires separate follow-up work | Define explicit external native adapters and authenticated declaration/code bindings, composite entry/exit receipts, and literal-key/argument/result namespace semantics; preserve current TARL paths meanwhile. |
 | Core declarations without initializers could be read at their declared type before a write | Fixed in local development | Core retains the initial none value. The shared checker tracks definite assignment through lexical scopes and continuing branches, and both hosts validate typed writes. |
 | PSIA / governance prototype services are excluded from the shipped `utf` package, require undeclared FastAPI/Pydantic/uvicorn, and contain simulated signatures/automatic or keyword-based decisions | Environment/dependency issue and separate follow-up | Keep outside the language authority path. Before activation, replace fake verdict/evidence paths, declare an optional dependency group, require authentication and broker integration, add service tests. No service was started in this task. |

@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.20] - 2026-12-12
+
+Development commits 181–190 after 0.9.1, ending at `b78df13508d7747788e6ba3ad9ee7b0e212c2681`. Local release tag `pypi-v0.9.20`.
+
+- Check typed reservoirs with native DNS tasks (`efe689da14c8`)
+- Repair manual links and update locked package troubleshooting (`e417c32b3798`)
+- Check dictionary order and shared collections at governed call boundaries (`1b5b222b6598`)
+- Lower flood, drip and evaporate through checked Node instructions (`9cea26aaafb1`)
+- Lower immutable source symbols on governed Node (`334b51139c91`)
+- Add governed dictionary views and nonmutating updates on Node (`bb3da05894d8`)
+- Implement ordered set algebra and stable uniqueness with bounded traversal (`ec08025fd426`)
+- Run portable filter and reduce callbacks under the caller's effect bounds (`dc0fa7d8ccc5`)
+- Bound zip cell allocation and flatten shared and cyclic inputs iteratively (`e35965a14497`)
+- Ship a schema-checked permission report with a restricted console policy (`b78df13508d7`)
+
 ## [0.9.19] - 2026-12-12
 
 Development commits 171–180 after 0.9.1, ending at `0bcc0a9ff56194b46ee212d83a409e25b779ccda`. Local release tag `pypi-v0.9.19`.

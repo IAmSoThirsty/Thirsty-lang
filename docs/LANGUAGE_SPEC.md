@@ -69,6 +69,7 @@ and portable enforcement remain open requirements in the development plan.
 | Keyword | Token | Purpose |
 |---------|-------|---------|
 | `drink` | DRINK | Variable declaration |
+| `symbol` | SYMBOL | Bind an immutable string equal to the identifier spelling |
 | `mut` | MUT | Mutable modifier |
 | `pour` | POUR | Print/emit value |
 | `sip` | SIP | Read input |
@@ -182,6 +183,13 @@ thirsty (x > 0) {
 - `Bool` — Boolean values
 - `Void` — The type of `none`
 
+### Symbol declarations
+
+`symbol Ready;` binds `Ready` to the string `"Ready"` in the current scope.
+The semicolon is optional. The declaration produces `none` as its completion
+value. The usual scope, export, duplicate-name and immutable-binding rules
+apply. A symbol introduces no TARL decision or TSCG registry entry.
+
 ### Writable collections and value choices
 
 A new list or dictionary literal takes its type from its destination when all
@@ -217,6 +225,21 @@ object into independent interpreters before their first guest call are trusted
 embedding operations. Each independent interpreter can enforce only the
 contracts it has observed. `Task`, `Result` and `Governed` lack a general guest value
 representation for validating collection elements.
+
+### Collection expressions
+
+On the reference and governed Node hosts, each prefix operator evaluates its
+operand once. `flood x` preserves the identity of a reservoir and wraps any
+other value in a fresh one-element reservoir. `drip x` removes the final
+element of a nonempty reservoir and returns it. Otherwise it returns `none`.
+For a `Reservoir[T]` the result can therefore be either `T` or `Void`.
+
+`evaporate x` clears a reservoir or dictionary in place. It has no effect on
+other values and returns `none` on success. A runtime `Quenched[T]` contract
+prevents removal of required fields before any mutation. Removal preserves
+existing contracts on the collection and is visible through all aliases.
+The [reservoir examples](GENERAL_PURPOSE_LANGUAGE.md#reservoir-operations)
+also cover the separate two-argument namespace function `flood`.
 
 ### Sequence operations (M3.1)
 
@@ -422,8 +445,11 @@ evaluated-context checks. Projection and contracts at exit do not add a TARL
 exit-policy decision. An intermediate ALLOW does not certify final handoff.
 
 The [governed value context contract](GOVERNED_VALUE_CONTEXT.md) defines exact
-layouts and limitations. Checkpoints do not ensure atomicity, capture mutations
-restored between checks, or bind dictionary insertion order and alias identity.
+layouts and limitations. At each recheck, dictionary insertion order and
+the sharing pattern of reservoirs and dictionaries in the current phase
+must match its initial snapshot. Replacing a collection with an equal one
+that preserves these properties is allowed. This rule provides no guarantee
+of atomicity or detection of mutations restored between checks.
 Native identities are runtime-local; external native handoff verification,
 portable code/closure provenance, composite receipts, and a full argument/result
 namespace remain separate work. Prior body effects cannot be rolled back by

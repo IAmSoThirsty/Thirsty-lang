@@ -555,8 +555,11 @@ and 4,096-bit integer magnitude.
 Generated metadata and repeated alias expansions count toward the budgets;
 the byte limit is not a complete encoded-JSON or whole-runtime memory limit.
 
-Snapshot checks do not establish atomic traversal, detect mutations restored
-between checkpoints, or bind dictionary insertion order and alias identity.
+On both hosts, a governed predicate that reorders dictionary keys or splits
+one shared reservoir into two equal copies prevents the handoff. A fresh
+equal collection may replace another if the key order and sharing pattern
+within the snapshot stay the same. These checks cannot detect changes
+restored between checkpoints or guarantee atomic traversal.
 Native tokens are local identity, not portable source provenance. External
 native adapters, composite call receipts, closure provenance, a full policy
 namespace, ownership controls, and global execution budgets remain open. Exit
@@ -927,7 +930,77 @@ increment above. Iterator and generator syntax and complete static collection
 typing remain language milestones. Local development supports reservoir
 comprehensions, including filters and nested construction.
 
+### Portable collection behavior
+
+Both hosts preserve first occurrence order for unique values and set union.
+Intersection and difference follow the left operand. Equal numeric keys
+keep their first representation, so a Bool encountered before an equal
+Int stays a Bool. Dictionary items and zip rows are immutable tuples. The
+children of a shallow copy retain any writable type restrictions.
+
+`filter` tests the truth of each callback result, including empty collections.
+`reduce` folds from the left. An explicit `none` counts as an initial value.
+With no initial value, a singleton returns its member without a callback.
+
+`flatten` descends only into lists and tuples inside the input. It repeats
+shared branches and rejects a reference back to an active ancestor. Each
+visited member counts toward the 1,000,000 visit limit, including empty
+containers. `zip` uses the shortest input and rejects more than 1,000,000
+cells before allocating rows. Zero inputs produce an empty list. The host
+can stop traversal earlier when the execution budget runs out.
+
+For a stable exchange format use `json.stringify` on JSON-compatible values.
+Direct console display of a list or dictionary may quote strings differently
+on Python and Node.
+
+### Permission report
+
+The packaged example reads one line of JSON and compares declared and
+observed labels. Each list accepts up to 256 strings of 1 to 128 characters.
+Only the supplied policy can authorize the imports and console operations.
+The input labels have no authority. Output counts all events, then lists
+distinct labels in first occurrence order within each group.
+
+Run from the repository root in a POSIX shell.
+
+~~~sh
+cd src/utf/examples/permission_report
+thirsty run main.thirsty --policy policy.tarl --authority reviewer < events.json
+thirsty build main.thirsty --policy policy.tarl
+thirsty run-js main.js --policy policy.tarl --authority reviewer < events.json
+~~~
+
+In PowerShell, pipe `Get-Content -Raw events.json` into each run command
+and omit the input redirection. The supplied sample produces these fields.
+
+~~~json
+{"events":3,"distinct":2,"used":["read inbox"],"unused":["write stdout"],"undeclared":["write audit"]}
+~~~
+
 ## Reservoir operations
+
+The reference and governed Node hosts evaluate the operand of each prefix
+expression once. These expressions need no import. Calls in the operand
+still require their usual permissions.
+
+| Expression | Result and mutation |
+|---|---|
+| `flood value` | Return the same reservoir if given one. Otherwise create a new reservoir containing just that value. |
+| `drip values` | Remove and return the last element of a nonempty reservoir. Return `none` for an empty reservoir or any other kind of value. |
+| `evaporate values` | Clear a reservoir or dictionary in place and return `none`. Other values are left alone. A typed `Quenched[T]` wrapper rejects clearing to preserve its required fields. |
+
+~~~thirsty
+drink values: Reservoir[Int] = [3, 5]
+drink alias = flood values
+pour (drip alias)
+pour values
+evaporate alias
+pour values
+~~~
+
+This prints `5`, `[3]`, and `[]`. Clearing the reservoir keeps its element
+contract, so a later append through either name must still supply an `Int`.
+The two-argument function `r.flood(queue, value)` below appends an element.
 
 Both the reference and governed Node hosts can import `thirst::reservoir`.
 The import needs an allowing TARL decision.
@@ -2808,11 +2881,11 @@ transport is capped at 16 MiB. Values that exceed that budget are refused before
 the host builds the request, and the receiver bounds its read before decoding.
 Integers retain up to 4,300 decimal digits.
 
-Collections provide `map`, `group_by`, `sort`, `sum`, `set`, `dict`, `keys`,
-`has` and `kind`. Transforms preserve aliases and run callbacks under the
-same host policy. Sorting takes a shallow snapshot before calling its key
-function. Dictionaries and grouping keys use strings, and set members
-are finite immutable scalars. `length`, `size` and typed list `push` are
+Governed Node provides all 26 functions in the collection library.
+Callbacks run under the active effect bounds and policy. Sorting takes a
+shallow snapshot before calling its key function. For portable programs,
+use strings for dictionary and grouping keys and finite immutable scalars
+for set membership and uniqueness. `length`, `size` and typed list `push` are
 available as builtins. Dictionary fields can be read with dot notation.
 
 The collections namespace also provides `tuple`, `bytes`, `to_list`,
@@ -4054,6 +4127,12 @@ values, handler bindings and finalizer bodies. The first `error` handler
 catches ordinary failures. Later handlers receive diagnostics during checking,
 but do not affect which bindings are definitely assigned after `spillage`.
 Governance denials and execution stops propagate past guest recovery and cleanup.
+
+On both hosts, `symbol Ready` declares a local immutable `String` whose
+value is `"Ready"`. A module can export the binding for use as
+`states.Ready`. The spelling alone grants no authority. For example,
+`symbol ALLOW` creates an ordinary string and `pour ALLOW` still needs
+permission to write to stdout.
 
 For variable declarations and assignments, governed Node uses the checker’s
 resolved binding types and write operands. An assignment evaluates the value

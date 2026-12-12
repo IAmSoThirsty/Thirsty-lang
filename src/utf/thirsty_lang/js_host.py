@@ -477,6 +477,27 @@ function __sourceNamespace(entries) {
 """
 
 
+_COLLECTION_FLOW_RUNTIME = """\
+function __flood(target) {
+  return Array.isArray(target) ? target : [target];
+}
+function __drip(target) {
+  return Array.isArray(target) && target.length ? target.pop() : null;
+}
+function __evaporate(target, loc) {
+  if (Array.isArray(target)) {
+    target.length = 0;
+  } else if (target instanceof Map) {
+    if (__contracts.get(target)?.[0] === 'Quenched') {
+      throw new TypeError(loc + ': cannot remove required Quenched fields');
+    }
+    target.clear();
+  }
+  return null;
+}
+"""
+
+
 _COMBINE_RUNTIME = """\
 function __combine(operator, left, right, loc) {
   if (typeof left === 'boolean' && typeof right === 'boolean') {
@@ -581,6 +602,7 @@ def host_prelude(
     fountains: bool = False,
     fountain_iterables: bool = False,
     combines: bool = False,
+    collection_flows: bool = False,
     local_sources: bool = False,
     governed_calls: frozenset[str] | None = None,
     context_schema: ContextSchema | None = None,
@@ -741,6 +763,7 @@ def host_prelude(
         f"const __jsonIntegerLimit = 10n ** {JSON_INTEGER_DIGITS}n;\n"
         + (_SOURCE_NAMESPACES if local_sources else "")
         + (_COMBINE_RUNTIME if combines else "")
+        + (_COLLECTION_FLOW_RUNTIME if collection_flows else "")
         + host.replace(
             "/*__SOURCE_GET__*/",
             (

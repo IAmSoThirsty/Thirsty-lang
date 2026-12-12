@@ -981,7 +981,10 @@ class _OrderedSet:
     def __init__(self, values):
         ordered: dict[Any, None] = {}
         for value in values:
+            checkpoint_execution(step=True)
             _hashable_guest(value)
+            if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS and value not in ordered:
+                raise ValueError("Sequence resource limit exceeded")
             ordered[value] = None
         self.__values = tuple(ordered)
         self.__members = frozenset(ordered)
@@ -1012,9 +1015,9 @@ def _make_collections_module() -> dict:
     Dictionary and set iteration preserves insertion order. Copy operations are
     shallow; tuples and sets prevent structural mutation of those containers.
     """
-    import builtins
     import math
     from functools import reduce as _reduce
+    from itertools import chain
 
     no_initial = object()
 
@@ -1061,16 +1064,48 @@ def _make_collections_module() -> dict:
         return list(_OrderedSet(sequence(values)))
 
     def flatten(values) -> list:
+        # Bound visits as well as output: shared empty lists can expand exponentially.
+        stack = [(id(values), iter(sequence(values)))]
+        active = {id(values)}
+        remaining = MAX_SEQUENCE_RESULT_UNITS
         result = []
-        for value in sequence(values):
+        while stack:
+            parent, items = stack[-1]
+            try:
+                value = next(items)
+            except StopIteration:
+                active.remove(parent)
+                stack.pop()
+                continue
+            checkpoint_execution(step=True)
+            if not remaining:
+                raise ValueError("Flatten traversal limit exceeded")
+            remaining -= 1
             if isinstance(value, (list, tuple)):
-                result.extend(flatten(value))
+                if id(value) in active:
+                    raise ValueError("Cannot flatten a cyclic sequence")
+                active.add(id(value))
+                stack.append((id(value), iter(value)))
             else:
                 result.append(value)
         return result
 
     def zip(*values) -> list:
-        return list(builtins.zip(*(sequence(value) for value in values), strict=False))
+        if not values:
+            return []
+        inputs = [sequence(value) for value in values]
+        rows = min(len(items) for items in inputs)
+        if rows > MAX_SEQUENCE_RESULT_UNITS // len(inputs):
+            raise ValueError("Zip cell limit exceeded")
+        cursors = [iter(items) for items in inputs]
+        result = []
+        for _ in range(rows):
+            row = []
+            for cursor in cursors:
+                checkpoint_execution(step=True)
+                row.append(next(cursor))
+            result.append(tuple(row))
+        return result
 
     def make_dict(pairs=()) -> dict:
         result: dict[Any, Any] = {}
@@ -1085,14 +1120,23 @@ def _make_collections_module() -> dict:
             result[key] = value
         return result
 
+    def snapshot(entries) -> list:
+        result: list[Any] = []
+        for entry in entries:
+            checkpoint_execution(step=True)
+            if len(result) >= MAX_SEQUENCE_RESULT_UNITS:
+                raise ValueError("Sequence resource limit exceeded")
+            result.append(entry)
+        return result
+
     def keys(value) -> list:
-        return list(mapping(value))
+        return snapshot(mapping(value))
 
     def values(value) -> list:
-        return list(mapping(value).values())
+        return snapshot(mapping(value).values())
 
     def items(value) -> list:
-        return list(mapping(value).items())
+        return snapshot(mapping(value).items())
 
     def has(value, key) -> bool:
         _hashable_guest(key)
@@ -1100,7 +1144,11 @@ def _make_collections_module() -> dict:
 
     def copy_dictionary(source: dict) -> dict:
         check_dictionary_size(source)
-        return dict(source)
+        result = {}
+        for key, item in source.items():
+            checkpoint_execution(step=True)
+            result[key] = item
+        return result
 
     def with_item(value, key, item) -> dict:
         _hashable_guest(key)
@@ -1115,6 +1163,7 @@ def _make_collections_module() -> dict:
             raise TypeError("overwrite must be a Bool")
         result = copy_dictionary(mapping(left))
         for key, value in mapping(right).items():
+            checkpoint_execution(step=True)
             _hashable_guest(key)
             if not overwrite and key in result:
                 raise ValueError(f"Duplicate dictionary key: {key!r}")
@@ -1134,15 +1183,21 @@ def _make_collections_module() -> dict:
 
     def set_union(left, right) -> _OrderedSet:
         set_pair(left, right)
-        return _OrderedSet((*left, *right))
+        return _OrderedSet(chain(left, right))
+
+    def select_members(left, right, *, shared: bool):
+        for value in left:
+            checkpoint_execution(step=True)
+            if (value in right) == shared:
+                yield value
 
     def set_intersection(left, right) -> _OrderedSet:
         set_pair(left, right)
-        return _OrderedSet(value for value in left if value in right)
+        return _OrderedSet(select_members(left, right, shared=True))
 
     def set_difference(left, right) -> _OrderedSet:
         set_pair(left, right)
-        return _OrderedSet(value for value in left if value not in right)
+        return _OrderedSet(select_members(left, right, shared=False))
 
     def make_bytes(value=()) -> bytes:
         items = sequence(value)

@@ -1,0 +1,1 @@
+{"declared":["read inbox","write stdout","read inbox"],"observed":["read inbox","read inbox","write audit"]}

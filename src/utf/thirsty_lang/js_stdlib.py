@@ -357,6 +357,89 @@ function __transform(fn, values, collect) {
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
+function __flatten(values) {
+  const root = __sequence(values);
+  const active = new Set([root]);
+  const stack = [[root, root[Symbol.iterator]()]];
+  const result = [];
+  let remaining = __sequenceLimit;
+  while (stack.length) {
+    const [parent, items] = stack[stack.length - 1];
+    const {value, done} = items.next();
+    if (done) {
+      active.delete(parent);
+      stack.pop();
+      continue;
+    }
+    __step('flatten');
+    if (!remaining--) throw new RangeError('Flatten traversal limit exceeded');
+    const immutable = __immutableSequences.get(value);
+    const nested = immutable?.kind === 'tuple' ? immutable.items : value;
+    if (Array.isArray(nested)) {
+      if (active.has(nested)) throw new TypeError('Cannot flatten a cyclic sequence');
+      active.add(nested);
+      stack.push([nested, nested[Symbol.iterator]()]);
+    } else result.push(value);
+  }
+  return result;
+}
+function __zip(...values) {
+  if (!values.length) return [];
+  const inputs = values.map(__sequence);
+  let rows = Infinity;
+  for (const items of inputs) rows = Math.min(rows, items.size ?? items.length);
+  if (rows > Math.floor(__sequenceLimit / inputs.length)) throw new RangeError('Zip cell limit exceeded');
+  const cursors = inputs.map(items => items[Symbol.iterator]());
+  const result = [];
+  for (let index = 0; index < rows; index++) {
+    const row = [];
+    for (const cursor of cursors) {
+      __step('zip');
+      row.push(cursor.next().value);
+    }
+    result.push(__immutable('tuple', row));
+  }
+  return result;
+}
+function __distinct(values, loc) {
+  const first = new Map();
+  for (const item of values) {
+    __step(loc);
+    const key = __setKey(item);
+    if (first.has(key)) continue;
+    if (first.size >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+    first.set(key, item);
+  }
+  return first;
+}
+function __setOperation(left, right, op) {
+  if (!(left instanceof Set) || !(right instanceof Set)) throw new TypeError('Set operations require ordered set values');
+  if (op === 'union') {
+    function* joined() { yield* left; yield* right; }
+    return new Set(__distinct(joined(), op).values());
+  }
+  const members = __distinct(right, op);
+  const result = new Set();
+  for (const item of left) {
+    __step(op);
+    if (members.has(__setKey(item)) === (op === 'intersection')) result.add(item);
+  }
+  return result;
+}
+function __mergeMaps(source, additions, overwrite) {
+  if (typeof overwrite !== 'boolean') throw new TypeError('overwrite must be a Bool');
+  const result = new Map();
+  for (const entries of [__mapping(source), additions]) {
+    for (const [key, value] of entries) {
+      __step('dictionary copy');
+      __stringKey(key, 'dictionary copy');
+      if (!overwrite && result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
+      __checkDictionaryEntry(result, key);
+      result.set(key, value);
+    }
+  }
+  return result;
+}
 function __collections() {
   return new Map([
     ['kind', __stdlibFunction(__kind, 1)],
@@ -365,7 +448,11 @@ function __collections() {
     ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
     ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
     ['to_list', __stdlibFunction(values => __copySequence(__sequence(values), 'to_list'), 1)],
-    ['keys', __stdlibFunction(value => Array.from(__mapping(value).keys()), 1)],
+    ['keys', __stdlibFunction(value => __copySequence(__mapping(value).keys(), 'keys'), 1)],
+    ['values', __stdlibFunction(value => __copySequence(__mapping(value).values(), 'values'), 1)],
+    ['items', __stdlibFunction(value => __copySequence(__mapping(value), 'items', pair => __immutable('tuple', pair)), 1)],
+    ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
+    ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
     ['has', __stdlibFunction((value, key) => __mapping(value).has(__stringKey(key, 'has')), 2)],
     ['dict', __stdlibFunction((pairs = []) => {
       const result = new Map();
@@ -381,20 +468,35 @@ function __collections() {
       }
       return result;
     }, 0, 1)],
-    ['set', __stdlibFunction((values = []) => {
-      const first = new Map();
-      for (const item of __sequence(values)) {
-        __step('set');
-        const key = __setKey(item);
-        if (!first.has(key)) first.set(key, item);
-      }
-      return new Set(first.values());
-    }, 0, 1)],
+    ['set', __stdlibFunction((values = []) => new Set(__distinct(__sequence(values), 'set').values()), 0, 1)],
+    ['flatten', __stdlibFunction(__flatten, 1)],
+    ['zip', __stdlibFunction(__zip, 0, Infinity)],
+    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique').values()), 1)],
+    ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
+    ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],
+    ['set_difference', __stdlibFunction((left, right) => __setOperation(left, right, 'difference'), 2)],
     ['map', __stdlibFunction((fn, values) => {
       const result = [];
       __transform(fn, values, value => result.push(value));
       return result;
     }, 2)],
+    ['filter', __stdlibFunction((fn, values) => {
+      const result = [];
+      __transform(fn, values, (keep, item) => {
+        if (__truth(keep)) result.push(item);
+      });
+      return result;
+    }, 2)],
+    ['reduce', __stdlibFunction((fn, values, ...initial) => {
+      if (typeof fn !== 'function') throw new TypeError('Expected a callable');
+      let haveValue = initial.length === 1, total = initial[0];
+      for (const item of __sequence(values)) {
+        if (haveValue) total = __call(fn, [total, item], 'collection callback');
+        else { total = item; haveValue = true; }
+      }
+      if (!haveValue) throw new TypeError('reduce() of empty iterable with no initial value');
+      return total;
+    }, 2, 3)],
     ['group_by', __stdlibFunction((fn, values) => {
       const result = new Map();
       __transform(fn, values, (key, value) => {

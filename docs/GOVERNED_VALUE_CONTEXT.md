@@ -277,12 +277,29 @@ traversal and execution. A lock around the interpreter alone cannot constrain
 arbitrary Python aliases held by the host. These limitations must remain stated
 until such a mechanism is implemented and tested.
 
-TARL's canonical JSON encoder sorts object keys. Equality under that hash does
-not establish unchanged dictionary insertion order, even though language
-dictionary iteration observes insertion order. Container identity and alias
-relationships are also outside a value-only hash. Order-sensitive execution
-binding needs a separate representation or integrity witness and focused tests;
-do not claim that the current JSON hash captures those properties.
+### Dictionary order and shared collections
+
+TARL sorts object keys for its canonical hash. Programs can also observe the
+order of a dictionary and whether two paths reach the same mutable collection.
+In local development both hosts check these properties separately at each
+governed call checkpoint. The bounded projection records dictionary keys in
+insertion order and assigns each distinct reservoir or dictionary a number
+on first visit. Repeated visits record the same number. For example,
+`[shared, shared]` and `[[1], [1]]` have different sharing patterns when
+`shared` contains `1`, even though the policy JSON is identical.
+
+A changed pattern or key order denies the handoff. A fresh equal collection
+that preserves order and sharing within the snapshot can pass. The check
+continues through immutable wrappers and skips generated metadata. Each
+visit consumes the existing projection budget. The reference host checks
+after callbacks, including policy evaluation. The Node host checks after
+each guest predicate. Exit takes a fresh snapshot after the body.
+
+The comparison stays local to one host and one phase. TARL context hashes,
+the policy input and the archive format are unchanged. Equal hashes may
+therefore accompany an integrity denial. The check does not identify
+objects outside the snapshot, catch changes restored between checkpoints,
+guarantee atomic traversal, or roll back effects.
 
 ## Offline verification of binary call evidence
 
@@ -469,7 +486,7 @@ the authority for complete-suite results:
 | Native receiver/record/enum projection | Blocking requested native governed use until implemented and verified | Land the bounded helper, registration, interpreter routing, and profile tests above. |
 | Native profile verification at an external handoff | Requires separate follow-up work; generic JSON verification is insufficient | Add exact profile/registration checks to an explicit native adapter; retain existing TARL schema and expected-context checks. |
 | Concurrent host mutation and mutate/restore between checkpoints | Requires separate follow-up work | Select ownership/freeze or versioned mutation semantics and test controlled interleavings. |
-| Dictionary insertion order and alias identity are not bound by the canonical JSON hash | Requires separate follow-up work | Add an execution-sensitive integrity witness or explicitly limited ownership/representation contract; test order-only mutation and shared aliases. |
+| Dictionary order and shared collections at checkpoints | Implemented in local development | Both hosts compare the local order and sharing pattern. See `test_governed_container_integrity.py`. Persistent identity and aliases outside the snapshot remain open. |
 | Resources outside native call-context projection | Requires separate follow-up work | Bound registered-source/context preparation and execution separately, with adversarial size/time tests. |
 | Composite receipts and durable final handoff evidence | Requires separate follow-up work | Design a versioned call record referencing every relevant decision and final outcome. |
 | Portable identity and closure/code provenance | Requires separate follow-up work | Define authenticated declaration/source/runtime bindings and explicit cross-session adapters. |

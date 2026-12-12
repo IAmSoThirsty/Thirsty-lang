@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 
 from utf.thirsty_lang.ast import Expr, Identifier
-from utf.thirsty_lang.typesys import Type
+from utf.thirsty_lang.typesys import StringType, Type
 
 
 @dataclass(frozen=True)
@@ -14,6 +14,12 @@ class DeclareVariable:
     initializer: Expr | None
     initializer_type: Type | None
     mutable: bool
+
+
+@dataclass(frozen=True)
+class DeclareSymbol:
+    name: str
+    binding_type: StringType
 
 
 @dataclass(frozen=True)
@@ -42,4 +48,4 @@ class AssignValue:
     target_types: tuple[Type, ...]
 
 
-WriteInstruction = DeclareVariable | AssignValue
+WriteInstruction = DeclareVariable | DeclareSymbol | AssignValue

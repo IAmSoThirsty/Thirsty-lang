@@ -134,6 +134,10 @@ checker, a type system, and a formatter.
 `pop`, `flood`, `condense`, `evaporate`, `strain`, `transmute`, `distill`,
 `print`, `pour`.
 
+Both the reference and governed Node hosts support the prefix expressions
+[`flood`, `drip` and `evaporate`](GENERAL_PURPOSE_LANGUAGE.md#reservoir-operations).
+They preserve aliases and runtime collection contracts.
+
 `strain`, `transmute`, and `distill` are reserved and raise an explicit unsupported
 error. Invalid arguments no longer return fabricated empty or zero results.
 Pure mode restricts mediated external effects through aliases, imports, callbacks,
@@ -267,10 +271,11 @@ Limits are depth 32, 10,000 nodes, 1,048,576 aggregate UTF-8 string/key bytes,
 and 4,096-bit integer magnitude, including generated metadata and repeated
 alias expansion where applicable.
 
-These limits do not bound the whole runtime. Snapshot hashes do not capture
-dictionary insertion order, alias identity, concurrent atomicity, or mutations
-restored between checks. Runtime tokens are not portable source provenance;
-external native adapters, composite receipts, closure identity, global budgets,
+These limits do not bound the whole runtime. Both hosts check dictionary
+order and shared collections separately from the TARL hash. A recheck sees
+only the current state. It cannot detect restored mutations or guarantee
+atomicity. Runtime tokens do not establish portable source provenance.
+External native adapters, composite receipts, closure identity, global budgets,
 and rollback remain separate work. Host embedding stays trusted. See
 [GOVERNED_VALUE_CONTEXT.md](GOVERNED_VALUE_CONTEXT.md) for the exact profile and
 limitations and the [M3.5 record](operations/M3_VALUE_IDENTITY_VERIFICATION.md)

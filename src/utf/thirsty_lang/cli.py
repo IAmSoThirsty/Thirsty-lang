@@ -40,10 +40,13 @@ from utf.thirsty_lang.ast import (
     CStyleForStmt,
     DictComprehension,
     DictLiteral,
+    DripExpr,
     EnumDecl,
+    EvaporateExpr,
     Expr,
     ExprStmt,
     FloatLiteral,
+    FloodExpr,
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
@@ -76,6 +79,7 @@ from utf.thirsty_lang.ast import (
     StringLiteral,
     StructDecl,
     Subscript,
+    SymbolStmt,
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
@@ -116,7 +120,10 @@ from utf.thirsty_lang.expression_instructions import (
     CondenseInstruction,
     DictComprehensionInstruction,
     DictLiteralInstruction,
+    DripInstruction,
+    EvaporateInstruction,
     ExpressionInstruction,
+    FloodInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
@@ -152,6 +159,7 @@ from utf.thirsty_lang.source_limits import SourceLimitError, read_source_text, w
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
+    DeclareSymbol,
     DeclareVariable,
     IndexDestination,
     MemberDestination,
@@ -2503,6 +2511,9 @@ def _transpile_to_js(
             fountains=ClassDecl in runtime_features,
             fountain_iterables=IterableFountainDecl in runtime_features,
             combines=CombineExpr in runtime_features,
+            collection_flows=bool(
+                {FloodExpr, DripExpr, EvaporateExpr} & runtime_features
+            ),
             local_sources=len(modules) > 1,
             context_schema=context_schema,
             governed_calls=(
@@ -2659,7 +2670,10 @@ def _emit_js_module(
                 ComprehensionClause,
                 DictComprehension,
                 DictLiteral,
+                DripExpr,
                 EnumDecl,
+                EvaporateExpr,
+                FloodExpr,
                 TypeAliasDecl,
                 ForStmt,
                 GeneratorDecl,
@@ -2688,6 +2702,7 @@ def _emit_js_module(
                 SpillageStmt,
                 StructDecl,
                 Subscript,
+                SymbolStmt,
                 ThrowStmt,
                 TimesStmt,
                 WhileStmt,
@@ -2702,7 +2717,19 @@ def _emit_js_module(
     method_receivers: dict[int, str] = {}
 
     for node in syntax_nodes:
-        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt, TypeTest)):
+        if isinstance(
+            node,
+            (
+                CombineExpr,
+                DripExpr,
+                EvaporateExpr,
+                FloodExpr,
+                MatchStmt,
+                SipStmt,
+                TimesStmt,
+                TypeTest,
+            ),
+        ):
             runtime_features.add(type(node))
         if isinstance(node, MatchStmt) and node.bindings:
             runtime_features.add(EnumValue)
@@ -2793,6 +2820,7 @@ def _emit_js_module(
                 stmt,
                 (
                     VariableDecl,
+                    SymbolStmt,
                     FunctionDecl,
                     GovernedFunctionDecl,
                     ClassDecl,
@@ -2803,11 +2831,12 @@ def _emit_js_module(
                     StructDecl,
                 ),
             ):
-                name = (
-                    (stmt.alias or stmt.module_path)
-                    if isinstance(stmt, ImportStmt)
-                    else stmt.name
-                )
+                if isinstance(stmt, ImportStmt):
+                    name = stmt.alias or stmt.module_path
+                elif isinstance(stmt, SymbolStmt):
+                    name = stmt.symbol_name
+                else:
+                    name = stmt.name
                 if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
                 seen.add(name)
@@ -3008,6 +3037,8 @@ def _emit_js_exports(ast, lines):
     for stmt in ast.stmts:
         if isinstance(stmt, ImportStmt):
             name = stmt.alias or stmt.module_path
+        elif isinstance(stmt, SymbolStmt):
+            name = stmt.symbol_name
         elif isinstance(
             stmt,
             (
@@ -3507,6 +3538,16 @@ def _js_expression_value(
         )
         payload = "null" if instruction.value is None else emit(instruction.value)
         return f"new Map([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
+    elif guarded and isinstance(expr, FloodExpr):
+        instruction = contract_for(expr, None, instruction_type=FloodInstruction)
+        return f"__flood({emit(instruction.target)})"
+    elif guarded and isinstance(expr, DripExpr):
+        instruction = contract_for(expr, None, instruction_type=DripInstruction)
+        return f"__drip({emit(instruction.target)})"
+    elif guarded and isinstance(expr, EvaporateExpr):
+        instruction = contract_for(expr, None, instruction_type=EvaporateInstruction)
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return f"__evaporate({emit(instruction.target)}, '{loc}')"
     elif guarded and isinstance(expr, CondenseExpr):
         instruction = contract_for(expr, None, instruction_type=CondenseInstruction)
         return f"__condense({emit(instruction.target)})"
@@ -4096,6 +4137,7 @@ def _emit_js_stmt(
         stmt,
         (
             VariableDecl,
+            SymbolStmt,
             IfStmt,
             MatchStmt,
             WhileStmt,
@@ -4180,6 +4222,14 @@ def _emit_js_stmt(
         lines.append(
             f"{prefix}const {binding} = __importStdlib({json.dumps(instruction.requested_path)});"
         )
+    elif contracts is not None and isinstance(stmt, SymbolStmt):
+        symbol = contract_for(stmt, None, instruction_type=DeclareSymbol)
+        binding = _js_name(symbol.name)
+        if names is not None:
+            binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            names[symbol.name] = binding
+            contracts[symbol.name] = None
+        lines.append(f"{prefix}const {binding} = {json.dumps(symbol.name)};")
     elif isinstance(stmt, VariableDecl):
         if contracts is not None:
             declaration = contract_for(stmt, None, instruction_type=DeclareVariable)

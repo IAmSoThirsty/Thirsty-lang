@@ -128,7 +128,10 @@ from utf.thirsty_lang.expression_instructions import (
     DictComprehensionInstruction,
     DictLiteralEntry,
     DictLiteralInstruction,
+    DripInstruction,
+    EvaporateInstruction,
     ExpressionInstruction,
+    FloodInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
@@ -208,6 +211,7 @@ from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 from utf.thirsty_lang.url_tools import MODULE as URL_MODULE
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
+    DeclareSymbol,
     DeclareVariable,
     IndexDestination,
     MemberDestination,
@@ -2068,11 +2072,16 @@ class Checker:
         return unify(declared, VoidType())
 
     def _check_symbol_stmt(self, stmt: SymbolStmt):
+        descriptor = StringType()
         if not self.scope.declare(
-            stmt.symbol_name, {"type": StringType(), "is_mut": False, "kind": "symbol"}
+            stmt.symbol_name, {"type": descriptor, "is_mut": False, "kind": "symbol"}
         ):
             self.errors.append(
                 make_error("E010", span=stmt.span, name=stmt.symbol_name)
+            )
+        elif self._write_instructions is not None:
+            self._write_instructions[id(stmt)] = DeclareSymbol(
+                stmt.symbol_name, descriptor
             )
 
     def _check_import_stmt(self, stmt: ImportStmt):
@@ -3217,26 +3226,43 @@ class Checker:
                 )
             return guard_result
         elif isinstance(expr, FloodExpr):
-            return _join_types(
+            flood_target = self._check_expr(expr.target)
+            flooded = _join_types(
                 [
                     item if isinstance(item, ReservoirType) else ReservoirType(item)
-                    for item in _alternatives(self._check_expr(expr.target))
+                    for item in _alternatives(flood_target)
                 ]
             )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = FloodInstruction(
+                    expr.target, flood_target, flooded
+                )
+            return flooded
         elif isinstance(expr, DripExpr):
-            return _join_types(
+            drip_target = self._check_expr(expr.target)
+            dripped = _join_types(
                 [
                     (
                         unify(item.inner_type, VoidType())
                         if isinstance(item, ReservoirType)
                         else item if isinstance(item, AnyType) else VoidType()
                     )
-                    for item in _alternatives(self._check_expr(expr.target))
+                    for item in _alternatives(drip_target)
                 ]
             )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = DripInstruction(
+                    expr.target, drip_target, dripped
+                )
+            return dripped
         elif isinstance(expr, EvaporateExpr):
-            self._check_expr(expr.target)
-            return VoidType()
+            clear_target = self._check_expr(expr.target)
+            cleared = VoidType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = EvaporateInstruction(
+                    expr.target, clear_target, cleared
+                )
+            return cleared
         elif isinstance(expr, CondenseExpr):
             condense_target_type = self._check_expr(expr.target)
             outcomes: list[Type] = []

@@ -37,7 +37,7 @@ def _rel(path):
 
 
 @pytest.mark.parametrize("path", THIRSTY_EXAMPLES, ids=_rel)
-def test_thirsty_example_parses_checks_runs(path, monkeypatch, capsys):
+def test_thirsty_example_parses_checks_runs(path, monkeypatch, capsys, request):
     with open(path, encoding="utf-8") as f:
         source = f.read()
 
@@ -60,7 +60,12 @@ def test_thirsty_example_parses_checks_runs(path, monkeypatch, capsys):
     # policy.tarl is a policy-language sample, not ambient execution authority.
     relative = Path(path).resolve().relative_to(Path(EXAMPLES_DIR).resolve()).as_posix()
     policy_source = None
-    if relative == "governed_agent_runner/main.thirsty":
+    if relative == "permission_report/main.thirsty":
+        policy_source = Path(path).with_name("policy.tarl").read_text(encoding="utf-8")
+        events = Path(path).with_name("events.json").open(encoding="utf-8")
+        request.addfinalizer(events.close)
+        monkeypatch.setattr(sys, "stdin", events)
+    elif relative == "governed_agent_runner/main.thirsty":
         policy_source = Path(path).with_name("policy.tarl").read_text(encoding="utf-8")
     elif relative in {"hello.thirsty", "gods.thirstofgods"}:
         policy_source = (
@@ -96,6 +101,14 @@ def test_thirsty_example_parses_checks_runs(path, monkeypatch, capsys):
         if relative == "compiler_scalar.thirsty":
             assert interp.env.get("main") == 11
             assert output == ""
+        elif relative == "permission_report/main.thirsty":
+            assert json.loads(output) == {
+                "events": 3,
+                "distinct": 2,
+                "used": ["read inbox"],
+                "unused": ["write stdout"],
+                "undeclared": ["write audit"],
+            }
         elif relative == "data_report/main.thirsty":
             report = json.loads(output)
             assert report["orders"] == 4
