@@ -294,7 +294,7 @@ function __mapping(value) {
 }
 function __sequence(value) {
   value = __immutableSequences.get(value)?.items ?? value;
-  if (!Array.isArray(value) && !(value instanceof Set)) throw new TypeError('Expected a list, tuple, bytes, or ordered set');
+  if (!Array.isArray(value) && !(value instanceof __GuestSet)) throw new TypeError('Expected a list, tuple, bytes, or ordered set');
   return value;
 }
 function __checkedByte(value) {
@@ -356,7 +356,7 @@ function __collectionKeys() {
       }
       return intern(structures, 'bytes:' + bytes.toString('base64'));
     }
-    if (sequence?.kind !== 'tuple' && !(value instanceof Set)) {
+    if (sequence?.kind !== 'tuple' && !(value instanceof __GuestSet)) {
       throw new TypeError('Collection keys and set members must be finite immutable guest values');
     }
     const ids = [];
@@ -421,15 +421,9 @@ class __GuestDictionary extends Map {
   }
 }
 function __equalSets(a, b) {
-  const keyOf = __collectionKeys();
-  const keys = new Set();
-  for (const item of b) {
-    __step('set equality');
-    keys.add(keyOf(item));
-  }
   for (const item of a) {
     __step('set equality');
-    if (!keys.has(keyOf(item))) return false;
+    if (!b.has(item)) return false;
   }
   return true;
 }
@@ -438,7 +432,7 @@ function __kind(value) {
   if (__decimalValues.has(value)) return 'decimal';
   if (Array.isArray(value)) return 'list';
   if (value instanceof Map) return 'dict';
-  if (value instanceof Set) return 'set';
+  if (value instanceof __GuestSet) return 'set';
   const immutable = __immutableSequences.get(value);
   if (immutable) return immutable.kind;
   const kinds = {bigint: 'int', number: 'float', boolean: 'bool', string: 'string', function: 'function'};
@@ -448,7 +442,7 @@ const __length = __stdlibFunction(value => {
   if (typeof value === 'string') return BigInt(Array.from(value).length);
   value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value)) return BigInt(value.length);
-  if (value instanceof Map || value instanceof Set) return BigInt(value.size);
+  if (value instanceof Map || value instanceof __GuestSet) return BigInt(value.size);
   throw new TypeError('length requires a string or collection');
 }, 1);
 const __push = __stdlibFunction((list, value) => {
@@ -521,20 +515,32 @@ function __distinct(values, loc, keyOf = __collectionKeys()) {
   }
   return first;
 }
-function __setOperation(left, right, op) {
-  if (!(left instanceof Set) || !(right instanceof Set)) throw new TypeError('Set operations require ordered set values');
-  if (op === 'union') {
-    function* joined() { yield* left; yield* right; }
-    return new Set(__distinct(joined(), op).values());
-  }
+function __makeSet(values, loc) {
   const keyOf = __collectionKeys();
-  const members = __distinct(right, op, keyOf);
-  const result = new Set();
-  for (const item of left) {
-    __step(op);
-    if (members.has(keyOf(item)) === (op === 'intersection')) result.add(item);
+  return new __GuestSet(keyOf, __distinct(values, loc, keyOf));
+}
+function __collectionHas(value, key) {
+  if (value instanceof __GuestSet || value instanceof __GuestDictionary) return value.has(key);
+  // Standard-library namespaces use a native Map with string keys. Check
+  // the probe even for a miss, without creating a persistent index.
+  const mapping = __mapping(value);
+  __collectionKeys()(key, false);
+  return mapping.has(key);
+}
+function __setOperation(left, right, op) {
+  if (!(left instanceof __GuestSet) || !(right instanceof __GuestSet)) throw new TypeError('Set operations require ordered set values');
+  function* selected() {
+    if (op === 'union') {
+      yield* left;
+      yield* right;
+      return;
+    }
+    for (const item of left) {
+      __step(op);
+      if (right.has(item) === (op === 'intersection')) yield item;
+    }
   }
-  return result;
+  return __makeSet(selected(), op);
 }
 function __mergeMaps(source, additions, overwrite) {
   if (typeof overwrite !== 'boolean') throw new TypeError('overwrite must be a Bool');
@@ -562,7 +568,7 @@ function __collections() {
     ['items', __stdlibFunction(value => __copySequence(__mapping(value), 'items', pair => __immutable('tuple', pair)), 1)],
     ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
     ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
-    ['has', __stdlibFunction((value, key) => __mapping(value).has(key), 2)],
+    ['has', __stdlibFunction(__collectionHas, 2)],
     ['dict', __stdlibFunction((pairs = []) => {
       const result = new __GuestDictionary();
       for (const entry of __sequence(pairs)) {
@@ -577,7 +583,7 @@ function __collections() {
       }
       return result;
     }, 0, 1)],
-    ['set', __stdlibFunction((values = []) => new Set(__distinct(__sequence(values), 'set').values()), 0, 1)],
+    ['set', __stdlibFunction((values = []) => __makeSet(__sequence(values), 'set'), 0, 1)],
     ['flatten', __stdlibFunction(__flatten, 1)],
     ['zip', __stdlibFunction(__zip, 0, Infinity)],
     ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique').values()), 1)],

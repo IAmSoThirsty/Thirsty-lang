@@ -112,7 +112,7 @@ if TYPE_CHECKING:
     from utf.thirsty_lang.release_channel import ReleaseChannel
 
 _SET_CONTRACT = r"""    if (expected[0] === 'Set') {
-      if (!(value instanceof Set)) {
+      if (!(value instanceof __GuestSet)) {
         throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
       }
       if (expected[1] !== 'Any') {
@@ -1729,7 +1729,7 @@ function __step(loc) {
 }
 function* __iterate(value, loc) {
 /*__FOUNTAIN_ITERATION__*//*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
-  if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
+  if (Array.isArray(value) || typeof value === 'string' || value instanceof __GuestSet) {
     yield* value;
     return;
   }

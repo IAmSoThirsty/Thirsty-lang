@@ -327,7 +327,13 @@ writable collection types inside tuples retain their invariance.
 `Set` means `Set[Any]`. Iteration and comprehensions yield `T` in first
 occurrence order. Set equality and dictionary key lookup use membership.
 Set members must satisfy the portable collection key rules. Duplicate removal
-precedes validation of the retained members against `T`.
+precedes validation of the retained members against `T`. The first member
+keeps its original representation, including the sign of a floating zero.
+
+The `has` function in `thirst::collections` accepts a dictionary or ordered
+set and an immutable lookup key. It returns a Boolean using collection key
+equality. An invalid key raises a recoverable error. A missing key leaves
+the collection unchanged.
 
 Set element types are covariant. Writable containers of sets remain
 invariant. A checked binding validates the set kind and its members before

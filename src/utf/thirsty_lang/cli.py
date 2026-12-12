@@ -3294,6 +3294,22 @@ def _plain_integer_arithmetic(primitives: str) -> str:
     )
 
 
+# A native JS Set normalizes -0 to +0. Keep the first representative in
+# the value column of the same ordered index used for membership.
+_JS_ORDERED_SET = """
+class __GuestSet {
+  #keyOf;
+  #members;
+  constructor(keyOf, members) {
+    this.#keyOf = keyOf;
+    this.#members = members;
+  }
+  get size() { return this.#members.size; }
+  has(value) { return this.#members.has(this.#keyOf(value, false)); }
+  [Symbol.iterator]() { return this.#members.values(); }
+}
+"""
+
 _JS_PRIMITIVES_WITH_CONCAT = (
     _JS_PRIMITIVES_TEMPLATE.replace(
         "/*__SEQUENCE_RESULT_LIMIT__*/", str(MAX_SEQUENCE_RESULT_UNITS)
@@ -3313,6 +3329,8 @@ _JS_PRIMITIVES_WITH_CONCAT = (
     )
     .replace("/*__CONCAT_AFTER__*/", "\n  }")
     .replace("/*__SET_EQUALITY__*/", "return __equalSets(a, b);")
+    .replace("instanceof Set", "instanceof __GuestSet")
+    + _JS_ORDERED_SET
 )
 _JS_PRIMITIVES = _plain_integer_arithmetic(_JS_PRIMITIVES_WITH_CONCAT)
 _JS_GOVERNED_PRIMITIVES = (

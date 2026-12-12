@@ -1175,6 +1175,8 @@ def _make_collections_module() -> dict:
         return snapshot(mapping(value).items())
 
     def has(value, key) -> bool:
+        if type(value) is _OrderedSet:
+            return key in value
         _hashable_guest(key)
         return key in mapping(value)
 

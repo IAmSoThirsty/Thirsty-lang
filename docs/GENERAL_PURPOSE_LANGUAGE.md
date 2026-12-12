@@ -948,7 +948,8 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 | `sort(values[, reverse[, key]])` | New sorted list; reverse must be Bool |
 | `unique(values)`, `flatten(values)`, `zip(a, b, ...)` | Ordered uniqueness, recursive list/tuple flattening, shortest-input zip |
 | `dict(pairs)` | Construct from two-element key/value pairs; duplicate keys error |
-| `keys(d)`, `values(d)`, `items(d)`, `has(d, key)` | Dictionary inspection in insertion order |
+| `keys(d)`, `values(d)`, `items(d)` | Dictionary inspection in insertion order |
+| `has(collection, key)` | Whether a dictionary contains the key or an ordered set contains the member |
 | `with_item(d, key, value)` | Shallow dictionary copy with an explicit replacement |
 | `merge(a, b[, overwrite])` | Shallow merge; duplicate keys error unless overwrite is true |
 | `tuple(values)`, `bytes(values)` | Immutable sequence / byte representation; bytes require integer 0-255 |
@@ -964,10 +965,8 @@ Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
 Native dictionaries have a [1,000,000-key ceiling](EXECUTION_CONTROL.md#dictionary-capacity).
 Replacing a key at capacity preserves its position. Adding another key
-raises a recoverable error. Slicing was added in the M3.1
-increment above. Iterator and generator syntax and complete static collection
-typing remain language milestones. Local development supports reservoir
-comprehensions, including filters and nested construction.
+raises a recoverable error. Use comprehensions to build lists and dictionaries.
+A generator declared with `glass*` produces values on demand with `yield`.
 
 ### Typed ordered sets
 
@@ -999,13 +998,35 @@ Numeric duplicates keep the first representative. The expression
 `c.set([true, 1])` satisfies `Set[Bool]` and fails `Set[Int]`. Use a list of
 serializable values to send set members across a JSON or policy boundary.
 
+### Testing membership
+
+```thirsty
+import "thirst::collections" as c
+enum Permission { Read, Write }
+drink rights: Set[Permission] = c.set([Permission.Read])
+pour c.has(rights, Permission.Read)
+pour c.has(rights, Permission.Write)
+pour c.has(rights, "Permission.Read")
+```
+
+The three queries print `True`, `False` and `False`. The last query uses a
+string. It is distinct from the enum member even though they display alike.
+Membership only inspects data. A successful lookup grants no authority to
+perform an effect.
+
+Both dictionaries and sets use the same key comparisons. A valid missing key
+returns `False`. A mutable or excessively nested key raises a recoverable
+error even when the collection is empty. A lookup leaves the collection and
+its iteration order unchanged.
+
 ### Portable collection behavior
 
 Both hosts preserve first occurrence order for unique values and set union.
 Intersection and difference follow the left operand. Equal numeric keys
 keep their first representation, so a Bool encountered before an equal
-Int stays a Bool. Dictionary items and zip rows are immutable tuples. The
-children of a shallow copy retain any writable type restrictions.
+Int stays a Bool. For example, `c.to_list(c.set([-0.0, 0]))` produces
+`[-0.0]` on both hosts. Dictionary items and zip rows are immutable tuples.
+The children of a shallow copy retain any writable type restrictions.
 
 Portable dictionary keys, `group_by` results used as keys, `set` members and
 `unique` inputs accept `none`, booleans, integers, finite floats, strings,

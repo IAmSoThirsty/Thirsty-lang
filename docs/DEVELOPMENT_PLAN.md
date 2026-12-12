@@ -441,7 +441,9 @@ values retain identity in dictionaries, tuples, sets and duplicate removal.
 Both hosts enforce key and value annotations through aliases. JSON and
 governed call projections continue to require string keys. `Set[T]`
 annotations carry member types into iteration, comprehensions, callable
-signatures and dictionary keys on both hosts.
+signatures and dictionary keys on both hosts. `thirst::collections.has`
+checks dictionary keys and ordered set members. Both hosts preserve the
+first numeric representative through set construction and algebra.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|
