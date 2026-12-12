@@ -553,6 +553,12 @@ uses the same continuation paths to prove an actual write. Core keeps
 observable none at declaration, and both hosts check writes to delayed typed
 bindings at runtime.
 
+[Absolute value and ordered selection](GENERAL_PURPOSE_LANGUAGE.md#absolute-value-and-ordered-selection)
+run on the reference and governed Node hosts. Direct calls check arity and
+operand kinds. Selection keeps the first tied argument without converting
+it. Integer magnitude checks also apply to indirect calls to `abs`.
+See `tests/test_portable_extrema.py`.
+
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix

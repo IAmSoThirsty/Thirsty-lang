@@ -279,12 +279,18 @@ The default is 65,536 bits. Valid ceilings are integers from zero through
 for the current run.
 
 The ceiling measures the bits in the absolute value of each `Int` operand
-to numeric `+`, `-`, `*`, `/`, `%`, and unary minus, including `Int` operands
+to numeric `+`, `-`, `*`, `/`, `%`, unary minus and `abs`, including `Int` operands
 in mixed `Int`/`Float` arithmetic. Zero occupies zero bits for this check.
 The resulting `Int` must also fit. Multiplication checks a lower bound from
 the input widths before allocating the product, then checks the exact result
 when the bound is one bit below its possible width. A violation stops the run
 with exit status 1, including inside guest recovery.
+
+For example, `abs(255)` fits eight bits and `abs(256)` stops the run under
+the same limit. The check also applies when a program calls an alias of
+`abs`. The selectors `min` and `max` compare existing values without integer
+arithmetic. Each candidate after the first consumes one comparison step
+in addition to argument evaluation and any work charged by the comparison.
 
 This ceiling covers native integer arithmetic. Source acquisition, sequence
 sizes, and governed value projection have their own limits. Rebuild ordinary

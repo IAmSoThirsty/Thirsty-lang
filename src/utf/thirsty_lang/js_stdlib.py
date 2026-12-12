@@ -84,6 +84,9 @@ NODE_BUILTINS = {
     "get": "__builtinGet",
     "pop": "__pop",
     "split": "__splitFields",
+    "abs": "__absoluteValue",
+    "min": "__minimum",
+    "max": "__maximum",
 }
 JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
@@ -512,6 +515,27 @@ const __length = __stdlibFunction(value => {
   if (value instanceof Map || value instanceof __GuestSet) return BigInt(value.size);
   throw new TypeError('length requires a string or collection');
 }, 1);
+const __absoluteValue = __stdlibFunction(value => {
+  if (typeof value === 'bigint') {
+    // __neg checks the active integer ceiling even for a positive operand.
+    const opposite = __neg(value);
+    return value < 0n ? opposite : value;
+  }
+  if (typeof value === 'number') return Math.abs(value);
+  const decimal = __decimalValues.get(value);
+  if (decimal) return decimal.coefficient < 0n ? __neg(value) : value;
+  throw new TypeError('abs requires Int, Float or Decimal');
+}, 1);
+function __extreme(op, values) {
+  let best = values[0];
+  for (let i = 1; i < values.length; i++) {
+    __step('extremum comparison');
+    if (__binary(op, values[i], best)) best = values[i];
+  }
+  return best;
+}
+const __minimum = __stdlibFunction((...values) => __extreme('<', values), 1, Infinity);
+const __maximum = __stdlibFunction((...values) => __extreme('>', values), 1, Infinity);
 const __builtinGet = __stdlibFunction((value, key) => __get(value, key, 'get'), 2);
 const __pop = __stdlibFunction(list => {
   if (!Array.isArray(list)) throw new TypeError('pop requires a list');

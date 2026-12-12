@@ -4,6 +4,7 @@ Import resolution, standard-library namespaces, and global builtins.
 """
 
 import json
+import operator
 import os
 import secrets
 import time
@@ -32,7 +33,11 @@ from utf.thirsty_lang import (
     timezone_tools,
     url_tools,
 )
-from utf.thirsty_lang.execution import charge_network, checkpoint_execution
+from utf.thirsty_lang.execution import (
+    charge_network,
+    check_integer_arithmetic,
+    checkpoint_execution,
+)
 from utf.thirsty_lang.file_lines import read_lines
 from utf.thirsty_lang.generator_cursor import managed_iteration
 from utf.thirsty_lang.governed_values import is_registered_enum_member
@@ -2003,13 +2008,43 @@ def _collection_length(value: Any) -> int:
     return value.length if type(value) is RangeValue else len(value)
 
 
+def _absolute_value(value: Any, /) -> int | float | decimal_value.DecimalValue:
+    if type(value) is int:
+        check_integer_arithmetic(value)
+        return abs(value)
+    if type(value) is float:
+        return abs(value)
+    if type(value) is decimal_value.DecimalValue:
+        return -value if value.coefficient < 0 else value
+    raise TypeError("abs requires Int, Float or Decimal")
+
+
+_ORDERED_TYPES = (int, float, decimal_value.DecimalValue, str, list, tuple, bytes)
+
+
+def _extreme(values: tuple[Any, ...], *, maximum: bool) -> Any:
+    """Choose an existing argument, preserving identity and the first tie."""
+    if not values:
+        raise ValueError("min and max require at least one argument")
+    better = operator.gt if maximum else operator.lt
+    best = values[0]
+    for index in range(1, len(values)):
+        checkpoint_execution(step=True)
+        candidate = values[index]
+        if type(candidate) not in _ORDERED_TYPES or type(best) not in _ORDERED_TYPES:
+            raise TypeError("min and max require ordered arguments")
+        if better(candidate, best):
+            best = candidate
+    return best
+
+
 BUILTINS: dict[str, Callable[..., Any]] = {
     "length": _collection_length,
     "contains": collection_contains,
     "split": text_tools.split_fields,
-    "abs": abs,
-    "min": lambda *args: min(args),
-    "max": lambda *args: max(args),
+    "abs": _absolute_value,
+    "min": lambda *args: _extreme(args, maximum=False),
+    "max": lambda *args: _extreme(args, maximum=True),
     "push": _list_push,
     "pop": _list_pop,
     "size": _collection_length,

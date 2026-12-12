@@ -2589,6 +2589,65 @@ class Checker:
             return None
         return descriptor if isinstance(descriptor, FountainConstructorType) else None
 
+    def _check_extrema_call(
+        self, name: str, expr: CallExpr, argument_types: list[Type]
+    ) -> Type:
+        """Preserve the winning argument's type, including mutable aliases."""
+        if not argument_types or (name == "abs" and len(argument_types) != 1):
+            self.errors.append(
+                make_error(
+                    "E030",
+                    span=expr.span,
+                    name=name,
+                    expected=1 if name == "abs" else "at least 1",
+                    got=len(argument_types),
+                )
+            )
+            return ErrorType()
+        if expr.arg_names:
+            self._unsupported(expr, f"{name} requires positional arguments")
+            return ErrorType()
+        if name == "abs":
+            for item in _alternatives(argument_types[0]):
+                if not isinstance(
+                    item, (IntType, FloatType, DecimalType, AnyType, ErrorType)
+                ):
+                    self._unsupported(
+                        expr.args[0], "abs requires Int, Float or Decimal"
+                    )
+                    return ErrorType()
+            return argument_types[0]
+        if len(argument_types) == 1:
+            return argument_types[0]
+
+        # Only Int and Float share an ordering across different scalar kinds.
+        family = None
+        for argument, supplied in zip(expr.args, argument_types, strict=True):
+            for item in _alternatives(supplied):
+                if isinstance(item, (AnyType, ErrorType)):
+                    continue
+                if isinstance(item, (IntType, FloatType)):
+                    kind: type[Type] | None = IntType
+                elif isinstance(item, TupleType):
+                    kind = TupleType
+                elif isinstance(
+                    item, (DecimalType, StringType, ReservoirType, BytesType)
+                ):
+                    kind = type(item)
+                else:
+                    kind = None
+                if kind is None or (family is not None and family != kind):
+                    self._unsupported(
+                        argument, f"{name} requires mutually ordered arguments"
+                    )
+                    return ErrorType()
+                family = kind
+
+        if any(isinstance(item, AnyType) for item in argument_types):
+            return AnyType()
+        result = ValueChoiceType(tuple(argument_types))
+        return result.alternatives[0] if len(result.alternatives) == 1 else result
+
     def _check_collection_call(
         self, name: str, expr: CallExpr, argument_types: list[Type]
     ) -> Type:
@@ -2652,11 +2711,14 @@ class Checker:
         if (
             isinstance(expr, CallExpr)
             and isinstance(callee, Identifier)
-            and callee.name in ("get", "pop", "split")
+            and callee.name in ("get", "pop", "split", "abs", "min", "max")
             and (binding := self.scope.lookup(callee.name)) is not None
             and binding.get("kind") == "builtin"
         ):
-            result = self._check_collection_call(callee.name, expr, argument_types)
+            if callee.name in ("abs", "min", "max"):
+                result = self._check_extrema_call(callee.name, expr, argument_types)
+            else:
+                result = self._check_collection_call(callee.name, expr, argument_types)
         else:
             result = self._check_call_signature(
                 callee_type, expr.args, argument_types, expr, callee

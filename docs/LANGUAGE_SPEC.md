@@ -311,6 +311,18 @@ Binary operands evaluate once, left to right, before validation. Short-circuit
 comparisons and dictionary hashing/equality retain their existing semantics;
 this is not a recursive change to every value comparison.
 
+The positional builtin `abs(x)` preserves the numeric kind of its operand
+(`Int`, `Float` or `Decimal`). The magnitude of a floating negative zero is
+positive zero. The positional builtins `min(x, ...)` and `max(x, ...)` require
+at least one value. Arguments evaluate once in source order before selection.
+A single value is returned directly. For multiple values, the first is the
+initial selection. Replace it only when a later argument compares strictly
+less or greater, respectively, using ordinary ordering. Supported families
+are mixed `Int` and `Float`, `Decimal`, `String`, `Reservoir`, `Tuple` and
+`Bytes`. Sequences use their existing lexicographic comparison. The selected
+value retains its type and identity. Direct calls preserve possible result
+types in the checker. Dynamic comparisons are validated during execution.
+
 Declared enum/struct identity is preserved through nested generic arguments,
 including forward function signatures and recursive struct fields. A same-named
 declaration in another scope is a different type. Known dictionary index types

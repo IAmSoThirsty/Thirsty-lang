@@ -248,6 +248,30 @@ M3.1's recorded proof-boundary repair advanced Shadow admission to engine
 that engine. Historical verification preserves integrity evidence; it does not
 independently replay the stored proof.
 
+## Absolute value and ordered selection
+
+Use `abs` for the magnitude of an `Int`, `Float`, or exact `Decimal`.
+Use `min` and `max` with positional arguments to select the least or greatest
+value. Both keep the first argument that wins a tie, including its type and
+any alias to a collection. A single argument passes through unchanged.
+
+~~~thirsty
+drink offset: Int = -17
+drink distance: Int = abs(offset)
+pour distance
+pour min(25, distance, 30)
+pour max(0.5, 0.75, 0.25)
+pour min(1.0, 1)
+~~~
+
+This prints `17`, `17`, `0.75` and `1.0` on separate lines.
+A comparison can mix integers and floats. Compare decimals with decimals,
+strings with strings, or sequences of the same kind with orderable items.
+A list passed on its own stays a list. For example, `min([4, 2])` returns
+`[4, 2]`. Comparing scalar Booleans or applying `abs` to one is an error.
+These builtins work in functions with an empty effect bound. Printing the
+result still requires permission to write to standard output.
+
 ## Boolean and type coherence (M3.2)
 
 Scalar Boolean values no longer act as numbers in language operators.
