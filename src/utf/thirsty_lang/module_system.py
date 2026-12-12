@@ -52,6 +52,7 @@ from utf.thirsty_lang.sequences import (
     MAX_COLLECTION_KEY_NODES,
     MAX_SEQUENCE_RESULT_UNITS,
     RESERVOIR_MODULE,
+    get_index,
 )
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
@@ -1947,7 +1948,7 @@ def _unsupported_builtin(*args: object) -> object:
     )
 
 
-def _charge_search(size: int) -> None:
+def _charge_scan(size: int) -> None:
     for _ in range(0, size, COLLECTION_KEY_BYTES_PER_STEP):
         checkpoint_execution(step=True)
 
@@ -1962,18 +1963,18 @@ def collection_contains(value: Any, item: Any) -> bool:
     if type(value) is str:
         if type(item) is not str:
             raise TypeError("String membership requires a String")
-        _charge_search(len(value))
-        _charge_search(len(item))
+        _charge_scan(len(value))
+        _charge_scan(len(item))
         return item in value
     if type(value) is bytes:
         if type(item) is bytes:
-            _charge_search(len(item))
+            _charge_scan(len(item))
         elif type(item) is int or type(item) is bool:
             if not 0 <= item <= 255:
                 raise ValueError("Bytes require integers from 0 to 255")
         else:
             raise TypeError("Bytes membership requires a byte or Bytes")
-        _charge_search(len(value))
+        _charge_scan(len(value))
         return item in value
     with managed_iteration(value) as cursor:
         for candidate in cursor:
@@ -1983,7 +1984,21 @@ def collection_contains(value: Any, item: Any) -> bool:
     return False
 
 
+def collection_get(value: object, index: object) -> object:
+    """Apply the same key guards and text budget to get and bracket reads."""
+    if type(value) is dict:
+        check_native_dictionary_key(index)
+    elif type(value) is str and type(index) is int:
+        # Count from the end for negative indices.
+        # Clamp before charging so even an enormous miss costs at most one scan.
+        distance = index + 1 if index >= 0 else -index
+        _charge_scan(min(distance, len(value)))
+    return get_index(value, index)
+
+
 def _collection_length(value: Any) -> int:
+    if type(value) is str:
+        _charge_scan(len(value))
     # Python len() cannot represent the cardinality of a very large range.
     return value.length if type(value) is RangeValue else len(value)
 
@@ -1998,7 +2013,7 @@ BUILTINS: dict[str, Callable[..., Any]] = {
     "push": _list_push,
     "pop": _list_pop,
     "size": _collection_length,
-    "get": lambda x, i: x[i],
+    "get": collection_get,
     "flood": _list_flood,
     "condense": lambda q: q.get("value"),
     "evaporate": _evaporate_value,

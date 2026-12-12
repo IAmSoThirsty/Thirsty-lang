@@ -1299,6 +1299,34 @@ forward slices preserve the original stop, even when the step would
 pass it. The resulting start, stop and multiplied step must each fit the
 4096-bit limit. Invalid slices raise a recoverable error.
 
+### Reading and removing items
+
+`get(value, index)` reads the same item as `value[index]`. Both forms
+require an exact integer for a sequence, including a lazy range. A
+negative index counts from the end. Dictionary reads use the key as
+given. Read a module export by its string name. Missing keys and
+out-of-range positions raise recoverable errors.
+
+~~~thirsty
+import "thirst::range" as ranges
+drink slots = ranges.between(2, 20, 3)
+drink pending: Reservoir[Int] = [4, 9]
+pour get(slots, -1)
+pour get("café", -1)
+pour get({"ready": 3}, "ready")
+pour pop(pending)
+pour pending
+pour pop(pending)
+pour pop(pending)
+~~~
+
+This prints `17`, `é`, `3`, `9`, `[4]`, `4` and `None`. All aliases see
+`pop` remove the last item. An empty reservoir returns `none`. The
+element type still applies to future writes.
+
+The module helper `thirst::reservoir.get` accepts only reservoirs and
+returns `none` for negative or out-of-range positions.
+
 ### Membership with contains
 
 Use `contains(value, item)` to test whether a collection includes an item.

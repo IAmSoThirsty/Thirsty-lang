@@ -2499,6 +2499,14 @@ class Checker:
         *,
         assignment: bool,
     ) -> Type:
+        if isinstance(collection_type, ModuleType) and not assignment:
+            if not isinstance(index_type, (StringType, AnyType, ErrorType)):
+                self._unsupported(expr.index, "Module export name must be a String")
+                return ErrorType()
+            if isinstance(expr.index, StringLiteral):
+                member = MemberAccess(expr.span, expr.obj, expr.index.value)
+                return self._check_member_type(collection_type, member)
+            return AnyType()
         if isinstance(collection_type, QuenchedType):
             if not isinstance(index_type, (StringType, AnyType, ErrorType)):
                 self._unsupported(expr.index, "Quenched indices must be Strings")
@@ -2581,6 +2589,46 @@ class Checker:
             return None
         return descriptor if isinstance(descriptor, FountainConstructorType) else None
 
+    def _check_collection_call(
+        self, name: str, expr: CallExpr, argument_types: list[Type]
+    ) -> Type:
+        """Reuse the index rules without visiting either argument twice."""
+        expected = 2 if name == "get" else 1
+        if len(argument_types) != expected:
+            self.errors.append(
+                make_error(
+                    "E030",
+                    span=expr.span,
+                    name=name,
+                    expected=expected,
+                    got=len(expr.args),
+                )
+            )
+            return ErrorType()
+        if expr.arg_names:
+            self._unsupported(expr, f"{name} requires positional arguments")
+            return ErrorType()
+        receivers = _alternatives(argument_types[0])
+        if name == "pop":
+            results: list[Type] = []
+            for receiver in receivers:
+                if isinstance(receiver, ReservoirType):
+                    results.append(unify(receiver.inner_type, VoidType()))
+                elif isinstance(receiver, (AnyType, ErrorType)):
+                    results.append(receiver)
+                else:
+                    self._unsupported(expr.args[0], "pop requires a reservoir")
+                    results.append(ErrorType())
+            return _join_types(results)
+
+        access = Subscript(expr.span, *expr.args)
+        targets = [
+            self._subscript_type(item, argument_types[1], access, assignment=False)
+            for item in receivers
+        ]
+        slot = self._literal_slot(access)
+        return self._check_expr(slot) if slot is not None else _join_types(targets)
+
     def _check_invocation(
         self,
         expr: CallExpr | NewExpr,
@@ -2588,9 +2636,18 @@ class Checker:
         callee_type: Type,
         argument_types: list[Type],
     ) -> Type:
-        result = self._check_call_signature(
-            callee_type, expr.args, argument_types, expr, callee
-        )
+        if (
+            isinstance(expr, CallExpr)
+            and isinstance(callee, Identifier)
+            and callee.name in ("get", "pop")
+            and (binding := self.scope.lookup(callee.name)) is not None
+            and binding.get("kind") == "builtin"
+        ):
+            result = self._check_collection_call(callee.name, expr, argument_types)
+        else:
+            result = self._check_call_signature(
+                callee_type, expr.args, argument_types, expr, callee
+            )
         if self._invocation_instructions is not None:
             self._invocation_instructions[id(expr)] = CallInstruction(
                 callee,

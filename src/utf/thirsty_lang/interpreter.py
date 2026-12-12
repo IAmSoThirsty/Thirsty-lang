@@ -129,6 +129,7 @@ from utf.thirsty_lang.module_system import (
     _OrderedSet,
     check_native_dictionary_key,
     collection_contains,
+    collection_get,
     resolve_import,
     validate_stdlib_exports,
 )
@@ -143,7 +144,6 @@ from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
 from utf.thirsty_lang.sequences import (
     check_sequence_concatenation,
-    get_index,
     get_slice,
     repeat_sequence,
     set_index,
@@ -849,6 +849,7 @@ class Interpreter:
         builtins_map = {
             **BUILTINS,
             "contains": self._builtin_contains,
+            "get": self._builtin_get,
             "print": self._builtin_print,
             "pour": self._builtin_pour,
         }
@@ -879,6 +880,12 @@ class Interpreter:
                 stream.flush()
 
             dispatch.publish(write_and_flush)
+
+    @staticmethod
+    def _builtin_get(value: object, index: object) -> object:
+        if type(value) is _SourceNamespace:
+            return value[index]
+        return collection_get(value, index)
 
     def _builtin_contains(self, value: object, item: object) -> bool:
         return collection_contains(self._iteration_source(value), item)
@@ -4028,11 +4035,7 @@ class Interpreter:
         """obj[index] — index a reservoir (list), dict, or string."""
         obj = self._evaluate_impl(expr.obj)
         index = self._evaluate_impl(expr.index)
-        if type(obj) is dict:
-            check_native_dictionary_key(index)
-        return (
-            obj[index] if isinstance(obj, _SourceNamespace) else get_index(obj, index)
-        )
+        return self._builtin_get(obj, index)
 
     def _evaluate_slice(self, expr: SliceExpr) -> object:
         """Evaluate receiver and provided bounds once, then validate and slice."""

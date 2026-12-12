@@ -455,7 +455,10 @@ hosts. [Range access](GENERAL_PURPOSE_LANGUAGE.md#range-indexing-and-lazy-slices
 adds exact cardinality, scalar reads and lazy slices without materializing
 the interval. [Membership](GENERAL_PURPOSE_LANGUAGE.md#membership-with-contains)
 now supports both hosts, including bounded searches and early producer
-disposal. General allocation accounting remains open.
+disposal. [Builtin reads and removals](GENERAL_PURPOSE_LANGUAGE.md#reading-and-removing-items)
+use checked indices and typed reservoirs on both hosts. String indexing
+and length have a shared work charge and avoid a temporary array of
+characters. General allocation accounting remains open.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|

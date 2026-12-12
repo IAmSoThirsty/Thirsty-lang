@@ -318,6 +318,13 @@ only computes three integer bounds. It allocates no element slots and
 uses no sequence result units. Iterating a view still spends steps, and
 comprehensions over a view still charge their selected rows.
 
+For string `length` and `size`, both hosts charge one step per started
+block of 256 Unicode code points. String `get` and bracket indexing
+charge up to and including the requested character, starting at the
+end for negative indices. An out-of-bounds integer costs one full scan.
+An empty string has no scan cost. The Node host walks the original
+text without allocating an array of characters.
+
 [Membership](GENERAL_PURPOSE_LANGUAGE.md#membership-with-contains) in a
 range checks the bounds and the step without walking the interval.
 Searching a list, tuple or producer spends one step per examined element

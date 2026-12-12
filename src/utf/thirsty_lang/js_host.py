@@ -1637,6 +1637,29 @@ function __position(index, length, loc) {
   if (index < 0n || index >= size) throw new RangeError(loc + ': index out of bounds');
   return index;
 }
+function __textAt(text, index, loc) {
+  if (typeof index !== 'bigint') throw new TypeError(loc + ': sequence index must be an Int');
+  const reverse = index < 0n;
+  const target = reverse ? -index - 1n : index;
+  // Every possible match is within the UTF-16 length and exactly representable.
+  const position = target >= BigInt(text.length) ? text.length : Number(target);
+  let offset = reverse ? text.length : 0;
+  for (let n = 0; reverse ? offset > 0 : offset < text.length; ++n) {
+    if (n % __keyBytesPerStep === 0) __step(loc);
+    const boundary = offset;
+    if (reverse) {
+      const unit = text.charCodeAt(--offset);
+      if (unit >= 0xdc00 && unit <= 0xdfff && offset > 0) {
+        const prior = text.charCodeAt(offset - 1);
+        if (prior >= 0xd800 && prior <= 0xdbff) --offset;
+      }
+    } else {
+      offset += text.codePointAt(offset) > 0xffff ? 2 : 1;
+    }
+    if (n === position) return reverse ? text.slice(offset, boundary) : text.slice(boundary, offset);
+  }
+  throw new RangeError(loc + ': index out of bounds');
+}
 function __get(sequence, index, loc) {
 /*__SOURCE_GET__*/  if (sequence instanceof Map) {
     const key = sequence instanceof __GuestDictionary ? index : __stringKey(index, loc);
@@ -1648,7 +1671,7 @@ function __get(sequence, index, loc) {
     const position = __position(index, nominal.length, loc);
     return nominal.record.get('start') + position * nominal.record.get('step');
   }
-  if (typeof sequence === 'string') sequence = Array.from(sequence);
+  if (typeof sequence === 'string') return __textAt(sequence, index, loc);
   sequence = __immutableSequences.get(sequence)?.items ?? sequence;
   if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable sequence or dictionary');
   return sequence[Number(__position(index, sequence.length, loc))];

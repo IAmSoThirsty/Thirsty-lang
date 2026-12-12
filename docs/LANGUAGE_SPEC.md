@@ -260,6 +260,14 @@ bounds, including on an empty range. Multiply the step by the slice stride.
 The constructor's 4096-bit bound applies to each resulting field.
 A slice never makes a range writable or adds fields to its policy projection.
 
+The two-argument builtin `get(value, index)` uses these same indexing
+rules. Module reads accept a string export name and preserve the original
+callable's authority. `pop(value)` requires a reservoir and removes its
+last item if present. It returns that item or `none` when empty. For
+direct calls the checker infers the index result or the element type
+joined with `Void`, respectively. When a builtin is passed through a
+dynamic binding the runtime still checks its arguments.
+
 The builtin `contains(value, item)` returns a boolean. For a range, a candidate
 must equal an integer term. Integral floats and booleans participate in
 numeric equality. Lists, tuples and iterable producers use element equality.

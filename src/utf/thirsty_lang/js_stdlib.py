@@ -80,6 +80,8 @@ NODE_BUILTINS = {
     "size": "__length",
     "push": "__push",
     "contains": "__contains",
+    "get": "__builtinGet",
+    "pop": "__pop",
 }
 JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
@@ -451,11 +453,12 @@ function __containsRange(record, item) {
   if (step > 0n ? item < start || item >= stop : item > start || item <= stop) return false;
   return (item - start) % step === 0n;
 }
-function __chargeTextSearch(text) {
-  let index = 0;
+function __textLength(text, loc) {
+  let length = 0;
   for (const point of text) {
-    if (index++ % __keyBytesPerStep === 0) __step('String membership');
+    if (length++ % __keyBytesPerStep === 0) __step(loc);
   }
+  return length;
 }
 function __chargeByteSearch(values) {
   for (let i = 0; i < values.length; i += __keyBytesPerStep) __step('Bytes membership');
@@ -471,8 +474,8 @@ const __contains = __stdlibFunction((value, item) => {
   if (value instanceof Map || value instanceof __GuestSet) return __collectionHas(value, item);
   if (typeof value === 'string') {
     if (typeof item !== 'string') throw new TypeError('String membership requires a String');
-    __chargeTextSearch(value);
-    __chargeTextSearch(item);
+    __textLength(value, 'String membership');
+    __textLength(item, 'String membership');
     return value.includes(item);
   }
   const source = __immutableSequences.get(value);
@@ -500,11 +503,16 @@ const __contains = __stdlibFunction((value, item) => {
 const __length = __stdlibFunction(value => {
   const nominal = __nominalValues.get(value);
   if (nominal?.kind === 'range') return nominal.length;
-  if (typeof value === 'string') return BigInt(Array.from(value).length);
+  if (typeof value === 'string') return BigInt(__textLength(value, 'length'));
   value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value)) return BigInt(value.length);
   if (value instanceof Map || value instanceof __GuestSet) return BigInt(value.size);
   throw new TypeError('length requires a string or collection');
+}, 1);
+const __builtinGet = __stdlibFunction((value, key) => __get(value, key, 'get'), 2);
+const __pop = __stdlibFunction(list => {
+  if (!Array.isArray(list)) throw new TypeError('pop requires a list');
+  return list.length ? list.pop() : null;
 }, 1);
 const __push = __stdlibFunction((list, value) => {
   if (!Array.isArray(list)) throw new TypeError('push requires a list');
@@ -1016,10 +1024,7 @@ function __reservoirModule() {
       return BigInt(list.length);
     }, 1)],
     ['push', __push],
-    ['pop', __stdlibFunction(list => {
-      if (!Array.isArray(list)) throw new TypeError('pop requires a list');
-      return list.length ? list.pop() : null;
-    }, 1)],
+    ['pop', __pop],
     ['get', __stdlibFunction((list, index) => {
       if (!Array.isArray(list) || typeof index !== 'bigint') {
         throw new TypeError('reservoir.get requires a list and integer index');
