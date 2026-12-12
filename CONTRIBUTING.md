@@ -96,6 +96,10 @@ Local hooks supplement the authoritative gates in
 `.github/workflows/smoke.yml` and `.github/workflows/release.yml`; they do not
 replace CI evidence.
 
+The manual builder renders beside its destination and replaces the PDF only
+after serialization succeeds. A rendering error leaves an existing PDF intact.
+The destination directory must be writable for this operation.
+
 For documentation or PDF changes, also run:
 
 ```bash

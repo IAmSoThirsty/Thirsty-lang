@@ -130,7 +130,7 @@ try:
 
     __version__ = _version("thirsty-lang")
 except Exception:
-    __version__ = "0.9.20"  # fallback
+    __version__ = "0.9.21"  # fallback
 __all__ = [
     "Token",
     "TokenType",

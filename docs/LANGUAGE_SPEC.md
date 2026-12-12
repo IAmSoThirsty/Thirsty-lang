@@ -279,7 +279,12 @@ Declared enum/struct identity is preserved through nested generic arguments,
 including forward function signatures and recursive struct fields. A same-named
 declaration in another scope is a different type. Known dictionary index types
 must match their key annotation for reads and writes, with existing Int-to-Float
-widening. Dynamic `Any` retains runtime/native-key behavior. An annotation is
+widening. A `Dict` key may be an enum or a tuple containing enum members.
+A fieldless variant is a singleton within its declaration. Each construction
+of a variant with fields produces a distinct key. Payload field contents
+do not participate in key comparison. JSON and governed call dictionaries
+still require string keys.
+Dynamic `Any` retains runtime/native-key behavior. An annotation is
 retained for later assignment checks even without an initializer. A delayed
 typed binding begins as `none` in the Core runtime. The checker requires a
 definite assignment before a typed read.
@@ -315,6 +320,32 @@ Indexing and iteration produce `T`. Slicing and repetition preserve
 `Tuple[T]`. Concatenation joins the two element types. An indexed write fails
 even through an `Any` alias. Tuple element types are covariant and existing
 writable collection types inside tuples retain their invariance.
+
+### Immutable ordered set contracts
+
+`Set[T]` describes an ordered set produced by a set comprehension or
+`thirst::collections`. The form `{projection for name in source}` infers
+the member type from the projection under the selected clause bindings.
+It supports successive clauses and their optional `thirsty` filters. Each
+selected row consumes one comprehension entry before projection, including
+rows that yield an existing member. An invalid member ends construction
+before any later row runs. The result is published only on success. A bare
+`Set` means `Set[Any]`. Iteration and comprehensions yield `T` in first
+occurrence order. Set equality and dictionary key lookup use membership.
+Set members must satisfy the portable collection key rules. Duplicate removal
+precedes validation of the retained members against `T`. The first member
+keeps its original representation, including the sign of a floating zero.
+
+The `has` function in `thirst::collections` accepts a dictionary or ordered
+set and an immutable lookup key. It returns a Boolean using collection key
+equality. An invalid key raises a recoverable error. A missing key leaves
+the collection unchanged.
+
+Set element types are covariant. Writable containers of sets remain
+invariant. A checked binding validates the set kind and its members before
+publishing any alias constraints. Sets support neither positional indexing
+nor slicing. The string-key and value restrictions on JSON and governed
+calls still apply.
 
 ### Callable and iteration contracts (M3.4)
 

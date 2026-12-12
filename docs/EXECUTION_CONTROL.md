@@ -293,7 +293,7 @@ re-sign them when signatures are required.
 
 ## Sequence result limits
 
-Native sequence repetition and concatenation share a ceiling of 1,000,000
+Native repetition, concatenation and slicing share a ceiling of 1,000,000
 result units per operation on the reference and Node hosts. One unit means
 one UTF-16 code unit for String, one slot for a reservoir or tuple, and
 one byte for Bytes. A supplementary Unicode character uses two UTF-16 units
@@ -305,13 +305,43 @@ raises a recoverable error and leaves the inputs intact. An accepted result
 retains the existing shallow element identity. Numeric addition uses its
 existing arithmetic rules.
 
+Slices clip both bounds and validate the stride before measuring the result.
+Only the selected positions count. A stride of zero raises a recoverable
+error. String bounds use Unicode code points in either direction. For
+example, `"a💧b"[::2]` costs two units and `"a💧b"[::-1]` costs four.
+Node scans string input under the step budget without building a separate
+array of all input characters. A full slice consumes its result size even
+if an immutable value can be reused.
+
 Builtin `push` and the `thirst::reservoir` append operations also enforce the
 one-million-element ceiling on an existing reservoir. The capacity check and
 the typed write happen within the same mutation scope. A successful `pop`
 releases one slot for future growth.
 
-These bounds apply to the named operations. A run can retain multiple
-results, and the hosts do not use this ceiling as a process memory quota.
+### Total sequence results in one run
+
+Use `--max-total-sequence-units N` with `thirsty run` or `thirsty run-js`.
+Embedded hosts can set `ExecutionLimits(max_total_sequence_units=N)`.
+The default allowance is 16,777,216 units. The ordinary reference and Node
+hosts accept integers from zero through `2**63 - 1`. Shield modules use
+their own versioned execution controls.
+
+Repetition in either operand order, concatenation, reservoir combination
+and slicing consume the same allowance. The host checks the individual result first.
+If accepted, the entire result counts before copying, including repeated
+values and immutable results that the host can reuse. Empty results cost
+zero. Discarding a result does not restore its allowance.
+
+For example, `"ab" * 3` costs six units. Joining that result to `"!"` costs
+another seven. With a limit of twelve, the run stops before the join.
+Exhaustion halts the run outside guest error recovery and cleanup. Earlier
+effects remain visible. Calls and imported modules share the current total.
+A joined execution domain can tighten the limit and cannot reset it. A
+fresh top-level run starts with the full allowance.
+
+This counter measures work by the named operations. Other allocations,
+including literals and append operations, have separate rules. The count
+does not measure resident memory.
 Rebuild ordinary governed JavaScript artifacts with the compiler used by the
 launcher. Deliver rebuilt signed artifacts through the configured signing and
 approval workflow. The existing shield compiler output retains its versioned
@@ -331,6 +361,15 @@ and grouping. Reference collection copies and merges obey the same ceiling.
 Where a dictionary builder rejects duplicate keys, that rule still applies.
 A failed builder leaves any destination assignment unperformed.
 
+For portable dictionary keys, both hosts bound traversal to 100,000 values
+per key and depth 64 with the root at depth zero. Each occurrence of a shared
+tuple or ordered set counts. Traversing a child consumes a step. Inspecting
+bytes consumes one step per started block of 256 bytes. A lookup or insertion
+can traverse a key more than once. A traversal error is recoverable and a
+host step-limit stop is terminal. These checks precede value evaluation in
+literals and comprehensions. They do not bound custom hashing code supplied
+by an embedding application.
+
 Reference JSON and YAML decoders check each mapping as it is built.
 The TOML adapter validates every decoded table, including tables nested
 inside arrays, before returning the document. The TOML parse itself runs
@@ -343,7 +382,7 @@ The shield artifact format is unchanged.
 ## Comprehension entry limits
 
 The reference and governed Node hosts allow up to 1,000,000 entries in each
-reservoir or dictionary comprehension. Set `--max-comprehension-entries N` to
+reservoir, ordered set or dictionary comprehension. Set `--max-comprehension-entries N` to
 choose a lower ceiling for `thirsty run`, `thirsty run-js`, or `thirsty repl`.
 The value must be an integer from zero through 1,000,000. An embedded
 reference interpreter can set `ExecutionLimits(max_comprehension_entries=N)`.
@@ -352,14 +391,44 @@ Each comprehension starts with an empty result and inherits the host limit.
 In the reference runtime, joined interpreter domains can tighten the limit
 for subsequent entries. Clauses still evaluate their iterables and filters
 in order, and a skipped row uses no capacity. A qualifying row beyond the
-limit raises a recoverable error before evaluating its reservoir projection
-or either dictionary projection. Within capacity, dictionary keys are
-validated and checked for duplicates before their values are evaluated.
+limit raises a recoverable error before evaluating its projection or either
+dictionary projection. Within capacity, dictionary keys are validated and
+checked for duplicates before their values are evaluated. Ordered sets charge
+each selected row before projection, including duplicates. The hosts check
+the resulting member immediately and retain only the first equal value.
 
 A failed comprehension leaves its destination assignment unperformed.
 Iterator cleanup follows the ordinary error path. Effects that already ran
 in earlier rows, iterables, or filters can remain visible. A zero limit
 allows empty comprehensions. Shield modules reject this ordinary limit option.
+
+### Total selected rows in one run
+
+`--max-total-comprehension-entries N` gives the run a shared allowance
+for selected rows across reservoir, dictionary and ordered set comprehensions.
+The default is 1,000,000. An embedded reference host uses
+`ExecutionLimits(max_total_comprehension_entries=N)`. Both hosts accept
+integers from zero through 2^63 minus one. The ordinary CLI accepts the
+option for `run`, `run-js` and `repl`. Shield modules reject this option.
+
+After the filter passes, the host checks the per-comprehension limit first.
+If that check succeeds, the host reserves one entry from the shared allowance
+before evaluating the projection. A dictionary pair costs one entry. Repeated
+set members, duplicate dictionary keys and throwing projections consume their
+reservations. A rejected filter consumes no entry. Nested comprehensions
+reserve the outer row before starting the inner one.
+
+For example, `[[n for n in [1, 2]] for row in [1, 2]]` needs six entries
+in total. A limit of five stops before the second inner projection of the
+second row. Exhausting the shared allowance terminates the run on the next
+reservation, outside guest recovery and guest cleanup. Previously admitted
+effects remain visible. This limit counts selected rows. It does not measure bytes or
+other allocations.
+
+An imported function shares its caller's remaining allowance. A joined
+reference domain can only tighten the limit for the rest of the run. A
+domain that joins with a limit below the work already spent stops the run
+immediately. A new top-level run starts with a fresh allowance.
 
 Rebuild and, where used, re-sign ordinary JavaScript artifacts containing
 comprehensions with the compiler used by the launcher.
@@ -388,6 +457,8 @@ Interpreter(
 | `max_stdout_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_stdin_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through 1,000,000 |
+| `max_total_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_total_sequence_units` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_network_operations` | `256` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_network_input_bytes` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_integer_bits` | `65_536` | Exact Python `int` from zero through 1,000,000 |
@@ -638,7 +709,9 @@ separate: retaining lexical names does not remove caller restrictions.
 
 `thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
 `--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`,
-`--max-comprehension-entries`, `--max-network-operations`, and
+`--max-comprehension-entries`, `--max-total-comprehension-entries`,
+`--max-total-sequence-units`,
+`--max-network-operations`, and
 `--max-network-input-bytes`. Omitted values use the defaults
 above. Invalid values fail
 before interpreter/runtime/archive acquisition. `--unsafe-core` does not disable

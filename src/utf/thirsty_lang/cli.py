@@ -73,6 +73,7 @@ from utf.thirsty_lang.ast import (
     ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
+    SetComprehension,
     SipStmt,
     SliceExpr,
     SpillageStmt,
@@ -108,9 +109,11 @@ from utf.thirsty_lang.control_flow_instructions import (
 from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import (
     DEFAULT_MAX_INTEGER_BITS,
+    DEFAULT_MAX_TOTAL_SEQUENCE_UNITS,
     INTEGER_BIT_LIMIT_ERROR,
     INTEGER_BITS_ENV,
     MAX_INTEGER_BITS,
+    TOTAL_COMPREHENSION_LIMIT_ERROR,
     ExecutionLimits,
     resolve_execution_mode,
 )
@@ -131,6 +134,7 @@ from utf.thirsty_lang.expression_instructions import (
     ReservoirComprehensionInstruction,
     ReservoirLiteralInstruction,
     ResultLiteralInstruction,
+    SetComprehensionInstruction,
     SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
@@ -242,6 +246,16 @@ def _add_execution_limit_options(parser, *, node=False):
         type=int,
         help=f"Maximum entries per comprehension (default: {MAX_SEQUENCE_RESULT_UNITS})",
     )
+    parser.add_argument(
+        "--max-total-comprehension-entries",
+        type=int,
+        help=f"Maximum selected rows across a run (default: {MAX_SEQUENCE_RESULT_UNITS})",
+    )
+    parser.add_argument(
+        "--max-total-sequence-units",
+        type=int,
+        help=f"Maximum native sequence result units per run (default: {DEFAULT_MAX_TOTAL_SEQUENCE_UNITS})",
+    )
 
 
 def _execution_limits(args):
@@ -254,6 +268,8 @@ def _execution_limits(args):
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_total_comprehension_entries",
+            "max_total_sequence_units",
             "max_file_input_bytes",
             "max_file_output_bytes",
             "max_network_operations",
@@ -1172,6 +1188,8 @@ result
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_total_comprehension_entries",
+                "max_total_sequence_units",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
                 "max_network_operations",
@@ -1250,6 +1268,8 @@ result
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_total_comprehension_entries",
+            "max_total_sequence_units",
             "max_file_input_bytes",
             "max_file_output_bytes",
             "max_network_operations",
@@ -1975,6 +1995,8 @@ def cmd_run_js(args):
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_total_comprehension_entries",
+                "max_total_sequence_units",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
                 "max_network_operations",
@@ -2327,6 +2349,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.typesys import (
         BytesType,
         PositionalTupleType,
+        SetType,
         TaskType,
         TupleType,
         UnfoldType,
@@ -2488,6 +2511,7 @@ def _transpile_to_js(
             callables=callables,
             interfaces=interfaces,
             crypto=CRYPTO_MODULE in imported_paths,
+            set_contracts=SetType in runtime_features,
             tuple_contracts=TupleType in runtime_features,
             positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
@@ -2504,7 +2528,8 @@ def _transpile_to_js(
             type_tests=TypeTest in runtime_features,
             fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
-            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths) or generators,
+            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths)
+            or generators,
             typed_unfolds=UnfoldType in runtime_features,
             stream_operators=stream_operators,
             generators=generators,
@@ -2522,6 +2547,12 @@ def _transpile_to_js(
                 else None
             ),
         )
+        if {
+            ReservoirComprehension,
+            SetComprehension,
+            DictComprehension,
+        } & runtime_features:
+            lines[prelude_index] += _JS_COMPREHENSION_LIMITS
         lines.append("}")
         if SipStmt in runtime_features:
             lines.insert(1, STDIN_MARKER)
@@ -2632,6 +2663,7 @@ def _emit_js_module(
         BytesType,
         FountainType,
         PositionalTupleType,
+        SetType,
         TaskType,
         TupleType,
         Type,
@@ -2696,6 +2728,7 @@ def _emit_js_module(
                 PourStmt,
                 QuenchedLiteral,
                 ReservoirComprehension,
+                SetComprehension,
                 ResultLiteral,
                 SipStmt,
                 SliceExpr,
@@ -2725,6 +2758,9 @@ def _emit_js_module(
                 EvaporateExpr,
                 FloodExpr,
                 MatchStmt,
+                ReservoirComprehension,
+                DictComprehension,
+                SetComprehension,
                 SipStmt,
                 TimesStmt,
                 TypeTest,
@@ -2921,7 +2957,9 @@ def _emit_js_module(
             elif isinstance(part, tuple):
                 if part[0] == "Unfold":
                     runtime_features.add(UnfoldType)
-                if part[0] == "Tuple":
+                if part[0] == "Set":
+                    runtime_features.add(SetType)
+                elif part[0] == "Tuple":
                     runtime_features.add(TupleType)
                 elif part[0] == "TupleShape":
                     runtime_features.add(PositionalTupleType)
@@ -3125,8 +3163,7 @@ function __equal(a, b) {
   }
   if (a instanceof Set) {
     if (!(b instanceof Set) || a.size !== b.size) return false;
-    const keys = new Set(Array.from(b, __setKey));
-    return Array.from(a).every(value => keys.has(__setKey(value)));
+    /*__SET_EQUALITY__*/
   }
   const numeric = x => ['number', 'bigint', 'boolean'].includes(typeof x);
   return numeric(a) && numeric(b) ? a == b : a === b;
@@ -3189,7 +3226,7 @@ function __truth(v) {
       throw new RangeError('Sequence repeat resource limit exceeded');
     }
     const count = Number(b);
-    if (typeof a === 'string') return a.repeat(count);
+    /*__RESERVE_REPEAT__*/if (typeof a === 'string') return a.repeat(count);
     return Array.from({length: count * a.length}, (_, index) => a[index % a.length]);
   }
   if (op === '*' && (typeof b === 'string' || Array.isArray(b))) return __binary(op, b, a);
@@ -3289,6 +3326,39 @@ def _plain_integer_arithmetic(primitives: str) -> str:
     )
 
 
+# One counter for the entire module closure, even when only an import
+# contains a comprehension. A dictionary key/value pair is one selection.
+_JS_COMPREHENSION_LIMITS = f"""
+const __entryLimit = Number(process.env.THIRSTY_JS_MAX_COMPREHENSION_ENTRIES ?? __repeatSequenceLimit);
+let __projectionsLeft = BigInt(process.env.THIRSTY_JS_MAX_TOTAL_COMPREHENSION_ENTRIES ?? {MAX_SEQUENCE_RESULT_UNITS}n);
+if (!Number.isSafeInteger(__entryLimit) || __entryLimit < 0 || __entryLimit > __repeatSequenceLimit ||
+    __projectionsLeft < 0n || __projectionsLeft > 9223372036854775807n) {{
+  throw new RangeError('Invalid comprehension entry limit');
+}}
+function __reserveProjection(count, loc) {{
+  if (count >= __entryLimit) throw new RangeError('Comprehension result limit exceeded');
+  if (__projectionsLeft === 0n) __stop('{TOTAL_COMPREHENSION_LIMIT_ERROR}', loc);
+  __projectionsLeft--;
+}}
+"""
+
+
+# A native JS Set normalizes -0 to +0. Keep the first representative in
+# the value column of the same ordered index used for membership.
+_JS_ORDERED_SET = """
+class __GuestSet {
+  #keyOf;
+  #members;
+  constructor(keyOf, members) {
+    this.#keyOf = keyOf;
+    this.#members = members;
+  }
+  get size() { return this.#members.size; }
+  has(value) { return this.#members.has(this.#keyOf(value, false)); }
+  [Symbol.iterator]() { return this.#members.values(); }
+}
+"""
+
 _JS_PRIMITIVES_WITH_CONCAT = (
     _JS_PRIMITIVES_TEMPLATE.replace(
         "/*__SEQUENCE_RESULT_LIMIT__*/", str(MAX_SEQUENCE_RESULT_UNITS)
@@ -3299,7 +3369,7 @@ _JS_PRIMITIVES_WITH_CONCAT = (
   if (left + right > __repeatSequenceLimit) {
     throw new RangeError('Sequence concatenation resource limit exceeded');
   }
-}
+/*__RESERVE_CONCAT__*/}
 """,
     )
     .replace(
@@ -3307,8 +3377,15 @@ _JS_PRIMITIVES_WITH_CONCAT = (
         "{\n    __checkSequenceConcatenation(a.length, b.length);\n    ",
     )
     .replace("/*__CONCAT_AFTER__*/", "\n  }")
+    .replace("/*__SET_EQUALITY__*/", "return __equalSets(a, b);")
+    .replace("instanceof Set", "instanceof __GuestSet")
+    + _JS_ORDERED_SET
 )
-_JS_PRIMITIVES = _plain_integer_arithmetic(_JS_PRIMITIVES_WITH_CONCAT)
+_JS_PRIMITIVES = _plain_integer_arithmetic(
+    _JS_PRIMITIVES_WITH_CONCAT.replace("/*__RESERVE_REPEAT__*/", "").replace(
+        "/*__RESERVE_CONCAT__*/", ""
+    )
+)
 _JS_GOVERNED_PRIMITIVES = (
     _JS_PRIMITIVES_WITH_CONCAT.replace(
         "/*__INTEGER_LIMIT_HELPERS__*/",
@@ -3317,6 +3394,11 @@ _JS_GOVERNED_PRIMITIVES = (
         .replace("/*__MAX_INTEGER_BITS__*/", str(MAX_INTEGER_BITS))
         .replace("/*__INTEGER_LIMIT_ERROR__*/", json.dumps(INTEGER_BIT_LIMIT_ERROR)),
     )
+    .replace(
+        "/*__RESERVE_REPEAT__*/", "__reserveSequenceUnits(count * a.length);\n    "
+    )
+    .replace("/*__RESERVE_CONCAT__*/", "  __reserveSequenceUnits(left + right);\n")
+    .replace("quoted = false", "quoted = true")
     .replace("/*__INTEGER_LIMIT_NEGATION__*/", "  __checkIntegerWidth(v);\n")
     .replace("/*__INTEGER_LIMIT_OPERANDS__*/", _JS_INTEGER_LIMIT_OPERANDS)
     .replace("/*__INTEGER_ARITHMETIC_RESULTS__*/", _JS_BOUNDED_ARITHMETIC_RESULTS)
@@ -3325,9 +3407,15 @@ _JS_GOVERNED_PRIMITIVES = (
 # The shield v1 compiler must reproduce its previously signed artifact bytes.
 _JS_SHIELD_PRIMITIVES = _plain_integer_arithmetic(
     _JS_PRIMITIVES_TEMPLATE.replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
+    .replace("/*__RESERVE_REPEAT__*/", "")
     .replace("/*__CONCAT_HELPER__*/", "")
     .replace("/*__CONCAT_BEFORE__*/", "")
     .replace("/*__CONCAT_AFTER__*/", "")
+    .replace(
+        "/*__SET_EQUALITY__*/",
+        "const keys = new Set(Array.from(b, __setKey));\n"
+        "    return Array.from(a).every(value => keys.has(__setKey(value)));",
+    )
 )
 
 
@@ -3443,15 +3531,17 @@ def _js_expression_value(
             )
             elements = instruction.elements
         return "[" + ", ".join(emit(element) for element in elements) + "]"
-    elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
+    elif guarded and isinstance(
+        expr, (ReservoirComprehension, SetComprehension, DictComprehension)
+    ):
         instruction = contract_for(
             expr,
             None,
-            instruction_type=(
-                ReservoirComprehensionInstruction
-                if isinstance(expr, ReservoirComprehension)
-                else DictComprehensionInstruction
-            ),
+            instruction_type={
+                ReservoirComprehension: ReservoirComprehensionInstruction,
+                SetComprehension: SetComprehensionInstruction,
+                DictComprehension: DictComprehensionInstruction,
+            }[type(expr)],
         )
         loc = f"{expr.span[0]}:{expr.span[1]}"
         base_binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
@@ -3487,28 +3577,25 @@ def _js_expression_value(
             )
         loop = "".join(loops)
         close = "} " * len(loops)
-        limit = (
-            "const __limit = Number(process.env.THIRSTY_JS_MAX_COMPREHENSION_ENTRIES "
-            "?? __repeatSequenceLimit); "
-            "if (!Number.isSafeInteger(__limit) || __limit < 0 || __limit > __repeatSequenceLimit) "
-            "throw new RangeError('Invalid comprehension entry limit'); "
-        )
-        dictionary = isinstance(instruction, DictComprehensionInstruction)
-        size = "__entries" if dictionary else "__items.length"
-        guard = (
-            f"if ({size} >= __limit) "
-            "throw new RangeError('Comprehension result limit exceeded'); "
-        )
-        if dictionary:
+        reservoir = isinstance(instruction, ReservoirComprehensionInstruction)
+        size = "__items.length" if reservoir else "__entries"
+        guard = f"__reserveProjection({size}, '{loc}'); "
+        if isinstance(instruction, SetComprehensionInstruction):
+            member = emit_iteration(instruction.projection)
+            return (
+                f"__makeSet((function* () {{ let __entries = 0; {loop}{{ {guard}"
+                f"__entries++; yield {member}; }} {close}}})(), '{loc}')"
+            )
+        if isinstance(instruction, DictComprehensionInstruction):
             key = emit_iteration(instruction.key)
             value = emit_iteration(instruction.value)
             return (
-                f"__dict((function* () {{ {limit}let __entries = 0; {loop}{{ {guard}"
+                f"__dict((function* () {{ let __entries = 0; {loop}{{ {guard}"
                 f"__entries++; yield [() => {key}, () => {value}]; }} "
                 f"{close}}})(), '{loc}')"
             )
         return (
-            f"(() => {{ {limit}const __items = []; "
+            f"(() => {{ const __items = []; "
             f"{loop}{{ {guard}__items.push({emit_iteration(instruction.projection)}); }} "
             f"{close}return __items; }})()"
         )
@@ -3537,7 +3624,7 @@ def _js_expression_value(
             expr, None, instruction_type=QuenchedLiteralInstruction
         )
         payload = "null" if instruction.value is None else emit(instruction.value)
-        return f"new Map([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
+        return f"new __GuestDictionary([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
     elif guarded and isinstance(expr, FloodExpr):
         instruction = contract_for(expr, None, instruction_type=FloodInstruction)
         return f"__flood({emit(instruction.target)})"

@@ -34,6 +34,7 @@ from utf.thirsty_lang import (
 )
 from utf.thirsty_lang.execution import charge_network, checkpoint_execution
 from utf.thirsty_lang.file_lines import read_lines
+from utf.thirsty_lang.governed_values import is_registered_enum_member
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
@@ -44,7 +45,13 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_setitem,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
-from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS, RESERVOIR_MODULE
+from utf.thirsty_lang.sequences import (
+    COLLECTION_KEY_BYTES_PER_STEP,
+    MAX_COLLECTION_KEY_DEPTH,
+    MAX_COLLECTION_KEY_NODES,
+    MAX_SEQUENCE_RESULT_UNITS,
+    RESERVOIR_MODULE,
+)
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     SourceImportLimitError,
@@ -581,9 +588,13 @@ def _make_json_module() -> dict:
         return json.dumps(v, allow_nan=False)
 
     def get(d: dict, k: str, default=None) -> object:
+        if type(k) is not str:
+            raise TypeError("json.get: dictionary key requires String")
         return d.get(k, default)
 
     def set(d: dict, k: str, v: object) -> dict:
+        if type(k) is not str:
+            raise TypeError("json.set: dictionary key requires String")
         checked_setitem(d, k, v)
         return d
 
@@ -956,20 +967,45 @@ def _make_test_module() -> dict:
 
 def _hashable_guest(value: object) -> None:
     """Restrict collection keys to immutable guest values with stable equality."""
-    import math
+    _visit_collection_key(value, 0, MAX_COLLECTION_KEY_NODES)
 
-    if value is None or type(value) in (bool, int, str, bytes):
-        return
+
+def check_native_dictionary_key(value: object) -> None:
+    """Bound guest key traversal while preserving native enum and host keys."""
+    kind = type(value)
+    if kind is tuple or kind is bytes or kind is float or kind is _OrderedSet:
+        _visit_collection_key(value, 0, MAX_COLLECTION_KEY_NODES, native=True)
+
+
+def _visit_collection_key(
+    value: object, depth: int, remaining: int, *, native: bool = False
+) -> int:
+    # Count occurrences, including repeated aliases, before Python hashes a tuple.
+    # A small graph of shared tuples can otherwise require exponential work.
+    if depth > MAX_COLLECTION_KEY_DEPTH or remaining == 0:
+        raise ValueError("Collection key traversal limit exceeded")
+    remaining -= 1
+    if value is None or type(value) in (bool, int, str):
+        return remaining
+    if type(value) is bytes:
+        for _ in range(0, len(value), COLLECTION_KEY_BYTES_PER_STEP):
+            checkpoint_execution(step=True)
+        return remaining
     if type(value) is float:
+        import math
+
         if not math.isfinite(value):
             raise ValueError("Collection keys must be finite")
-        return
-    if isinstance(value, tuple):
-        for item in value:
-            _hashable_guest(item)
-        return
-    if isinstance(value, _OrderedSet):
-        return
+        return remaining
+    if isinstance(value, (tuple, _OrderedSet)):
+        for child in value:
+            checkpoint_execution(step=True)
+            remaining = _visit_collection_key(
+                child, depth + 1, remaining, native=native
+            )
+        return remaining
+    if native or is_registered_enum_member(value):
+        return remaining
     raise TypeError("Collection keys and set members must be immutable guest values")
 
 
@@ -978,14 +1014,27 @@ class _OrderedSet:
 
     __slots__ = ("__values", "__members")
 
-    def __init__(self, values):
+    def __init__(
+        self,
+        values=(),
+        *,
+        populate: Callable[[Callable[[Any], None]], None] | None = None,
+    ):
         ordered: dict[Any, None] = {}
-        for value in values:
+
+        def add(value: Any) -> None:
             checkpoint_execution(step=True)
             _hashable_guest(value)
             if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS and value not in ordered:
                 raise ValueError("Sequence resource limit exceeded")
             ordered[value] = None
+
+        for value in values:
+            add(value)
+        # Validate each projected value while its iteration scope is active.
+        # Never evaluate later guest effects after an invalid member.
+        if populate is not None:
+            populate(add)
         self.__values = tuple(ordered)
         self.__members = frozenset(ordered)
 
@@ -1139,6 +1188,8 @@ def _make_collections_module() -> dict:
         return snapshot(mapping(value).items())
 
     def has(value, key) -> bool:
+        if type(value) is _OrderedSet:
+            return key in value
         _hashable_guest(key)
         return key in mapping(value)
 
@@ -1147,6 +1198,7 @@ def _make_collections_module() -> dict:
         result = {}
         for key, item in source.items():
             checkpoint_execution(step=True)
+            check_native_dictionary_key(key)
             result[key] = item
         return result
 

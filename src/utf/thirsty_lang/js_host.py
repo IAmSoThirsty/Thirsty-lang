@@ -32,6 +32,7 @@ from utf.thirsty_lang.execution import (
     FILE_INPUT_LIMIT_ERROR,
     FILE_OUTPUT_LIMIT_ERROR,
     INTEGER_BITS_ENV,
+    TOTAL_SEQUENCE_LIMIT_ERROR,
     ExecutionLimits,
 )
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
@@ -96,6 +97,7 @@ from utf.thirsty_lang.typesys import (
     RangeType,
     ReservoirType,
     ResultType,
+    SetType,
     StringType,
     StructType,
     TaskType,
@@ -103,11 +105,23 @@ from utf.thirsty_lang.typesys import (
     Type,
     UnfoldType,
     UnknownTypeName,
+    is_portable_key_type,
     type_from_name,
 )
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.release_channel import ReleaseChannel
+
+_SET_CONTRACT = r"""    if (expected[0] === 'Set') {
+      if (!(value instanceof __GuestSet)) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
+      if (expected[1] !== 'Any') {
+        for (const member of value) visit(member, expected[1], depth + 1);
+      }
+      return;
+    }
+"""
 
 _TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
       const tuple = __immutableSequences.get(value);
@@ -403,6 +417,10 @@ def collection_contract(
             return cast(
                 _CollectionContract, ("TupleShape", *map(encode, descriptor.type_args))
             )
+        if isinstance(descriptor, SetType):
+            if not is_portable_key_type(descriptor.item_type):
+                raise ValueError(unsupported)
+            return ("Set", encode(descriptor.item_type))
         if isinstance(descriptor, TupleType):
             return ("Tuple", encode(descriptor.item_type))
         if isinstance(descriptor, ReservoirType):
@@ -411,10 +429,13 @@ def collection_contract(
             return ("Quenched", encode(descriptor.inner_type))
         if isinstance(descriptor, ResultType):
             return ("Result", encode(descriptor.ok_type), encode(descriptor.err_type))
-        if isinstance(descriptor, DictType) and isinstance(
-            descriptor.key_type, StringType
-        ):
-            return ("Dict", encode(descriptor.value_type))
+        if isinstance(descriptor, DictType):
+            value = encode(descriptor.value_type)
+            if isinstance(descriptor.key_type, StringType):
+                return ("Dict", value)
+            if not is_portable_key_type(descriptor.key_type):
+                raise ValueError(unsupported)
+            return ("Dict", value, encode(descriptor.key_type))
         name = str(descriptor)
         if name in _SCALARS:
             return name
@@ -504,7 +525,7 @@ function __combine(operator, left, right, loc) {
     return operator === '^' ? left && right : left || right;
   }
   if (left instanceof Map && right instanceof Map) {
-    const merged = new Map();
+    const merged = new __GuestDictionary();
     for (const operand of [left, right]) {
       for (const [key, value] of operand) {
         __step(loc);
@@ -584,6 +605,7 @@ def host_prelude(
     bytes_contracts: bool = False,
     file_chunks: bool = False,
     file_lines: bool = False,
+    set_contracts: bool = False,
     tuple_contracts: bool = False,
     positional_tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
@@ -790,6 +812,7 @@ def host_prelude(
             "/*__GENERATOR_ITEM_CHECK__*/",
             GENERATOR_ITEM_CHECK if typed_unfolds else "",
         )
+        .replace("/*__SET_CONTRACT__*/", _SET_CONTRACT if set_contracts else "")
         .replace("/*__TUPLE_CONTRACT__*/", _TUPLE_CONTRACT if tuple_contracts else "")
         .replace("/*__UNFOLD_CONTRACT__*/", UNFOLD_CONTRACT if typed_unfolds else "")
         .replace(
@@ -818,7 +841,11 @@ def host_prelude(
         + (js_timezone.RUNTIME if timezones else "")
         + (js_url.RUNTIME if urls else "")
         + (js_dns.RUNTIME if dns else "")
-        + (js_tasks.task_runtime(task_operations) if async_dns or async_https or task_operations else "")
+        + (
+            js_tasks.task_runtime(task_operations)
+            if async_dns or async_https or task_operations
+            else ""
+        )
         + (js_tasks.operations_runtime(callables) if task_operations else "")
         + (js_async_dns.RUNTIME if async_dns else "")
         + (js_async_https.RUNTIME if async_https else "")
@@ -836,7 +863,8 @@ def host_prelude(
         + (_INTERFACE_RUNTIME if interfaces else "")
         + (
             UNFOLD_RUNTIME.replace(
-                "/*__STREAM_OPERATORS__*/", STREAM_OPERATOR_EXPORTS if stream_operators else ""
+                "/*__STREAM_OPERATORS__*/",
+                STREAM_OPERATOR_EXPORTS if stream_operators else "",
             )
             if unfolds
             else ""
@@ -920,6 +948,10 @@ def launch_verified(
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
         THIRSTY_JS_MAX_COMPREHENSION_ENTRIES=str(limits.max_comprehension_entries),
     )
+    env["THIRSTY_JS_MAX_TOTAL_COMPREHENSION_ENTRIES"] = str(
+        limits.max_total_comprehension_entries
+    )
+    env["THIRSTY_JS_MAX_TOTAL_SEQUENCE_UNITS"] = str(limits.max_total_sequence_units)
     env[NETWORK_OPERATIONS_ENV] = str(limits.max_network_operations)
     env[NETWORK_INPUT_ENV] = str(limits.max_network_input_bytes)
     env[INTEGER_BITS_ENV] = str(limits.max_integer_bits)
@@ -1340,7 +1372,7 @@ function __matches(value, type) {
   const [kind, member] = contract;
 /*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*//*__TASK_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
   if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
-  const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
+  const prefix = kind === 'Dict' ? 'Dict[' + __contractName(contract[2] ?? 'String') + ', ' : kind + '[';
   return prefix + __contractName(member) + ']';
 }
 function __refine(previous, required, loc) {
@@ -1348,6 +1380,11 @@ function __refine(previous, required, loc) {
   if (required === 'Any' || previous === required) return previous;
 /*__UNFOLD_REFINEMENT__*//*__CALLABLE_REFINEMENT__*//*__POSITIONAL_TUPLE_REFINE__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
+    if (previous[0] === 'Dict') {
+      const key = __refine(previous[2] ?? 'String', required[2] ?? 'String', loc);
+      if (member === previous[1] && key === (previous[2] ?? 'String')) return previous;
+      return key === 'String' ? ['Dict', member] : ['Dict', member, key];
+    }
     if (previous[0] === 'Result') {
       const error = __refine(previous[2], required[2], loc);
       return member === previous[1] && error === previous[2] ? previous : ['Result', member, error];
@@ -1377,7 +1414,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*//*__TASK_CONTRACT__*/    const list = expected[0] === 'Reservoir';
+/*__SET_CONTRACT__*//*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*//*__TASK_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }
@@ -1395,6 +1432,11 @@ function __bindValues(bindings, loc, mutate) {
       }
       const payload = value.get('value');
       if (payload !== null) visit(payload, expected[1], depth + 1);
+    } else if (expected[0] === 'Dict') {
+      for (const [key, member] of value) {
+        visit(key, expected[2] ?? 'String', depth + 1);
+        visit(member, expected[1], depth + 1);
+      }
     } else if (expected[1] !== 'Any') {
       for (const member of value.values()) visit(member, expected[1], depth + 1);
     }
@@ -1481,11 +1523,14 @@ function __checkDictionaryEntry(target, key) {
     throw new RangeError('Dictionary entry limit exceeded');
   }
 }
+function __keyLabel(key) {
+  return typeof key === 'string' ? ': ' + JSON.stringify(key) : '';
+}
 function __dict(entries, loc) {
-  const result = new Map();
+  const result = new __GuestDictionary();
   for (const [evaluateKey, evaluateValue] of entries) {
-    const key = __stringKey(evaluateKey(), loc);
-    if (result.has(key)) throw new Error(loc + ': duplicate dictionary key: ' + JSON.stringify(key));
+    const key = evaluateKey();
+    if (result.has(key)) throw new Error(loc + ': duplicate dictionary key' + __keyLabel(key));
     __checkDictionaryEntry(result, key);
     result.set(key, evaluateValue());
   }
@@ -1528,6 +1573,7 @@ function __immutableBinary(op, a, b, left, right) {
     if (count > BigInt(__sequenceLimit) / BigInt(sequence.items.length)) {
       throw new RangeError('JS sequence resource limit exceeded');
     }
+    __reserveSequenceUnits(count * BigInt(sequence.items.length));
     const repeated = function* () {
       for (let index = 0; index < Number(count); index++) yield* sequence.items;
     };
@@ -1593,8 +1639,8 @@ function __position(index, length, loc) {
 }
 function __get(sequence, index, loc) {
 /*__SOURCE_GET__*/  if (sequence instanceof Map) {
-    const key = __stringKey(index, loc);
-    if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found: ' + JSON.stringify(key));
+    const key = sequence instanceof __GuestDictionary ? index : __stringKey(index, loc);
+    if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found' + __keyLabel(key));
     return sequence.get(key);
   }
   if (typeof sequence === 'string') sequence = Array.from(sequence);
@@ -1620,17 +1666,18 @@ function __slice(sequence, start, stop, step, loc) {
   const stride = __sliceBound(step, 'step', loc) ?? 1n;
   if (stride === 0n) throw new RangeError(loc + ': slice step cannot be zero');
 
+  // Count code points without retaining the entire input as a second sequence.
+  let length = sequence.length;
   if (text) {
-    const points = [];
+    length = 0;
     for (const point of sequence) {
       __step(loc);
-      points.push(point);
+      length++;
     }
-    sequence = points;
   }
 
   const reverse = stride < 0n;
-  const size = BigInt(sequence.length);
+  const size = BigInt(length);
   const lower = reverse ? -1n : 0n;
   const upper = size + lower;
   const clip = (bound, fallback) => {
@@ -1643,19 +1690,61 @@ function __slice(sequence, start, stop, step, loc) {
   const first = clip(start, reverse ? upper : lower);
   const last = clip(stop, reverse ? lower : upper);
 
+  const distance = reverse ? first - last : last - first;
+  const increment = reverse ? -stride : stride;
+  const count = distance <= 0n ? 0n : 1n + (distance - 1n) / increment;
+  if (count > BigInt(__sequenceLimit)) {
+    throw new RangeError('Sequence slice resource limit exceeded');
+  }
+
+  if (text) {
+    if (count === 0n) return '';
+    // Walk the selected code points in source order. A stride larger than
+    // the source can only select one point and never needs Number conversion.
+    const begin = Number(reverse ? first + (count - 1n) * stride : first);
+    const skip = count > 1n ? Number(increment) : 1;
+    const selected = function* () {
+      let index = 0, next = begin, remaining = Number(count);
+      for (const point of sequence) {
+        if (index++ !== next) continue;
+        yield point;
+        if (--remaining === 0) return;
+        next += skip;
+      }
+    };
+    let units = Number(count);
+    if (length !== sequence.length) {
+      for (const point of selected()) {
+        units += point.length - 1;
+        if (units > __sequenceLimit) {
+          throw new RangeError('Sequence slice resource limit exceeded');
+        }
+      }
+    }
+    __reserveSequenceUnits(units);
+    const result = [];
+    for (const point of selected()) {
+      __step(loc);
+      result.push(point);
+    }
+    if (reverse) result.reverse();
+    return result.join('');
+  }
+
   // The outer list is new. Its elements retain their identities and contracts.
+  __reserveSequenceUnits(count);
   const result = [];
   for (let i = first; reverse ? i > last : i < last; i += stride) {
     __step(loc);
     result.push(sequence[Number(i)]);
   }
-  if (text) return result.join('');
   return immutable ? __immutable(immutable.kind, result) : result;
 }
 function __set(value, target, index, loc) {
 /*__SOURCE_WRITE__*/  const dictionary = target instanceof Map;
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
-  const slot = dictionary ? __stringKey(index, loc) : __position(index, target.length, loc);
+  const slot = dictionary ? (target instanceof __GuestDictionary ? index : __stringKey(index, loc))
+    : __position(index, target.length, loc);
   const assign = () => {
     if (dictionary) {
       __checkDictionaryEntry(target, slot);
@@ -1669,6 +1758,8 @@ function __set(value, target, index, loc) {
     }
     if (slot === 'value' && value === null) assign();
     else __bindValues([[value, slot === 'type' ? 'String' : contract[1]]], loc, assign);
+  } else if (contract?.[0] === 'Dict') {
+    __bindValues([[slot, contract[2] ?? 'String'], [value, contract[1]]], loc, assign);
   } else if (contract) __bindValues([[value, contract[1]]], loc, assign);
   else assign();
   return value;
@@ -1677,6 +1768,15 @@ function __set(value, target, index, loc) {
 const __maxSteps = BigInt(process.env.THIRSTY_JS_MAX_STEPS ?? __defaultMaxSteps);
 const __maxCallDepth = BigInt(process.env.THIRSTY_JS_MAX_CALL_DEPTH ?? __defaultMaxCallDepth);
 let __stdoutBytesLeft = BigInt(process.env.THIRSTY_JS_MAX_STDOUT_BYTES ?? __defaultMaxStdoutBytes);
+let __sequenceUnitsLeft = BigInt(process.env.THIRSTY_JS_MAX_TOTAL_SEQUENCE_UNITS ?? __defaultSequenceUnits);
+if (__sequenceUnitsLeft < 0n || __sequenceUnitsLeft > 9223372036854775807n) {
+  throw new RangeError('Invalid total sequence limit');
+}
+function __reserveSequenceUnits(size) {
+  const units = BigInt(size);
+  if (units < 0n || units > __sequenceUnitsLeft) __stop(__sequenceStopReason);
+  __sequenceUnitsLeft -= units;
+}
 let __steps = 0n, __callDepth = 0n;
 function __stop(reason, loc) {
   __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
@@ -1686,7 +1786,7 @@ function __step(loc) {
 }
 function* __iterate(value, loc) {
 /*__FOUNTAIN_ITERATION__*//*__RANGE_ITERATION__*//*__UNFOLD_ITERATION__*//*__GENERATOR_ITERATION__*/  value = __immutableSequences.get(value)?.items ?? value;
-  if (Array.isArray(value) || typeof value === 'string' || value instanceof Set) {
+  if (Array.isArray(value) || typeof value === 'string' || value instanceof __GuestSet) {
     yield* value;
     return;
   }
@@ -1704,6 +1804,8 @@ function* __iterate(value, loc) {
 
 _DEFAULT_LIMITS = ExecutionLimits()
 _NODE_HOST = (
+    f"const __defaultSequenceUnits = {_DEFAULT_LIMITS.max_total_sequence_units}n;\n"
+    f"const __sequenceStopReason = {json.dumps(TOTAL_SEQUENCE_LIMIT_ERROR)};\n"
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
     f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"

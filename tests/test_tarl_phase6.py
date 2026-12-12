@@ -579,7 +579,7 @@ class TestTarlLanguageServer(unittest.TestCase):
         self.assertIn("hoverProvider", caps)
         self.assertIn("definitionProvider", caps)
         self.assertIn("serverInfo", result)
-        self.assertEqual(result["serverInfo"]["version"], "0.9.20")
+        self.assertEqual(result["serverInfo"]["version"], "0.9.21")
 
     # ── on_shutdown ───────────────────────────────────────────────────────────
 

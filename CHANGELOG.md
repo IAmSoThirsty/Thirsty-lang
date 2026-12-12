@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.21] - 2026-12-12
+
+Development commits 191–200 after 0.9.1, ending at `93c639d2a15dd64b0265cb8fc88e828eca1f8135`. Local release tag `pypi-v0.9.21`.
+
+- Align bounded immutable set membership and collection display across governed hosts (`c4efaa91dac2`)
+- Support immutable dictionary keys and typed aliases on both governed hosts (`a5f6253c661c`)
+- Preserve enum identity in typed dictionaries and collections on both hosts (`338480a4c010`)
+- Check ordered set annotations and nested member contracts across both hosts (`efcbd8a0600d`)
+- Support structural set lookups and preserve original signed zero on Node (`085c7ea26203`)
+- Preserve the last UTF 101 manual when PDF serialization fails (`6a3118997914`)
+- Add typed ordered set comprehensions to the reference and governed Node hosts (`43c0ad2b4182`)
+- Charge nested and imported comprehension projections to one run budget (`4f60605debc2`)
+- Charge repeated and joined native sequences to a shared run allowance (`0d550a988b2b`)
+- Reserve clipped sequence slices on the reference and governed Node hosts (`93c639d2a15d`)
+
 ## [0.9.20] - 2026-12-12
 
 Development commits 181–190 after 0.9.1, ending at `b78df13508d7747788e6ba3ad9ee7b0e212c2681`. Local release tag `pypi-v0.9.20`.

@@ -241,8 +241,19 @@ class ReservoirComprehension(Expr):
     following: tuple[ComprehensionClause, ...] = ()
 
 
+@dataclass
+class SetComprehension(Expr):
+    """An ordered set built by scoped iterations with optional filters."""
+
+    projection: Expr
+    variable: str
+    iterable: Expr
+    condition: Expr | None = None
+    following: tuple[ComprehensionClause, ...] = ()
+
+
 def comprehension_clauses(
-    expr: ReservoirComprehension | DictComprehension,
+    expr: ReservoirComprehension | SetComprehension | DictComprehension,
 ) -> tuple[ComprehensionClause, ...]:
     return (
         ComprehensionClause(expr.variable, expr.iterable, expr.condition),

@@ -292,7 +292,9 @@ assert.throws(() => __dict([
   [note('key2', 'count'), note('value2', 2n)],
 ], '4:1'), /4:1: duplicate dictionary key/);
 assert.deepEqual(order, ['key1', 'value1', 'key2']);
-assert.throws(() => __dict([[() => 1n, () => 2n]], '5:1'), /key requires String/);
+const numeric = __dict([[() => 1n, () => 2n]], '5:1');
+assert.equal(__get(numeric, true, '5:1'), 2n);
+assert.throws(() => __dict([[() => [1n], () => 2n]], '5:1'), /immutable/);
 
 const rows = __dict([[() => '__proto__', () => 1n]], '6:1');
 assert.equal(__get(rows, '__proto__', '7:1'), 1n);
@@ -462,7 +464,13 @@ def test_foreign_js_and_blank_authority_refused_before_launch(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "typ", ["Dict[Int, Int]", "Dict[String, Misspelled]", "Reservoir[Task[Int]]"]
+    "typ",
+    [
+        "Dict[Reservoir[Int], Int]",
+        "Dict[Tuple[Dict[String, Int]], Int]",
+        "Dict[String, Misspelled]",
+        "Reservoir[Task[Int]]",
+    ],
 )
 def test_unmodeled_collection_annotations_do_not_disappear(typ):
     with pytest.raises(ValueError, match="does not support annotation"):

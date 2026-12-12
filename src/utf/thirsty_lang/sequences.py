@@ -27,6 +27,9 @@ RESERVOIR_MODULE = "thirst::reservoir"
 
 MAX_SEQUENCE_RESULT_UNITS = 1_000_000
 MAX_REPEATED_SEQUENCE_UNITS = MAX_SEQUENCE_RESULT_UNITS
+MAX_COLLECTION_KEY_DEPTH = 64
+MAX_COLLECTION_KEY_NODES = 100_000
+COLLECTION_KEY_BYTES_PER_STEP = 256
 
 __all__ = [
     "get_index",
@@ -118,7 +121,20 @@ def get_slice(
     stride = _bound(step, "step")
     if stride == 0:
         raise ValueError("slice step cannot be zero")
-    return sequence[slice(first, last, stride)]
+    selection = slice(first, last, stride)
+    positions = range(*selection.indices(len(sequence)))
+    units = len(positions)
+    limit = MAX_SEQUENCE_RESULT_UNITS
+    if units <= limit and isinstance(sequence, str) and not sequence.isascii():
+        for index in positions:
+            if ord(sequence[index]) > 0xFFFF:
+                units += 1
+                if units > limit:
+                    break
+    if units > limit:
+        raise ValueError("Sequence slice resource limit exceeded")
+    _reserve_result(units)
+    return sequence[selection]
 
 
 def _sequence_units(sequence: SequenceValue, limit: int) -> int:
@@ -128,12 +144,21 @@ def _sequence_units(sequence: SequenceValue, limit: int) -> int:
     return units
 
 
+def _reserve_result(units: int) -> None:
+    # Execution limits use the per-operation constants defined in this module.
+    from utf.thirsty_lang.execution import charge_sequence_result
+
+    charge_sequence_result(units)
+
+
 def check_sequence_concatenation(left: SequenceValue, right: SequenceValue) -> None:
     """Check the combined result size before allocating a new native sequence."""
     limit = MAX_SEQUENCE_RESULT_UNITS
-    remaining = limit - _sequence_units(left, limit - len(right))
-    if _sequence_units(right, remaining) > remaining:
+    left_units = _sequence_units(left, limit - len(right))
+    right_units = _sequence_units(right, limit - left_units)
+    if left_units + right_units > limit:
         raise ValueError("Sequence concatenation resource limit exceeded")
+    _reserve_result(left_units + right_units)
 
 
 def repeat_sequence(value: object, count: object) -> SequenceValue:
@@ -147,6 +172,8 @@ def repeat_sequence(value: object, count: object) -> SequenceValue:
         return sequence[:0]
 
     limit = MAX_SEQUENCE_RESULT_UNITS // count
-    if _sequence_units(sequence, limit) > limit:
+    units = _sequence_units(sequence, limit)
+    if units > limit:
         raise ValueError("Sequence repeat resource limit exceeded")
+    _reserve_result(units * count)
     return sequence * count

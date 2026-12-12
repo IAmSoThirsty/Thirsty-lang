@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
@@ -83,6 +83,7 @@ from utf.thirsty_lang.ast import (
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
+    SetComprehension,
     ShadowThirstMutation,
     SipStmt,
     SliceExpr,
@@ -108,7 +109,7 @@ from utf.thirsty_lang.effect_bounds import (
     checked_effects,
     intersect_effects,
 )
-from utf.thirsty_lang.enum_values import EnumLayout, EnumValue
+from utf.thirsty_lang.enum_values import EnumLayout, EnumValue, GuestEnum
 from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
@@ -125,6 +126,8 @@ from utf.thirsty_lang.module_system import (
     BUILTINS,
     SENSITIVE_STDLIB_CAPABILITIES,
     LockedImports,
+    _OrderedSet,
+    check_native_dictionary_key,
     resolve_import,
     validate_stdlib_exports,
 )
@@ -1162,7 +1165,11 @@ class Interpreter:
                 raise TypeError(f"duplicate variant in enum '{stmt.name}'")
             if stmt.payloads:
                 return self._execute_payload_enum(stmt)
-            enum_type = Enum(stmt.name, {variant: variant for variant in stmt.variants})  # type: ignore[misc]
+            # Here Enum's functional API creates a class, not a member lookup.
+            declare = cast(Callable[[str, dict[str, str]], type[GuestEnum]], GuestEnum)
+            enum_type = declare(
+                stmt.name, {variant: variant for variant in stmt.variants}
+            )
             native_identity = self._restrictions.native_values.register(
                 enum_type, "enum", stmt.name
             )
@@ -1267,6 +1274,8 @@ class Interpreter:
             index = self._evaluate(stmt.target.index)
             if isinstance(obj, _SourceNamespace):
                 raise TypeError("Module exports are read-only")
+            if type(obj) is dict:
+                check_native_dictionary_key(index)
             set_index(obj, index, value)
         else:
             raise TypeError(f"invalid assignment target: {type(stmt.target).__name__}")
@@ -1405,7 +1414,7 @@ class Interpreter:
 
     def _evaluate_comprehension(
         self,
-        expr: ReservoirComprehension | DictComprehension,
+        expr: ReservoirComprehension | SetComprehension | DictComprehension,
         collect: Callable[[], None],
     ) -> None:
         clauses = comprehension_clauses(expr)
@@ -1441,6 +1450,7 @@ class Interpreter:
         self, result: dict, key_expr: Expr, value_expr: Expr
     ) -> None:
         key = self._evaluate(key_expr)
+        check_native_dictionary_key(key)
         if key in result:
             raise ValueError(f"duplicate dictionary key: {key!r}")
         check_dictionary_entry(result, key)
@@ -2369,6 +2379,7 @@ class Interpreter:
             "quenched",
             "result",
             "tuple",
+            "set",
             "unfold",
             "task",
             "callable",
@@ -3962,6 +3973,12 @@ class Interpreter:
                 expr, lambda: reservoir_result.append(self._evaluate(expr.projection))
             )
             return reservoir_result
+        elif isinstance(expr, SetComprehension):
+            return _OrderedSet(
+                populate=lambda add: self._evaluate_comprehension(
+                    expr, lambda: add(self._evaluate(expr.projection))
+                )
+            )
         elif isinstance(expr, DictComprehension):
             dictionary_result: dict[Any, Any] = {}
             self._evaluate_comprehension(
@@ -4006,6 +4023,8 @@ class Interpreter:
         """obj[index] — index a reservoir (list), dict, or string."""
         obj = self._evaluate_impl(expr.obj)
         index = self._evaluate_impl(expr.index)
+        if type(obj) is dict:
+            check_native_dictionary_key(index)
         return (
             obj[index] if isinstance(obj, _SourceNamespace) else get_index(obj, index)
         )
@@ -4283,6 +4302,7 @@ class Interpreter:
             for operand in (left, right):
                 for key, value in operand.items():
                     self._execution_domain.checkpoint(step=True)
+                    check_native_dictionary_key(key)
                     check_dictionary_entry(merged, key)
                     merged[key] = value
             return merged

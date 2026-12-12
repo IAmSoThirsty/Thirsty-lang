@@ -49,6 +49,7 @@ def validate_defaults(
             )
         if (
             type(node) is ast.ReservoirComprehension
+            or type(node) is ast.SetComprehension
             or type(node) is ast.DictComprehension
         ):
             inner = blocked
@@ -58,7 +59,7 @@ def validate_defaults(
                 pending.append((clause.condition, depth + 1, inner))
             projections = (
                 (node.projection,)
-                if isinstance(node, ast.ReservoirComprehension)
+                if isinstance(node, (ast.ReservoirComprehension, ast.SetComprehension))
                 else (node.key, node.value)
             )
             pending.extend((part, depth + 1, inner) for part in projections)

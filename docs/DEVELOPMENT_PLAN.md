@@ -433,8 +433,25 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 The [permission report](GENERAL_PURPOSE_LANGUAGE.md#permission-report) covers
 M5 and M7 with schema-checked input, ordered set comparison, dictionary
 updates and a policy restricted to two imports and console I/O. The reference
-and governed Node hosts expose the same 26 collection functions. The portable
-key and member domains remain narrower on Node.
+and governed Node hosts expose the same 26 collection functions. Both support
+structural set membership for bytes, tuples and nested ordered sets with
+bounded traversal. Dictionary literals, comprehensions, updates and grouping
+now support the same portable immutable keys. Plain and payload enum
+values retain identity in dictionaries, tuples, sets and duplicate removal.
+Both hosts enforce key and value annotations through aliases. JSON and
+governed call projections continue to require string keys. `Set[T]`
+annotations carry member types into iteration, comprehensions, callable
+signatures and dictionary keys on both hosts. `thirst::collections.has`
+checks dictionary keys and ordered set members. Both hosts preserve the
+first numeric representative through set construction and algebra.
+[Ordered set comprehensions](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-comprehensions)
+extend M3 and M4 with scoped projections, checked member types and per-row
+limits before duplicate removal.
+The [shared projection budget](EXECUTION_CONTROL.md#total-selected-rows-in-one-run)
+charges selected rows before guest code runs in a projection. Both ordinary
+hosts enforce one total across nested expressions and imported functions.
+This covers comprehension work within M4. General allocation accounting
+remains open.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|
@@ -542,7 +559,7 @@ conformance corpus. The [casing namespace](GENERAL_PURPOSE_LANGUAGE.md#locale-aw
 now applies bounded Unicode 17 lower and upper casing on both hosts, with
 explicit default, Turkish, Azerbaijani, and Lithuanian profiles.
 
-The local governed Node target supports string-keyed nested dictionaries and
+The local governed Node target supports nested dictionaries with immutable keys and
 recursive collection contracts. The portable collection corpus exercises valid
 mutation, static rejection and runtime rejection through an `Any` alias. The
 portable control-flow fixtures exercise conditional validation, scoped mutation,
@@ -823,7 +840,7 @@ uses the same commands at the compiler's guest statement locations.
 | General static typing is incomplete for dynamic Any and foreign values | Requires separate follow-up work | M3 inference and runtime boundary validation; no claim of whole-program type soundness. |
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
-| Filtering and projection required temporary loops or standard-library callbacks | Reservoir and dictionary comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
+| Filtering and projection required temporary loops or standard-library callbacks | Reservoir, dictionary and ordered set comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
 | Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Inference for stored callables, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |

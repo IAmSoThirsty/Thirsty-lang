@@ -120,7 +120,45 @@ Dictionary entries evaluate in source order. Keys must be hashable guest
 values. Repeated keys raise; a literal never silently overwrites an earlier
 entry. Keys following Python numeric equality, such as `1` and `true`, collide.
 Use explicit subscript assignment or `with_item` when replacement is intended.
-Iteration visits insertion-ordered keys. JSON objects require string keys.
+Iteration visits insertion-ordered keys. A replacement preserves the original
+key and its position, including a Boolean or floating-point key that compares
+equal to an integer.
+
+```thirsty
+import "thirst::collections" as c
+drink scores: Dict[Int, String] = {7: "ready"}
+drink labels: Dict[Tuple[Int, String], Int] = {}
+labels[c.tuple([7, "read"])] = 3
+pour scores[7]
+pour labels[c.tuple([7, "read"])]
+```
+
+This prints `ready` and `3` on separate lines. The second lookup creates
+a fresh tuple with the same contents. Both hosts compare tuple keys by
+position, bytes by content and ordered sets by membership. Use `Dict[Any, T]`
+for mixed keys or `Dict[Set[Int], T]` for sets of integers. An annotated
+dictionary checks existing keys and values together, then enforces both
+constraints on later writes through every alias. A Boolean cannot replace
+an integer key in a `Dict[Int, T]`, even where the keys compare equal.
+
+```thirsty
+import "thirst::collections" as c
+enum State { Idle, Busy }
+drink work: Dict[State, Int] = {State.Idle: 1, State.Busy: 2}
+pour work[State("Idle")]
+pour c.unique([State.Busy, State.Idle, State.Busy])
+```
+
+This prints `1` and `[State.Busy, State.Idle]`. Both `State("Idle")` and
+`State.Idle` select the same member. A different declaration named `State`
+has its own members, even if they print the same way. A string such as
+`"State.Idle"` is a separate key. Both hosts print nested enum values as
+`State.Idle`.
+
+JSON objects, including `json.get` and `json.set` key arguments, require
+strings. A dictionary with non-string keys cannot enter the current
+governed call context. Convert keys explicitly and handle collisions before
+sending that data across either boundary.
 
 ```thirsty
 enum Status { Pending, Complete }
@@ -460,18 +498,19 @@ nonleading `self` is still an ordinary parameter; the actual receiver remains
 separately bound and included as `this`. Caller argument effects are not undone.
 
 For `refill (item in iterable)`, the checker resolves `iterable` in the enclosing
-scope before introducing `item`. Known `Reservoir[T]` elements have type `T`,
-`Dict[K, V]` elements are keys of type `K`, and string elements have type
-`String`. Nested and same-named nominal declarations retain their identity.
+scope before introducing `item`. A `Reservoir[T]`, `Tuple[T]` or `Set[T]`
+yields values of type `T`. A `Dict[K, V]` yields keys of type `K`. A string
+yields `String` elements. Nested and same-named nominal declarations retain
+their identity.
 The loop binding is immutable and local to each iteration. Unknown iterable or
 element types remain dynamic. A known noniterable reports E025 at its expression;
 an unresolved name keeps its original diagnostic without an extra E025.
 
 Runtime iteration evaluates the source once and uses its native iterator
 protocol without materializing it first. Lists, dictionary keys, strings,
-tuples, bytes, generators, and valid host `__getitem__` sequence objects follow
-that protocol. Invalid dynamic values now raise `TypeError` instead of silently
-skipping the body. Iteration order, per-iteration closure scope, early returns,
+tuples, sets, bytes, generators and valid host `__getitem__` sequence objects
+follow that protocol. Invalid dynamic values raise `TypeError` before the
+loop body runs. Iteration order, per-iteration closure scope, early returns,
 thrown values, iterator exceptions, cascades, and governance denials retain
 their execution behavior. Ordinary errors remain catchable by `spillage`;
 governance denials propagate.
@@ -909,7 +948,8 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 | `sort(values[, reverse[, key]])` | New sorted list; reverse must be Bool |
 | `unique(values)`, `flatten(values)`, `zip(a, b, ...)` | Ordered uniqueness, recursive list/tuple flattening, shortest-input zip |
 | `dict(pairs)` | Construct from two-element key/value pairs; duplicate keys error |
-| `keys(d)`, `values(d)`, `items(d)`, `has(d, key)` | Dictionary inspection in insertion order |
+| `keys(d)`, `values(d)`, `items(d)` | Dictionary inspection in insertion order |
+| `has(collection, key)` | Whether a dictionary contains the key or an ordered set contains the member |
 | `with_item(d, key, value)` | Shallow dictionary copy with an explicit replacement |
 | `merge(a, b[, overwrite])` | Shallow merge; duplicate keys error unless overwrite is true |
 | `tuple(values)`, `bytes(values)` | Immutable sequence / byte representation; bytes require integer 0-255 |
@@ -925,18 +965,84 @@ Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
 Native dictionaries have a [1,000,000-key ceiling](EXECUTION_CONTROL.md#dictionary-capacity).
 Replacing a key at capacity preserves its position. Adding another key
-raises a recoverable error. Slicing was added in the M3.1
-increment above. Iterator and generator syntax and complete static collection
-typing remain language milestones. Local development supports reservoir
-comprehensions, including filters and nested construction.
+raises a recoverable error. Use comprehensions to build lists and dictionaries.
+A generator declared with `glass*` produces values on demand with `yield`.
+
+### Typed ordered sets
+
+```thirsty
+import "thirst::collections" as c
+enum Role { Reader, Editor }
+drink team: Set[Role] = c.set([Role.Editor, Role.Reader, Role.Editor])
+drink labels: Dict[Set[Role], String] = {team: "staff"}
+for role in team { pour role }
+pour labels[c.set([Role.Reader, Role.Editor])]
+```
+
+The loop prints `Role.Editor` and `Role.Reader` in first occurrence order.
+The lookup prints `staff` because both sets have the same members. Indexing
+or slicing a set is invalid. Use `c.to_list(team)` for a positional copy.
+Use `c.set_union`, `c.set_intersection` and `c.set_difference` for set algebra.
+
+A `Set[T]` annotation checks the set and every retained member. The bare
+form `Set` accepts any ordered set. The collection functions return dynamic
+values, so use an annotation to give loop variables and comprehensions a
+known type. A list, tuple or dictionary fails the set check even if its
+contents match. Both hosts enforce member types through aliases of an
+enclosing dictionary or reservoir. The checker rejects mutable member types
+such as `Set[Reservoir[Int]]`, including through generic type aliases.
+Like `Tuple`, `Set` is now a built-in type name. If an older program used
+that name for a type alias or alias parameter, choose a different name.
+
+Numeric duplicates keep the first representative. The expression
+`c.set([true, 1])` satisfies `Set[Bool]` and fails `Set[Int]`. Use a list of
+serializable values to send set members across a JSON or policy boundary.
+
+### Testing membership
+
+```thirsty
+import "thirst::collections" as c
+enum Permission { Read, Write }
+drink rights: Set[Permission] = c.set([Permission.Read])
+pour c.has(rights, Permission.Read)
+pour c.has(rights, Permission.Write)
+pour c.has(rights, "Permission.Read")
+```
+
+The three queries print `True`, `False` and `False`. The last query uses a
+string. It is distinct from the enum member even though they display alike.
+Membership only inspects data. A successful lookup grants no authority to
+perform an effect.
+
+Both dictionaries and sets use the same key comparisons. A valid missing key
+returns `False`. A mutable or excessively nested key raises a recoverable
+error even when the collection is empty. A lookup leaves the collection and
+its iteration order unchanged.
 
 ### Portable collection behavior
 
 Both hosts preserve first occurrence order for unique values and set union.
 Intersection and difference follow the left operand. Equal numeric keys
 keep their first representation, so a Bool encountered before an equal
-Int stays a Bool. Dictionary items and zip rows are immutable tuples. The
-children of a shallow copy retain any writable type restrictions.
+Int stays a Bool. For example, `c.to_list(c.set([-0.0, 0]))` produces
+`[-0.0]` on both hosts. Dictionary items and zip rows are immutable tuples.
+The children of a shallow copy retain any writable type restrictions.
+
+Portable dictionary keys, `group_by` results used as keys, `set` members and
+`unique` inputs accept `none`, booleans, integers, finite floats, strings,
+bytes, enum values, and tuples or ordered sets of these values. Tuples
+compare by position, bytes by content, enums by identity and sets by
+membership regardless of insertion order.
+For example, `c.unique([c.tuple([true]), c.tuple([1])])` keeps the first
+tuple. A tuple containing a list or dictionary is invalid as a member.
+
+Each key or member can contain up to 100,000 values including the root at depth
+zero. Nesting can reach depth 64. A shared child counts each time it occurs.
+Bytes, strings and enum members each count as a single value. Collection
+lookups never traverse an enum payload. Checking a bytes key charges
+one execution step per started block of 256 bytes. These limits also apply to
+keys validated by the reference collection library. Exceeding either limit
+raises a recoverable error. Exhausting the host step budget stops execution.
 
 `filter` tests the truth of each callback result, including empty collections.
 `reduce` folds from the left. An explicit `none` counts as an initial value.
@@ -950,8 +1056,9 @@ cells before allocating rows. Zero inputs produce an empty list. The host
 can stop traversal earlier when the execution budget runs out.
 
 For a stable exchange format use `json.stringify` on JSON-compatible values.
-Direct console display of a list or dictionary may quote strings differently
-on Python and Node.
+The reference and governed Node hosts use the same string quotation rules
+inside lists, dictionaries, tuples and ordered sets. A direct `pour` of a
+string still prints the text without surrounding quotes.
 
 ### Permission report
 
@@ -1034,7 +1141,10 @@ On the reference and governed Node hosts, a comprehension builds a fresh
 reservoir from an iterable. The optional `thirsty` clause filters entries.
 The hosts can limit the number of produced entries with
 [`--max-comprehension-entries`](EXECUTION_CONTROL.md#comprehension-entry-limits).
-The same limit applies to dictionary comprehensions.
+The same limit applies to dictionary and ordered set comprehensions.
+[`--max-total-comprehension-entries`](EXECUTION_CONTROL.md#total-selected-rows-in-one-run)
+limits selected rows across all three forms in a run. Exceeding that
+shared budget stops the run before another projection can execute.
 
 ```thirsty
 drink values = [1, 4, 6]
@@ -1078,15 +1188,37 @@ or duplicate key raises an error before that entry's value runs.
 The completed dictionary preserves insertion order. It becomes available
 to the caller when construction succeeds.
 
-Both hosts use their existing dictionary key rules. Governed Node requires
-string keys. The reference host uses its native hashable keys and equality
-rules, including the collision between `1` and `true`. Filters, binding
-scope, effect admission and execution budgets work as in reservoir
+Both hosts use the ordinary dictionary key rules, including the collision
+between `1` and `true`. Both accept plain and payload enum keys. Filters,
+binding scope, effect admission and execution budgets work as in reservoir
 comprehensions.
+
+## Ordered set comprehensions
+
+Use braces with a single projection to keep the first occurrence of each
+selected value. A colon between two projections builds a dictionary instead.
+An empty pair of braces still creates an empty dictionary.
+
+~~~thirsty
+drink teams = [["read", "write"], ["read", "retired"]]
+drink active: Set[String] = {role for team in teams for role in team thirsty role != "retired"}
+for role in active { pour role }
+~~~
+
+The program prints `read` and then `write`. Comparing names never grants
+authority to read or write anything. This syntax builds a set directly.
+Calling collection library functions still requires an admitted import.
+
+The checker rejects projections known to produce mutable members. When
+the type is dynamic, each selected member is checked before the next
+iteration. A bad member stops construction and closes active iterators.
+Every selected row counts toward the host limit, even when its value
+duplicates an earlier one. A filter that rejects a row skips the projection.
+Repeated members keep their first representation and position.
 
 ## Chaining comprehension clauses
 
-Both reservoir and dictionary comprehensions accept successive `for`
+Reservoir, ordered set and dictionary comprehensions accept successive `for`
 clauses. Start each later source in the scope of the earlier bindings. A
 `thirsty` filter applies to the immediately preceding binding and runs
 before the next source or the final projection.
@@ -1623,6 +1755,12 @@ checks every explicit binding list before running the selected case. Payload
 slots are immutable, while nested collections retain their declared write
 contracts. Values have identity equality. Compare their destructured fields to
 compare their contents.
+
+Keep the original value or an alias when you use a payload as a key.
+Two calls to `Outcome.Ready(4, "packed")` create distinct keys even though
+both display as `Outcome.Ready`. Mutating a list held in a payload preserves
+the key. A variant without fields, such as `Outcome.Waiting`, always
+selects the same member of its declaration.
 
 The governed context records the variant, ordered field names, and named
 `fields` values, with the enum's nominal declaration identity. A policy can
@@ -2883,10 +3021,10 @@ Integers retain up to 4,300 decimal digits.
 
 Governed Node provides all 26 functions in the collection library.
 Callbacks run under the active effect bounds and policy. Sorting takes a
-shallow snapshot before calling its key function. For portable programs,
-use strings for dictionary and grouping keys and finite immutable scalars
-for set membership and uniqueness. `length`, `size` and typed list `push` are
-available as builtins. Dictionary fields can be read with dot notation.
+shallow snapshot before calling its key function. Both hosts accept the same
+portable immutable keys for dictionary construction, grouping, copies and
+merges. The builtins include `length`, `size` and typed list `push`. Dot
+notation reads string fields. Use subscripts for other keys.
 
 The collections namespace also provides `tuple`, `bytes`, `to_list`,
 `encode_utf8` and `decode_utf8` on both hosts. A tuple copies the outer
@@ -2954,6 +3092,10 @@ and bytes support the same operation.
 
 Both hosts check repeat counts against the host's signed index range and
 limit the result to 1,000,000 items or UTF-16 code units before allocation.
+Repetition, concatenation, reservoir combination and slices share a run-wide
+[sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
+Use `--max-total-sequence-units` to set it. Exhaustion stops the run before
+the next result is copied.
 Node also caps tuple and bytes construction at 1,000,000 items. Copying and
 codec work consume the Node execution step budget.
 
@@ -3011,7 +3153,7 @@ They evaluate both operands, once, from left to right.
 Collection copies are shallow. Nested mutable values stay shared and retain
 their existing contracts. Each copied item consumes an execution step, including
 an entry that replaces an earlier key. A mixed pair or unsupported dynamic
-operand raises a type error. Node's portable dictionary keys are strings.
+operand raises a type error. Equal keys retain their first representation.
 
 ```thirsty
 drink defaults = {"timeout": 2, "retries": 1}
@@ -3986,7 +4128,7 @@ collections preserve the checked declaration identity of their elements.
 An immutable, checked constructor alias can appear in a field or
 collection type. Mutable constructor variables remain callable.
 Struct fields support scalar types, nominal types, and the governed Node
-list and string-keyed dictionary contracts. Select individual fields
+list and dictionary contracts. Select individual fields
 for portable output or JSON.
 
 ### Binary integer fields
@@ -4376,13 +4518,13 @@ Use `thirsty build app.thirsty --target js --policy policy.tarl`, then
 `thirsty run-js app.js --policy policy.tarl --authority reader`. The installed host
 compares the source and policy against the artifact before launching Node. Each
 output uses the TARL broker under the host-provided subject. Governed Node supports
-insertion-ordered dictionaries with string keys and recursive collection types such
-as `Dict[String, Reservoir[Int]]` and `Dict[String, Dict[String, Int]]`. Binding a
+insertion-ordered dictionaries with immutable keys and recursive types such
+as `Dict[Int, Reservoir[Int]]` and `Dict[String, Dict[Bytes, Int]]`. Binding a
 collection installs its writable type constraints throughout the contained values,
 including aliases reached through arguments or returns. Invalid values leave the
 target and its attached constraints intact. List indices retain the reference rules
 for negative offsets and bounds. Dictionaries reject duplicate literal keys,
-non-string keys and reads of missing entries. Other container annotations and
+mutable keys and reads of missing entries. Other container annotations and
 unmodeled effects are rejected at build time. Rebuild existing governed Node
 artifacts after upgrading the compiler so their runtime matches the installed
 launcher. To preserve intentional output from a program that relied on

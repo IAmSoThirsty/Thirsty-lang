@@ -17,7 +17,7 @@ from utf.tarl.context import (
     compose_context_layers,
     prepare_context,
 )
-from utf.thirsty_lang.enum_values import EnumValue
+from utf.thirsty_lang.enum_values import EnumValue, GuestEnum
 from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
@@ -142,6 +142,37 @@ class NativeValueRegistry:
                 and self._entries.get(id(key)) is identity
                 and identity.registry is self
             )
+
+
+def is_registered_enum_member(value: object) -> bool:
+    """Accept only declared guest members. Payloads are identity keys, never traversed."""
+    if type(value) is EnumValue:
+        identity = value.native_identity
+        if (
+            type(identity) is not _NativeIdentity
+            or identity.kind != "enum_payload"
+            or not identity.registry.contains(identity, value.layout)
+            or type(value.variant) is not str
+            or type(value.items) is not tuple
+        ):
+            return False
+        fields = value.layout.fields.get(value.variant)
+        return fields is not None and len(fields) == len(value.items)
+    kind = type(value)
+    if not issubclass(kind, GuestEnum):
+        return False
+    registration = type.__getattribute__(kind, "__dict__").get(
+        "_thirsty_native_identity"
+    )
+    if (
+        type(registration) is not _NativeIdentity
+        or registration.kind != "enum"
+        or not registration.registry.contains(registration, kind)
+    ):
+        return False
+    variant = object.__getattribute__(value, "_name_")
+    members = type.__getattribute__(kind, "_member_map_")
+    return type(variant) is str and members.get(variant) is value
 
 
 @dataclass(frozen=True)

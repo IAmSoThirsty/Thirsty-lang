@@ -28,6 +28,9 @@ class ExecutionError(RuntimeError):
 FILE_INPUT_LIMIT_ERROR = "file input byte limit exceeded"
 FILE_OUTPUT_LIMIT_ERROR = "file output byte limit exceeded"
 INTEGER_BIT_LIMIT_ERROR = "integer arithmetic bit limit exceeded"
+TOTAL_COMPREHENSION_LIMIT_ERROR = "total comprehension entry limit exceeded"
+TOTAL_SEQUENCE_LIMIT_ERROR = "total sequence result limit exceeded"
+DEFAULT_MAX_TOTAL_SEQUENCE_UNITS = 16_777_216
 DEFAULT_MAX_INTEGER_BITS = 65_536
 MAX_INTEGER_BITS = 1_000_000
 INTEGER_BITS_ENV = "THIRSTY_JS_MAX_INTEGER_BITS"
@@ -69,6 +72,8 @@ class ExecutionLimits:
     max_network_operations: int = DEFAULT_MAX_NETWORK_OPERATIONS
     max_network_input_bytes: int = DEFAULT_MAX_NETWORK_INPUT_BYTES
     max_integer_bits: int = DEFAULT_MAX_INTEGER_BITS
+    max_total_comprehension_entries: int = MAX_SEQUENCE_RESULT_UNITS
+    max_total_sequence_units: int = DEFAULT_MAX_TOTAL_SEQUENCE_UNITS
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
@@ -82,6 +87,8 @@ class ExecutionLimits:
             "max_file_output_bytes",
             "max_network_operations",
             "max_network_input_bytes",
+            "max_total_comprehension_entries",
+            "max_total_sequence_units",
         ):
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value < 2**63:
@@ -121,6 +128,10 @@ class _ExecutionRun:
         self.file_output_bytes = 0
         self.source_imports = SourceImportBudget()
         self.max_comprehension_entries = MAX_SEQUENCE_RESULT_UNITS
+        self.max_total_comprehension_entries: int | None = None
+        self.comprehension_entries = 0
+        self.sequence_units = 0
+        self.max_total_sequence_units: int | None = None
         self.max_integer_bits = MAX_INTEGER_BITS
         self.max_steps: int | None = None
         self.max_call_depth: int | None = None
@@ -202,6 +213,14 @@ class _ExecutionRun:
                 self.max_comprehension_entries = min(
                     self.max_comprehension_entries, limits.max_comprehension_entries
                 )
+                total_limit = limits.max_total_comprehension_entries
+                if self.max_total_comprehension_entries is not None:
+                    total_limit = min(total_limit, self.max_total_comprehension_entries)
+                self.max_total_comprehension_entries = total_limit
+                sequence_limit = limits.max_total_sequence_units
+                if self.max_total_sequence_units is not None:
+                    sequence_limit = min(sequence_limit, self.max_total_sequence_units)
+                self.max_total_sequence_units = sequence_limit
                 self.max_integer_bits = min(self.max_integer_bits, limits.max_integer_bits)
                 if self.network_budget is None:
                     self.network_budget = NetworkBudget(
@@ -236,6 +255,17 @@ class _ExecutionRun:
                 ):
                     self.reason = "stdin byte limit exceeded"
                 elif (
+                    self.max_total_comprehension_entries is not None
+                    and self.comprehension_entries
+                    > self.max_total_comprehension_entries
+                ):
+                    self.reason = TOTAL_COMPREHENSION_LIMIT_ERROR
+                elif (
+                    self.max_total_sequence_units is not None
+                    and self.sequence_units > self.max_total_sequence_units
+                ):
+                    self.reason = TOTAL_SEQUENCE_LIMIT_ERROR
+                elif (
                     self.max_file_output_bytes is not None
                     and self.file_output_bytes > self.max_file_output_bytes
                 ):
@@ -246,6 +276,18 @@ class _ExecutionRun:
                 ):
                     self.reason = FILE_INPUT_LIMIT_ERROR
             self.check()
+
+    def reserve_comprehension_entry(self, count: int) -> None:
+        with _STATE_LOCK:
+            self.check()
+            if count >= self.max_comprehension_entries:
+                raise ValueError("Comprehension result limit exceeded")
+            assert self.max_total_comprehension_entries is not None
+            if self.comprehension_entries >= self.max_total_comprehension_entries:
+                self.stop(TOTAL_COMPREHENSION_LIMIT_ERROR)
+                self.check()
+            # Reserve before guest code can reenter or abandon this projection.
+            self.comprehension_entries += 1
 
     def check_stdout(self, size: int, *, reserve: bool = False) -> None:
         with _STATE_LOCK:
@@ -325,6 +367,22 @@ def checkpoint_execution(*, step: bool = False) -> None:
     run = _CURRENT_RUN.get()
     if run is not None:
         run.check(step=step)
+
+
+def charge_sequence_result(units: int) -> None:
+    """Reserve the full native result before copying, even on immutable reuse."""
+    if type(units) is not int or units < 0:
+        raise ValueError("Sequence result size must be a nonnegative Int")
+    run = _CURRENT_RUN.get()
+    if run is None:
+        return
+    with _STATE_LOCK:
+        run.check()
+        assert run.max_total_sequence_units is not None
+        if units > run.max_total_sequence_units - run.sequence_units:
+            run.stop(TOTAL_SEQUENCE_LIMIT_ERROR)
+            run.check()
+        run.sequence_units += units
 
 
 def check_integer_arithmetic(
@@ -472,14 +530,11 @@ class ExecutionDomain:
                 run.check_stdout(len(record.encode("utf-8")), reserve=True)
 
     def check_comprehension_entry(self, count: int) -> None:
-        """Refuse another result before evaluating its projection."""
+        """Check local capacity and reserve one projection inside a live run."""
         run = _CURRENT_RUN.get()
-        limit = (
-            self.limits.max_comprehension_entries
-            if run is None
-            else run.max_comprehension_entries
-        )
-        if count >= limit:
+        if run is not None:
+            run.reserve_comprehension_entry(count)
+        elif count >= self.limits.max_comprehension_entries:
             raise ValueError("Comprehension result limit exceeded")
 
     def stdin_remaining(self) -> int:

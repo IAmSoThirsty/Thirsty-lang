@@ -14,13 +14,16 @@ import hashlib
 import html
 import os
 import re
+import stat
 import sys
+import tempfile
 import textwrap
 import tomllib
 from collections.abc import Iterable
 from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import quote
 
 try:
@@ -463,7 +466,9 @@ class InvariantCanvas(canvas.Canvas):
 
 
 class CanonicalDocTemplate(BaseDocTemplate):
-    def __init__(self, filename: str, config: ManualConfig, digest: str) -> None:
+    def __init__(
+        self, filename: str | BinaryIO, config: ManualConfig, digest: str
+    ) -> None:
         self.config = config
         self.source_digest = digest
         self.current_heading = "Canonical Reference"
@@ -1268,11 +1273,6 @@ def colophon_story(
 
 def build_pdf(config: ManualConfig, output: Path | None = None) -> tuple[Path, str]:
     output = (output or config.output).resolve()
-    try:
-        output.relative_to(ROOT)
-    except ValueError:
-        # Explicit validator/determinism temp outputs are allowed outside ROOT.
-        pass
     output.parent.mkdir(parents=True, exist_ok=True)
     os.environ["SOURCE_DATE_EPOCH"] = str(config.source_date_epoch)
     rl_config.invariant = 1
@@ -1286,7 +1286,6 @@ def build_pdf(config: ManualConfig, output: Path | None = None) -> tuple[Path, s
     for number, document in enumerate(config.documents, start=1):
         story.extend(renderer.render_document(document, number))
     story.extend(colophon_story(renderer, config, digest, entries, styles))
-    doc = CanonicalDocTemplate(str(output), config, digest)
     metadata = {
         "title": f"{config.title} - v{config.software_version}",
         "author": config.publisher,
@@ -1297,7 +1296,23 @@ def build_pdf(config: ManualConfig, output: Path | None = None) -> tuple[Path, s
     def canvas_maker(*args, **kwargs):
         return InvariantCanvas(*args, metadata=metadata, **kwargs)
 
-    doc.multiBuild(story, canvasmaker=canvas_maker)
+    # Link resolution can still fail during the final serialization pass.
+    # Keep the stream under our control and close it before replacing on Windows.
+    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".utf-101-") as work:
+        candidate = Path(work) / "manual.pdf"
+        with candidate.open("xb") as stream:
+            doc = CanonicalDocTemplate(stream, config, digest)
+            doc.multiBuild(story, canvasmaker=canvas_maker)
+        try:
+            previous = output.stat()
+        except FileNotFoundError:
+            pass
+        else:
+            if not stat.S_ISREG(previous.st_mode):
+                raise OSError(f"manual destination is not a regular file: {output}")
+            if os.name == "posix":
+                candidate.chmod(previous.st_mode & 0o777)
+        candidate.replace(output)
     return output, digest
 
 

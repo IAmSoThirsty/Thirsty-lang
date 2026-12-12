@@ -9,6 +9,7 @@ from utf.thirsty_lang.typesys import (
     QuenchedType,
     ReservoirType,
     ResultType,
+    SetType,
     Type,
 )
 
@@ -102,6 +103,13 @@ class ReservoirComprehensionInstruction:
 
 
 @dataclass(frozen=True, slots=True)
+class SetComprehensionInstruction:
+    clauses: tuple[ComprehensionClauseInstruction, ...]
+    projection: Expr
+    result_type: SetType
+
+
+@dataclass(frozen=True, slots=True)
 class DictComprehensionInstruction:
     clauses: tuple[ComprehensionClauseInstruction, ...]
     key: Expr
@@ -183,6 +191,7 @@ ExpressionInstruction = (
     | IndexInstruction
     | SliceInstruction
     | ReservoirComprehensionInstruction
+    | SetComprehensionInstruction
     | DictComprehensionInstruction
     | ReservoirLiteralInstruction
     | DictLiteralInstruction
