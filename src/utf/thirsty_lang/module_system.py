@@ -981,7 +981,10 @@ class _OrderedSet:
     def __init__(self, values):
         ordered: dict[Any, None] = {}
         for value in values:
+            checkpoint_execution(step=True)
             _hashable_guest(value)
+            if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS and value not in ordered:
+                raise ValueError("Sequence resource limit exceeded")
             ordered[value] = None
         self.__values = tuple(ordered)
         self.__members = frozenset(ordered)
@@ -1015,6 +1018,7 @@ def _make_collections_module() -> dict:
     import builtins
     import math
     from functools import reduce as _reduce
+    from itertools import chain
 
     no_initial = object()
 
@@ -1148,15 +1152,21 @@ def _make_collections_module() -> dict:
 
     def set_union(left, right) -> _OrderedSet:
         set_pair(left, right)
-        return _OrderedSet((*left, *right))
+        return _OrderedSet(chain(left, right))
+
+    def select_members(left, right, *, shared: bool):
+        for value in left:
+            checkpoint_execution(step=True)
+            if (value in right) == shared:
+                yield value
 
     def set_intersection(left, right) -> _OrderedSet:
         set_pair(left, right)
-        return _OrderedSet(value for value in left if value in right)
+        return _OrderedSet(select_members(left, right, shared=True))
 
     def set_difference(left, right) -> _OrderedSet:
         set_pair(left, right)
-        return _OrderedSet(value for value in left if value not in right)
+        return _OrderedSet(select_members(left, right, shared=False))
 
     def make_bytes(value=()) -> bytes:
         items = sequence(value)

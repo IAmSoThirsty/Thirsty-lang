@@ -357,6 +357,31 @@ function __transform(fn, values, collect) {
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
+function __distinct(values, loc) {
+  const first = new Map();
+  for (const item of values) {
+    __step(loc);
+    const key = __setKey(item);
+    if (first.has(key)) continue;
+    if (first.size >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+    first.set(key, item);
+  }
+  return first;
+}
+function __setOperation(left, right, op) {
+  if (!(left instanceof Set) || !(right instanceof Set)) throw new TypeError('Set operations require ordered set values');
+  if (op === 'union') {
+    function* joined() { yield* left; yield* right; }
+    return new Set(__distinct(joined(), op).values());
+  }
+  const members = __distinct(right, op);
+  const result = new Set();
+  for (const item of left) {
+    __step(op);
+    if (members.has(__setKey(item)) === (op === 'intersection')) result.add(item);
+  }
+  return result;
+}
 function __mergeMaps(source, additions, overwrite) {
   if (typeof overwrite !== 'boolean') throw new TypeError('overwrite must be a Bool');
   const result = new Map();
@@ -399,15 +424,11 @@ function __collections() {
       }
       return result;
     }, 0, 1)],
-    ['set', __stdlibFunction((values = []) => {
-      const first = new Map();
-      for (const item of __sequence(values)) {
-        __step('set');
-        const key = __setKey(item);
-        if (!first.has(key)) first.set(key, item);
-      }
-      return new Set(first.values());
-    }, 0, 1)],
+    ['set', __stdlibFunction((values = []) => new Set(__distinct(__sequence(values), 'set').values()), 0, 1)],
+    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique').values()), 1)],
+    ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
+    ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],
+    ['set_difference', __stdlibFunction((left, right) => __setOperation(left, right, 'difference'), 2)],
     ['map', __stdlibFunction((fn, values) => {
       const result = [];
       __transform(fn, values, value => result.push(value));

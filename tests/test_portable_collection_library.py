@@ -29,3 +29,27 @@ pour results == [
 ]
 """
     run_both(tmp_path, *compile_program(tmp_path, program), output="True\n")
+
+
+def test_ordered_set_operations_keep_first_representatives(tmp_path):
+    program = IMPORT + """drink left = c.set([3, true, 1, 2, 1.0, 3])
+drink right = c.set([1.0, 4, 3, false])
+drink union = c.to_list(c.set_union(left, right))
+drink shared = c.to_list(c.set_intersection(left, right))
+drink only = c.to_list(c.set_difference(left, right))
+drink distinct = c.unique(c.tuple([1.0, true, 2, 1, 2]))
+pour [union, shared, only, distinct]
+pour c.kind(shared[1])
+pour c.kind(distinct[0])
+pour c.to_list(c.set_union(c.set(), left))
+spillage { c.set_difference(left, [1]) } error { pour "operand" }
+spillage { c.unique([[1]]) } error { pour "mutable" }
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output=(
+            "[[3, True, 2, 4, False], [3, True], [2], [1.0, 2]]\n"
+            "bool\nfloat\n[3, True, 2]\noperand\nmutable\n"
+        ),
+    )
