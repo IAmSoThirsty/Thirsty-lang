@@ -406,12 +406,12 @@ def main():
     )
 
     contain_parser = subparsers.add_parser(
-        "contain", help="Apply Windows process limits to a run or run-js command",
+        "contain", help="Apply OS process limits to a run or run-js command",
         allow_abbrev=False,
     )
     contain_parser.add_argument(
         "--memory-bytes", type=int, metavar="BYTES",
-        help="Maximum committed memory across the process tree",
+        help="Maximum memory charged to the supervised process group",
     )
     contain_parser.add_argument(
         "--wall-seconds", type=float, metavar="SECONDS",

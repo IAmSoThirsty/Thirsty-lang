@@ -77,6 +77,37 @@ inside the job performs its usual policy, authority, audit and artifact
 checks. [Windows Job Object limits](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
 [Windows nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)
 
+## Linux process containment
+
+On Linux, the same two `thirsty contain` commands work with systemd 254 or
+later and a running user manager under `/run/user/<uid>`. The host needs a
+unified cgroup v2 hierarchy, unprivileged user namespaces, and the cgroup
+memory controller when using `--memory-bytes`. The service's user namespace
+can restrict access granted through supplementary groups.
+
+The launcher starts a transient service with read-only cgroup controls. It
+checks those controls before executing the child CLI. The memory ceiling
+applies to memory charged to the service's cgroup, including the bootstrap,
+the language host, and descendants. With a memory limit, swap is disabled for
+the service and a cgroup out-of-memory kill stops the entire group. Start-up
+can fail when a budget cannot accommodate the bootstrap and language host.
+
+Standard streams, working directory, arguments, and the caller's environment
+carry through to the child CLI. A local socket authenticates the supervisor
+and the service's main process before sending the arguments and environment.
+The service definition contains the bootstrap identity. On normal exit,
+interruption, or loss of the supervisor connection, systemd retires the
+service and its remaining descendants, including children that started a new
+session. The wall deadline includes service startup and language validation.
+A completed program returns its exit status. Expiry returns 124 and operator
+interruption returns 130. Both launch paths use the ordinary policy,
+authority, audit, and artifact checks.
+
+The resource boundary covers members of the service cgroup. Effects that an
+authorized operation delegates to a separate service are subject to that
+service's own limits. See the [systemd execution controls](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+and [systemd resource controls](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+
 ## Cumulative stdout budget
 
 Both hosts give ordinary runs 1,048,576 bytes of guest stdout by default.
@@ -631,10 +662,10 @@ second module header also requires a cleared session.
 
 ## Concrete boundaries still requiring work
 
-- Frontend and import limits bound source acquisition. Windows operators can
-  supervise CLI runs with a job-level memory ceiling and wall deadline.
-  Equivalent OS containment on other platforms and interruption of
-  blocking file reads within an embedded interpreter remain open.
+- Frontend and import limits bound source acquisition. Windows and Linux
+  operators can supervise CLI runs with a group-wide memory ceiling and wall
+  deadline. OS containment on macOS and platforms without either backend and
+  interruption of blocking file reads in an embedded interpreter remain open.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.

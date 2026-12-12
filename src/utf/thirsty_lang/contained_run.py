@@ -22,13 +22,11 @@ def run_contained(
     memory_bytes: int | None,
     wall_seconds: float | None,
 ) -> int:
-    """Apply an outer Windows job to an ordinary CLI entry point."""
+    """Apply an operating-system resource boundary to an ordinary CLI run."""
     if not arguments or arguments[0] not in {"run", "run-js"}:
         raise ValueError("contain requires a run or run-js command")
     if memory_bytes is None and wall_seconds is None:
         raise ValueError("Choose --memory-bytes, --wall-seconds, or both")
-    if sys.platform != "win32":
-        raise OSError("OS containment requires Windows 10 or Windows Server 2016 or later")
     if memory_bytes is not None:
         if type(memory_bytes) is not int or not mmap.PAGESIZE <= memory_bytes <= c.c_size_t(-1).value:
             raise ValueError("--memory-bytes must fit SIZE_T and be at least one system page")
@@ -39,7 +37,16 @@ def run_contained(
     command = [
         sys.executable, "-I", "-B", "-u", "-X", "utf8", "-m", "utf.thirsty_lang.cli", *arguments,
     ]
-    return _run_windows_job(command, memory_bytes=memory_bytes, deadline=deadline)
+    if sys.platform == "win32":
+        return _run_windows_job(command, memory_bytes=memory_bytes, deadline=deadline)
+    if sys.platform == "linux":
+        from utf._contained_linux import LinuxContainmentDeadline, run_linux_contained
+
+        try:
+            return run_linux_contained(command, memory_bytes=memory_bytes, deadline=deadline)
+        except LinuxContainmentDeadline as error:
+            raise ProcessDeadlineExceeded(str(error)) from error
+    raise OSError("OS containment requires Windows or a Linux systemd user service")
 
 
 if sys.platform == "win32":
