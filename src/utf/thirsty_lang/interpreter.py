@@ -2377,6 +2377,7 @@ class Interpreter:
             "quenched",
             "result",
             "tuple",
+            "set",
             "unfold",
             "task",
             "callable",

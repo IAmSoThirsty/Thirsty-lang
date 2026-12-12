@@ -36,6 +36,7 @@ from utf.thirsty_lang.typesys import (
     RangeType,
     ReservoirType,
     ResultType,
+    SetType,
     StringType,
     StructType,
     TaskType,
@@ -68,6 +69,8 @@ def _refine(old: Type, new: Type) -> Type:
         return ReservoirType(_refine(old.inner_type, new.inner_type))
     if isinstance(old, QuenchedType) and isinstance(new, QuenchedType):
         return QuenchedType(_refine(old.inner_type, new.inner_type))
+    if isinstance(old, SetType) and isinstance(new, SetType):
+        return SetType(_refine(old.item_type, new.item_type))
     if isinstance(old, TupleType) and isinstance(new, TupleType):
         if type(old) is TupleType and type(new) is TupleType:
             return TupleType(_refine(old.item_type, new.item_type))
@@ -277,6 +280,15 @@ class MutableContracts:
                     raise TypeError(f"typed value requires {expected}")
                 payload_type = expected.ok_type if value.is_ok else expected.err_type
                 visit(value.payload, payload_type, depth + 1)
+                return
+            if isinstance(expected, SetType):
+                from utf.thirsty_lang.module_system import _OrderedSet
+
+                if type(value) is not _OrderedSet:
+                    raise TypeError(f"typed value requires {expected}")
+                if not isinstance(expected.item_type, AnyType):
+                    for member in value:
+                        visit(member, expected.item_type, depth + 1)
                 return
             if isinstance(expected, TupleType):
                 if type(value) is not tuple:

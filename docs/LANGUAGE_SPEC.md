@@ -321,6 +321,20 @@ Indexing and iteration produce `T`. Slicing and repetition preserve
 even through an `Any` alias. Tuple element types are covariant and existing
 writable collection types inside tuples retain their invariance.
 
+### Immutable ordered set contracts
+
+`Set[T]` describes an ordered set produced by `thirst::collections`. A bare
+`Set` means `Set[Any]`. Iteration and comprehensions yield `T` in first
+occurrence order. Set equality and dictionary key lookup use membership.
+Set members must satisfy the portable collection key rules. Duplicate removal
+precedes validation of the retained members against `T`.
+
+Set element types are covariant. Writable containers of sets remain
+invariant. A checked binding validates the set kind and its members before
+publishing any alias constraints. Sets support neither positional indexing
+nor slicing. The string-key and value restrictions on JSON and governed
+calls still apply.
+
 ### Callable and iteration contracts (M3.4)
 
 Known callable assignment requires equal arity, contravariant parameters, and

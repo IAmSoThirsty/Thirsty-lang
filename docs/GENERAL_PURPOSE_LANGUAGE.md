@@ -136,10 +136,10 @@ pour labels[c.tuple([7, "read"])]
 This prints `ready` and `3` on separate lines. The second lookup creates
 a fresh tuple with the same contents. Both hosts compare tuple keys by
 position, bytes by content and ordered sets by membership. Use `Dict[Any, T]`
-for mixed keys or nested sets. An annotated dictionary checks existing
-keys and values together, then enforces both constraints on later writes
-through every alias. A Boolean cannot replace an integer key in a
-`Dict[Int, T]`, even where the two keys would compare equal.
+for mixed keys or `Dict[Set[Int], T]` for sets of integers. An annotated
+dictionary checks existing keys and values together, then enforces both
+constraints on later writes through every alias. A Boolean cannot replace
+an integer key in a `Dict[Int, T]`, even where the keys compare equal.
 
 ```thirsty
 import "thirst::collections" as c
@@ -498,18 +498,19 @@ nonleading `self` is still an ordinary parameter; the actual receiver remains
 separately bound and included as `this`. Caller argument effects are not undone.
 
 For `refill (item in iterable)`, the checker resolves `iterable` in the enclosing
-scope before introducing `item`. Known `Reservoir[T]` elements have type `T`,
-`Dict[K, V]` elements are keys of type `K`, and string elements have type
-`String`. Nested and same-named nominal declarations retain their identity.
+scope before introducing `item`. A `Reservoir[T]`, `Tuple[T]` or `Set[T]`
+yields values of type `T`. A `Dict[K, V]` yields keys of type `K`. A string
+yields `String` elements. Nested and same-named nominal declarations retain
+their identity.
 The loop binding is immutable and local to each iteration. Unknown iterable or
 element types remain dynamic. A known noniterable reports E025 at its expression;
 an unresolved name keeps its original diagnostic without an extra E025.
 
 Runtime iteration evaluates the source once and uses its native iterator
 protocol without materializing it first. Lists, dictionary keys, strings,
-tuples, bytes, generators, and valid host `__getitem__` sequence objects follow
-that protocol. Invalid dynamic values now raise `TypeError` instead of silently
-skipping the body. Iteration order, per-iteration closure scope, early returns,
+tuples, sets, bytes, generators and valid host `__getitem__` sequence objects
+follow that protocol. Invalid dynamic values raise `TypeError` before the
+loop body runs. Iteration order, per-iteration closure scope, early returns,
 thrown values, iterator exceptions, cascades, and governance denials retain
 their execution behavior. Ordinary errors remain catchable by `spillage`;
 governance denials propagate.
@@ -967,6 +968,36 @@ raises a recoverable error. Slicing was added in the M3.1
 increment above. Iterator and generator syntax and complete static collection
 typing remain language milestones. Local development supports reservoir
 comprehensions, including filters and nested construction.
+
+### Typed ordered sets
+
+```thirsty
+import "thirst::collections" as c
+enum Role { Reader, Editor }
+drink team: Set[Role] = c.set([Role.Editor, Role.Reader, Role.Editor])
+drink labels: Dict[Set[Role], String] = {team: "staff"}
+for role in team { pour role }
+pour labels[c.set([Role.Reader, Role.Editor])]
+```
+
+The loop prints `Role.Editor` and `Role.Reader` in first occurrence order.
+The lookup prints `staff` because both sets have the same members. Indexing
+or slicing a set is invalid. Use `c.to_list(team)` for a positional copy.
+Use `c.set_union`, `c.set_intersection` and `c.set_difference` for set algebra.
+
+A `Set[T]` annotation checks the set and every retained member. The bare
+form `Set` accepts any ordered set. The collection functions return dynamic
+values, so use an annotation to give loop variables and comprehensions a
+known type. A list, tuple or dictionary fails the set check even if its
+contents match. Both hosts enforce member types through aliases of an
+enclosing dictionary or reservoir. The checker rejects mutable member types
+such as `Set[Reservoir[Int]]`, including through generic type aliases.
+Like `Tuple`, `Set` is now a built-in type name. If an older program used
+that name for a type alias or alias parameter, choose a different name.
+
+Numeric duplicates keep the first representative. The expression
+`c.set([true, 1])` satisfies `Set[Bool]` and fails `Set[Int]`. Use a list of
+serializable values to send set members across a JSON or policy boundary.
 
 ### Portable collection behavior
 

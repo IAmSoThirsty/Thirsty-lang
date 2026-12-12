@@ -2327,6 +2327,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.typesys import (
         BytesType,
         PositionalTupleType,
+        SetType,
         TaskType,
         TupleType,
         UnfoldType,
@@ -2488,6 +2489,7 @@ def _transpile_to_js(
             callables=callables,
             interfaces=interfaces,
             crypto=CRYPTO_MODULE in imported_paths,
+            set_contracts=SetType in runtime_features,
             tuple_contracts=TupleType in runtime_features,
             positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
@@ -2504,7 +2506,8 @@ def _transpile_to_js(
             type_tests=TypeTest in runtime_features,
             fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
-            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths) or generators,
+            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths)
+            or generators,
             typed_unfolds=UnfoldType in runtime_features,
             stream_operators=stream_operators,
             generators=generators,
@@ -2632,6 +2635,7 @@ def _emit_js_module(
         BytesType,
         FountainType,
         PositionalTupleType,
+        SetType,
         TaskType,
         TupleType,
         Type,
@@ -2921,7 +2925,9 @@ def _emit_js_module(
             elif isinstance(part, tuple):
                 if part[0] == "Unfold":
                     runtime_features.add(UnfoldType)
-                if part[0] == "Tuple":
+                if part[0] == "Set":
+                    runtime_features.add(SetType)
+                elif part[0] == "Tuple":
                     runtime_features.add(TupleType)
                 elif part[0] == "TupleShape":
                     runtime_features.add(PositionalTupleType)

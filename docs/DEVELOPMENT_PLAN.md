@@ -439,7 +439,9 @@ bounded traversal. Dictionary literals, comprehensions, updates and grouping
 now support the same portable immutable keys. Plain and payload enum
 values retain identity in dictionaries, tuples, sets and duplicate removal.
 Both hosts enforce key and value annotations through aliases. JSON and
-governed call projections continue to require string keys.
+governed call projections continue to require string keys. `Set[T]`
+annotations carry member types into iteration, comprehensions, callable
+signatures and dictionary keys on both hosts.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|

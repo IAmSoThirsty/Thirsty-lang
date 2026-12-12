@@ -189,6 +189,7 @@ from utf.thirsty_lang.typesys import (
     RangeType,
     ReservoirType,
     ResultType,
+    SetType,
     StringType,
     StructType,
     TaskJoinType,
@@ -1871,7 +1872,7 @@ class Checker:
             element_type = iterable_type.key_type
         elif isinstance(iterable_type, (RangeType, BytesType)):
             element_type = IntType()
-        elif isinstance(iterable_type, (TupleType, UnfoldType)):
+        elif isinstance(iterable_type, (SetType, TupleType, UnfoldType)):
             element_type = iterable_type.item_type
         elif isinstance(iterable_type, StringType):
             element_type = StringType()
@@ -2894,6 +2895,11 @@ class Checker:
             self._unsupported(
                 expr, "Use decimal.divide with an explicit scale and rounding mode"
             )
+            return ErrorType()
+        if (
+            isinstance(left_type, SetType) or isinstance(right_type, SetType)
+        ) and expr.op not in (TokenType.EQEQ, TokenType.NE):
+            self._unsupported(expr, "Set supports equality and inequality only")
             return ErrorType()
         # Comparison ops return Bool
         if expr.op in (

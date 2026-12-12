@@ -86,20 +86,17 @@ from utf.thirsty_lang.package_manager import content_integrity, runtime_integrit
 from utf.thirsty_lang.source_diagnostics import DebugSite
 from utf.thirsty_lang.typesys import (
     AnyType,
-    BoolType,
-    BytesType,
     DictType,
     EnumType,
-    FloatType,
     FountainType,
     FunctionType,
     InterfaceType,
-    IntType,
     PositionalTupleType,
     QuenchedType,
     RangeType,
     ReservoirType,
     ResultType,
+    SetType,
     StringType,
     StructType,
     TaskType,
@@ -107,12 +104,23 @@ from utf.thirsty_lang.typesys import (
     Type,
     UnfoldType,
     UnknownTypeName,
-    VoidType,
+    is_portable_key_type,
     type_from_name,
 )
 
 if TYPE_CHECKING:
     from utf.thirsty_lang.release_channel import ReleaseChannel
+
+_SET_CONTRACT = r"""    if (expected[0] === 'Set') {
+      if (!(value instanceof Set)) {
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }
+      if (expected[1] !== 'Any') {
+        for (const member of value) visit(member, expected[1], depth + 1);
+      }
+      return;
+    }
+"""
 
 _TUPLE_CONTRACT = r"""    if (expected[0] === 'Tuple') {
       const tuple = __immutableSequences.get(value);
@@ -375,22 +383,6 @@ def collection_contract(
             return type_from_name(canonical)
         return None
 
-    def portable_key(descriptor: Type) -> bool:
-        # Check before lowering. A nominal tag alone cannot distinguish an
-        # enum from a mutable struct, interface or fountain.
-        if isinstance(descriptor, TupleType):
-            return all(portable_key(item) for item in descriptor.type_args)
-        return type(descriptor) in (
-            AnyType,
-            BoolType,
-            BytesType,
-            EnumType,
-            FloatType,
-            IntType,
-            StringType,
-            VoidType,
-        )
-
     def encode(descriptor: Type) -> _CollectionContract | str:
         if isinstance(descriptor, FunctionType):
             return cast(
@@ -424,6 +416,10 @@ def collection_contract(
             return cast(
                 _CollectionContract, ("TupleShape", *map(encode, descriptor.type_args))
             )
+        if isinstance(descriptor, SetType):
+            if not is_portable_key_type(descriptor.item_type):
+                raise ValueError(unsupported)
+            return ("Set", encode(descriptor.item_type))
         if isinstance(descriptor, TupleType):
             return ("Tuple", encode(descriptor.item_type))
         if isinstance(descriptor, ReservoirType):
@@ -436,7 +432,7 @@ def collection_contract(
             value = encode(descriptor.value_type)
             if isinstance(descriptor.key_type, StringType):
                 return ("Dict", value)
-            if not portable_key(descriptor.key_type):
+            if not is_portable_key_type(descriptor.key_type):
                 raise ValueError(unsupported)
             return ("Dict", value, encode(descriptor.key_type))
         name = str(descriptor)
@@ -608,6 +604,7 @@ def host_prelude(
     bytes_contracts: bool = False,
     file_chunks: bool = False,
     file_lines: bool = False,
+    set_contracts: bool = False,
     tuple_contracts: bool = False,
     positional_tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
@@ -814,6 +811,7 @@ def host_prelude(
             "/*__GENERATOR_ITEM_CHECK__*/",
             GENERATOR_ITEM_CHECK if typed_unfolds else "",
         )
+        .replace("/*__SET_CONTRACT__*/", _SET_CONTRACT if set_contracts else "")
         .replace("/*__TUPLE_CONTRACT__*/", _TUPLE_CONTRACT if tuple_contracts else "")
         .replace("/*__UNFOLD_CONTRACT__*/", UNFOLD_CONTRACT if typed_unfolds else "")
         .replace(
@@ -842,7 +840,11 @@ def host_prelude(
         + (js_timezone.RUNTIME if timezones else "")
         + (js_url.RUNTIME if urls else "")
         + (js_dns.RUNTIME if dns else "")
-        + (js_tasks.task_runtime(task_operations) if async_dns or async_https or task_operations else "")
+        + (
+            js_tasks.task_runtime(task_operations)
+            if async_dns or async_https or task_operations
+            else ""
+        )
         + (js_tasks.operations_runtime(callables) if task_operations else "")
         + (js_async_dns.RUNTIME if async_dns else "")
         + (js_async_https.RUNTIME if async_https else "")
@@ -860,7 +862,8 @@ def host_prelude(
         + (_INTERFACE_RUNTIME if interfaces else "")
         + (
             UNFOLD_RUNTIME.replace(
-                "/*__STREAM_OPERATORS__*/", STREAM_OPERATOR_EXPORTS if stream_operators else ""
+                "/*__STREAM_OPERATORS__*/",
+                STREAM_OPERATOR_EXPORTS if stream_operators else "",
             )
             if unfolds
             else ""
@@ -1406,7 +1409,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*//*__TASK_CONTRACT__*/    const list = expected[0] === 'Reservoir';
+/*__SET_CONTRACT__*//*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*//*__TASK_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }

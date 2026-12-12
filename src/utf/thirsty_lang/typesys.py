@@ -105,6 +105,17 @@ class ReservoirType(GenericType):
         return self.type_args[0] if self.type_args else AnyType()
 
 
+class SetType(GenericType):
+    """An immutable ordered set whose iteration yields the declared item type."""
+
+    def __init__(self, item_type: Type):
+        super().__init__(base_type="Set", type_args=[item_type])
+
+    @property
+    def item_type(self) -> Type:
+        return self.type_args[0]
+
+
 class TupleType(GenericType):
     """An immutable, variable-length sequence with a covariant element type."""
 
@@ -396,6 +407,7 @@ _GENERIC_ARITIES = {
     "quenched": 1,
     "reservoir": 1,
     "tuple": 1,
+    "set": 1,
     "task": 1,
     "dict": 2,
     "result": 2,
@@ -422,6 +434,8 @@ def _generic_type(base: str, arguments: list[Type]) -> GenericType:
         return ReservoirType(args[0])
     if base_lower == "tuple":
         return TupleType(args[0])
+    if base_lower == "set":
+        return SetType(args[0])
     if base_lower == "task":
         return TaskType(args[0])
     if base_lower == "dict":
@@ -429,6 +443,38 @@ def _generic_type(base: str, arguments: list[Type]) -> GenericType:
     if base_lower == "result":
         return ResultType(args[0], args[1])
     return GovernedType(args[0])
+
+
+def is_portable_key_type(descriptor: Type, *, template: bool = False) -> bool:
+    """Use resolved types while enums are still distinct from mutable nominals."""
+    if isinstance(descriptor, (SetType, TupleType)):
+        return all(
+            is_portable_key_type(item, template=template)
+            for item in descriptor.type_args
+        )
+    if template and isinstance(descriptor, TypeVariable):
+        return True
+    return type(descriptor) in (
+        AnyType,
+        BoolType,
+        BytesType,
+        EnumType,
+        FloatType,
+        IntType,
+        StringType,
+        VoidType,
+    )
+
+
+def _annotated_generic(base: str, arguments: list[Type]) -> GenericType:
+    # Check both the alias template and each instantiation. Internal joins
+    # may contain alternatives that cannot appear in a source annotation.
+    result = _generic_type(base, arguments)
+    if isinstance(result, SetType) and not is_portable_key_type(
+        result.item_type, template=True
+    ):
+        raise ValueError("Set members must be immutable collection keys")
+    return result
 
 
 def _type_arguments(name: str, opening: int) -> list[str]:
@@ -501,7 +547,7 @@ class TypeAlias:
             if isinstance(current, TypeVariable):
                 return substitutions[current.name]
             if isinstance(current, GenericType):
-                return _generic_type(
+                return _annotated_generic(
                     current.base_type, [substitute(arg) for arg in current.type_args]
                 )
             if isinstance(current, FunctionType):
@@ -601,7 +647,7 @@ def type_from_name(
                 return FunctionType(parameters, result)
             if require_known and base.lower() not in _GENERIC_ARITIES:
                 raise UnknownTypeName(base, generic=True)
-            return _generic_type(base, [parse(arg) for arg in arguments])
+            return _annotated_generic(base, [parse(arg) for arg in arguments])
         if resolver is not None:
             resolved = resolver(base)
             if resolved is not None:
