@@ -430,6 +430,12 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+The [permission report](GENERAL_PURPOSE_LANGUAGE.md#permission-report) covers
+M5 and M7 with schema-checked input, ordered set comparison, dictionary
+updates and a policy restricted to two imports and console I/O. The reference
+and governed Node hosts expose the same 26 collection functions. The portable
+key and member domains remain narrower on Node.
+
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |

@@ -1,0 +1,22 @@
+module permission_report: core
+
+// Compare supplied labels. This program neither grants nor exercises them.
+import "thirst::collections" as c
+import "thirst::json" as json
+
+glass summarize(data) effects [] {
+    drink declared = c.set(data.declared)
+    drink observed = c.set(data.observed)
+    drink extra = c.set_difference(observed, declared)
+    drink unused = c.set_difference(declared, observed)
+    drink used = c.set_intersection(declared, observed)
+    drink counts = {"events": length(data.observed), "distinct": length(observed)}
+    drink groups = {"used": c.to_list(used), "unused": c.to_list(unused)}
+    return c.with_item(c.merge(counts, groups), "undeclared", c.to_list(extra))
+}
+
+drink schema = '{"$defs":{"labels":{"type":"array","maxItems":256,"items":{"type":"string","minLength":1,"maxLength":128}}},"type":"object","required":["declared","observed"],"additionalProperties":false,"properties":{"declared":{"$ref":"#/$defs/labels"},"observed":{"$ref":"#/$defs/labels"}}}'
+drink mut line: String
+sip line
+drink data = json.parse_checked(line, schema)
+pour json.stringify(summarize(data))
