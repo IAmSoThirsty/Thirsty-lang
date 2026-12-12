@@ -370,6 +370,21 @@ def collection_contract(
             return type_from_name(canonical)
         return None
 
+    def portable_key(contract: _CollectionContract | str) -> bool:
+        if isinstance(contract, str):
+            return contract in {
+                "Any",
+                "Bool",
+                "Int",
+                "Float",
+                "String",
+                "Bytes",
+                "Void",
+            }
+        return contract[0] in {"Tuple", "TupleShape"} and all(
+            portable_key(element) for element in contract[1:]
+        )
+
     def encode(descriptor: Type) -> _CollectionContract | str:
         if isinstance(descriptor, FunctionType):
             return cast(
@@ -411,10 +426,14 @@ def collection_contract(
             return ("Quenched", encode(descriptor.inner_type))
         if isinstance(descriptor, ResultType):
             return ("Result", encode(descriptor.ok_type), encode(descriptor.err_type))
-        if isinstance(descriptor, DictType) and isinstance(
-            descriptor.key_type, StringType
-        ):
-            return ("Dict", encode(descriptor.value_type))
+        if isinstance(descriptor, DictType):
+            value = encode(descriptor.value_type)
+            if isinstance(descriptor.key_type, StringType):
+                return ("Dict", value)
+            key = encode(descriptor.key_type)
+            if not portable_key(key):
+                raise ValueError(unsupported)
+            return ("Dict", value, key)
         name = str(descriptor)
         if name in _SCALARS:
             return name
@@ -504,7 +523,7 @@ function __combine(operator, left, right, loc) {
     return operator === '^' ? left && right : left || right;
   }
   if (left instanceof Map && right instanceof Map) {
-    const merged = new Map();
+    const merged = new __GuestDictionary();
     for (const operand of [left, right]) {
       for (const [key, value] of operand) {
         __step(loc);
@@ -1340,7 +1359,7 @@ function __matches(value, type) {
   const [kind, member] = contract;
 /*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*//*__TASK_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
   if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
-  const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
+  const prefix = kind === 'Dict' ? 'Dict[' + __contractName(contract[2] ?? 'String') + ', ' : kind + '[';
   return prefix + __contractName(member) + ']';
 }
 function __refine(previous, required, loc) {
@@ -1348,6 +1367,11 @@ function __refine(previous, required, loc) {
   if (required === 'Any' || previous === required) return previous;
 /*__UNFOLD_REFINEMENT__*//*__CALLABLE_REFINEMENT__*//*__POSITIONAL_TUPLE_REFINE__*/  if (Array.isArray(previous) && Array.isArray(required) && previous[0] === required[0]) {
     const member = __refine(previous[1], required[1], loc);
+    if (previous[0] === 'Dict') {
+      const key = __refine(previous[2] ?? 'String', required[2] ?? 'String', loc);
+      if (member === previous[1] && key === (previous[2] ?? 'String')) return previous;
+      return key === 'String' ? ['Dict', member] : ['Dict', member, key];
+    }
     if (previous[0] === 'Result') {
       const error = __refine(previous[2], required[2], loc);
       return member === previous[1] && error === previous[2] ? previous : ['Result', member, error];
@@ -1395,6 +1419,11 @@ function __bindValues(bindings, loc, mutate) {
       }
       const payload = value.get('value');
       if (payload !== null) visit(payload, expected[1], depth + 1);
+    } else if (expected[0] === 'Dict') {
+      for (const [key, member] of value) {
+        visit(key, expected[2] ?? 'String', depth + 1);
+        visit(member, expected[1], depth + 1);
+      }
     } else if (expected[1] !== 'Any') {
       for (const member of value.values()) visit(member, expected[1], depth + 1);
     }
@@ -1481,11 +1510,14 @@ function __checkDictionaryEntry(target, key) {
     throw new RangeError('Dictionary entry limit exceeded');
   }
 }
+function __keyLabel(key) {
+  return typeof key === 'string' ? ': ' + JSON.stringify(key) : '';
+}
 function __dict(entries, loc) {
-  const result = new Map();
+  const result = new __GuestDictionary();
   for (const [evaluateKey, evaluateValue] of entries) {
-    const key = __stringKey(evaluateKey(), loc);
-    if (result.has(key)) throw new Error(loc + ': duplicate dictionary key: ' + JSON.stringify(key));
+    const key = evaluateKey();
+    if (result.has(key)) throw new Error(loc + ': duplicate dictionary key' + __keyLabel(key));
     __checkDictionaryEntry(result, key);
     result.set(key, evaluateValue());
   }
@@ -1593,8 +1625,8 @@ function __position(index, length, loc) {
 }
 function __get(sequence, index, loc) {
 /*__SOURCE_GET__*/  if (sequence instanceof Map) {
-    const key = __stringKey(index, loc);
-    if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found: ' + JSON.stringify(key));
+    const key = sequence instanceof __GuestDictionary ? index : __stringKey(index, loc);
+    if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found' + __keyLabel(key));
     return sequence.get(key);
   }
   if (typeof sequence === 'string') sequence = Array.from(sequence);
@@ -1655,7 +1687,8 @@ function __slice(sequence, start, stop, step, loc) {
 function __set(value, target, index, loc) {
 /*__SOURCE_WRITE__*/  const dictionary = target instanceof Map;
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
-  const slot = dictionary ? __stringKey(index, loc) : __position(index, target.length, loc);
+  const slot = dictionary ? (target instanceof __GuestDictionary ? index : __stringKey(index, loc))
+    : __position(index, target.length, loc);
   const assign = () => {
     if (dictionary) {
       __checkDictionaryEntry(target, slot);
@@ -1669,6 +1702,8 @@ function __set(value, target, index, loc) {
     }
     if (slot === 'value' && value === null) assign();
     else __bindValues([[value, slot === 'type' ? 'String' : contract[1]]], loc, assign);
+  } else if (contract?.[0] === 'Dict') {
+    __bindValues([[slot, contract[2] ?? 'String'], [value, contract[1]]], loc, assign);
   } else if (contract) __bindValues([[value, contract[1]]], loc, assign);
   else assign();
   return value;

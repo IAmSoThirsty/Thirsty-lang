@@ -145,7 +145,7 @@ def test_snapshot_vm_budget_and_reference_execution_stop(database):
         domain.close()
 
 
-def setup(root, host, database, source, policy):
+def snapshot_cli_args(root, host, database, source, policy):
     if host == "run-js" and not shutil.which("node"):
         pytest.skip("Node required for portable SQLite snapshot verification")
     entry = write(root / "report.thirsty", source)
@@ -169,6 +169,8 @@ glass lookup(data) effects [] {
 }
 drink image = fs.read_bytes("ledger.sqlite3", 1048576)
 drink rows = lookup(image)
+rows[0][collections.tuple([1, "amount"])] = rows[0].amount
+pour rows[0][collections.tuple([true, "amount"])]
 pour rows[0].amount
 pour rows[0].sample == collections.bytes([0, 255])
 pour rows[0].temperature == 2.5
@@ -179,12 +181,14 @@ pour matched[0].n
 """
     launch(
         tmp_path,
-        *setup(tmp_path, host, database, text, IMPORTS + READ_SNAPSHOT + STDOUT + DENY),
-        output="9007199254740993\nTrue\nTrue\nTrue\n1\n1\n",
+        *snapshot_cli_args(
+            tmp_path, host, database, text, IMPORTS + READ_SNAPSHOT + STDOUT + DENY
+        ),
+        output="9007199254740993\n9007199254740993\nTrue\nTrue\nTrue\n1\n1\n",
     )
     launch(
         tmp_path,
-        *setup(tmp_path, host, database, text, IMPORTS + STDOUT + DENY),
+        *snapshot_cli_args(tmp_path, host, database, text, IMPORTS + STDOUT + DENY),
         code=2,
         output="",
         error="Governance denied",
@@ -209,6 +213,8 @@ error {{ pour "limited SQL" }}
     )
     launch(
         tmp_path,
-        *setup(tmp_path, host, database, text, IMPORTS + READ_SNAPSHOT + STDOUT + DENY),
+        *snapshot_cli_args(
+            tmp_path, host, database, text, IMPORTS + READ_SNAPSHOT + STDOUT + DENY
+        ),
         output="denied SQL\nlimited SQL\n",
     )

@@ -435,8 +435,10 @@ M5 and M7 with schema-checked input, ordered set comparison, dictionary
 updates and a policy restricted to two imports and console I/O. The reference
 and governed Node hosts expose the same 26 collection functions. Both support
 structural set membership for bytes, tuples and nested ordered sets with
-bounded traversal. Dictionary and grouping keys remain limited to strings on
-governed Node.
+bounded traversal. Dictionary literals, comprehensions, updates and grouping
+now support the same portable immutable keys. Both hosts enforce key and
+value annotations through aliases. JSON and governed call projections
+continue to require string keys.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|
@@ -544,7 +546,7 @@ conformance corpus. The [casing namespace](GENERAL_PURPOSE_LANGUAGE.md#locale-aw
 now applies bounded Unicode 17 lower and upper casing on both hosts, with
 explicit default, Turkish, Azerbaijani, and Lithuanian profiles.
 
-The local governed Node target supports string-keyed nested dictionaries and
+The local governed Node target supports nested dictionaries with immutable keys and
 recursive collection contracts. The portable collection corpus exercises valid
 mutation, static rejection and runtime rejection through an `Any` alias. The
 portable control-flow fixtures exercise conditional validation, scoped mutation,

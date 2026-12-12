@@ -587,9 +587,13 @@ def _make_json_module() -> dict:
         return json.dumps(v, allow_nan=False)
 
     def get(d: dict, k: str, default=None) -> object:
+        if type(k) is not str:
+            raise TypeError("json.get: dictionary key requires String")
         return d.get(k, default)
 
     def set(d: dict, k: str, v: object) -> dict:
+        if type(k) is not str:
+            raise TypeError("json.set: dictionary key requires String")
         checked_setitem(d, k, v)
         return d
 
@@ -965,7 +969,16 @@ def _hashable_guest(value: object) -> None:
     _visit_collection_key(value, 0, MAX_COLLECTION_KEY_NODES)
 
 
-def _visit_collection_key(value: object, depth: int, remaining: int) -> int:
+def check_native_dictionary_key(value: object) -> None:
+    """Bound guest key traversal while preserving native enum and host keys."""
+    kind = type(value)
+    if kind is tuple or kind is bytes or kind is float or kind is _OrderedSet:
+        _visit_collection_key(value, 0, MAX_COLLECTION_KEY_NODES, native=True)
+
+
+def _visit_collection_key(
+    value: object, depth: int, remaining: int, *, native: bool = False
+) -> int:
     # Count occurrences, including repeated aliases, before Python hashes a tuple.
     # A small graph of shared tuples can otherwise require exponential work.
     if depth > MAX_COLLECTION_KEY_DEPTH or remaining == 0:
@@ -986,7 +999,11 @@ def _visit_collection_key(value: object, depth: int, remaining: int) -> int:
     if isinstance(value, (tuple, _OrderedSet)):
         for child in value:
             checkpoint_execution(step=True)
-            remaining = _visit_collection_key(child, depth + 1, remaining)
+            remaining = _visit_collection_key(
+                child, depth + 1, remaining, native=native
+            )
+        return remaining
+    if native:
         return remaining
     raise TypeError("Collection keys and set members must be immutable guest values")
 
@@ -1165,6 +1182,7 @@ def _make_collections_module() -> dict:
         result = {}
         for key, item in source.items():
             checkpoint_execution(step=True)
+            check_native_dictionary_key(key)
             result[key] = item
         return result
 

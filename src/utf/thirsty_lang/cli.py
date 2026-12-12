@@ -3543,7 +3543,7 @@ def _js_expression_value(
             expr, None, instruction_type=QuenchedLiteralInstruction
         )
         payload = "null" if instruction.value is None else emit(instruction.value)
-        return f"new Map([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
+        return f"new __GuestDictionary([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
     elif guarded and isinstance(expr, FloodExpr):
         instruction = contract_for(expr, None, instruction_type=FloodInstruction)
         return f"__flood({emit(instruction.target)})"

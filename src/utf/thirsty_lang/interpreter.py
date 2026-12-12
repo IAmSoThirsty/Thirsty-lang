@@ -125,6 +125,7 @@ from utf.thirsty_lang.module_system import (
     BUILTINS,
     SENSITIVE_STDLIB_CAPABILITIES,
     LockedImports,
+    check_native_dictionary_key,
     resolve_import,
     validate_stdlib_exports,
 )
@@ -1267,6 +1268,8 @@ class Interpreter:
             index = self._evaluate(stmt.target.index)
             if isinstance(obj, _SourceNamespace):
                 raise TypeError("Module exports are read-only")
+            if type(obj) is dict:
+                check_native_dictionary_key(index)
             set_index(obj, index, value)
         else:
             raise TypeError(f"invalid assignment target: {type(stmt.target).__name__}")
@@ -1441,6 +1444,7 @@ class Interpreter:
         self, result: dict, key_expr: Expr, value_expr: Expr
     ) -> None:
         key = self._evaluate(key_expr)
+        check_native_dictionary_key(key)
         if key in result:
             raise ValueError(f"duplicate dictionary key: {key!r}")
         check_dictionary_entry(result, key)
@@ -4006,6 +4010,8 @@ class Interpreter:
         """obj[index] — index a reservoir (list), dict, or string."""
         obj = self._evaluate_impl(expr.obj)
         index = self._evaluate_impl(expr.index)
+        if type(obj) is dict:
+            check_native_dictionary_key(index)
         return (
             obj[index] if isinstance(obj, _SourceNamespace) else get_index(obj, index)
         )
@@ -4283,6 +4289,7 @@ class Interpreter:
             for operand in (left, right):
                 for key, value in operand.items():
                     self._execution_domain.checkpoint(step=True)
+                    check_native_dictionary_key(key)
                     check_dictionary_entry(merged, key)
                     merged[key] = value
             return merged

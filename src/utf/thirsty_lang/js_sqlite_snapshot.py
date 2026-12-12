@@ -166,7 +166,7 @@ function __sqlDecodeRows(rows) {
   }
   return rows.map(row => {
     if (!Array.isArray(row) || row.length > __sqlColumns) throw new Error('Invalid SQLite snapshot row');
-    const values = new Map();
+    const values = new __GuestDictionary();
     for (const entry of row) {
       if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' ||
           !entry[0] || values.has(entry[0])) throw new Error('Invalid SQLite snapshot column');

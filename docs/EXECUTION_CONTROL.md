@@ -331,6 +331,15 @@ and grouping. Reference collection copies and merges obey the same ceiling.
 Where a dictionary builder rejects duplicate keys, that rule still applies.
 A failed builder leaves any destination assignment unperformed.
 
+For portable dictionary keys, both hosts bound traversal to 100,000 values
+per key and depth 64 with the root at depth zero. Each occurrence of a shared
+tuple or ordered set counts. Traversing a child consumes a step. Inspecting
+bytes consumes one step per started block of 256 bytes. A lookup or insertion
+can traverse a key more than once. A traversal error is recoverable and a
+host step-limit stop is terminal. These checks precede value evaluation in
+literals and comprehensions. They do not bound custom hashing code supplied
+by an embedding application.
+
 Reference JSON and YAML decoders check each mapping as it is built.
 The TOML adapter validates every decoded table, including tables nested
 inside arrays, before returning the document. The TOML parse itself runs

@@ -18,7 +18,7 @@ def response_types(condition: str) -> str:
             value[0] < 200 || value[0] > 599 || typeof value[1] !== 'string' ||
             value[1].length % 2 !== 0 || value[1].length > 2 * {MAX_BODY_BYTES} ||
             /[^0-9a-f]/.test(value[1])) throw new Error('Invalid HTTPS reply');
-        return new Map([
+        return new __GuestDictionary([
           ['status', BigInt(value[0])],
           ['body', __immutable('bytes', Array.from(Buffer.from(value[1], 'hex'), BigInt))],
         ]);

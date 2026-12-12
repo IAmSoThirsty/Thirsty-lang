@@ -120,7 +120,31 @@ Dictionary entries evaluate in source order. Keys must be hashable guest
 values. Repeated keys raise; a literal never silently overwrites an earlier
 entry. Keys following Python numeric equality, such as `1` and `true`, collide.
 Use explicit subscript assignment or `with_item` when replacement is intended.
-Iteration visits insertion-ordered keys. JSON objects require string keys.
+Iteration visits insertion-ordered keys. A replacement preserves the original
+key and its position, including a Boolean or floating-point key that compares
+equal to an integer.
+
+```thirsty
+import "thirst::collections" as c
+drink scores: Dict[Int, String] = {7: "ready"}
+drink labels: Dict[Tuple[Int, String], Int] = {}
+labels[c.tuple([7, "read"])] = 3
+pour scores[7]
+pour labels[c.tuple([7, "read"])]
+```
+
+This prints `ready` and `3` on separate lines. The second lookup creates
+a fresh tuple with the same contents. Both hosts compare tuple keys by
+position, bytes by content and ordered sets by membership. Use `Dict[Any, T]`
+for mixed keys or nested sets. An annotated dictionary checks existing
+keys and values together, then enforces both constraints on later writes
+through every alias. A Boolean cannot replace an integer key in a
+`Dict[Int, T]`, even where the two keys would compare equal.
+
+JSON objects, including `json.get` and `json.set` key arguments, require
+strings. A dictionary with non-string keys cannot enter the current
+governed call context. Convert keys explicitly and handle collisions before
+sending that data across either boundary.
 
 ```thirsty
 enum Status { Pending, Complete }
@@ -938,13 +962,14 @@ keep their first representation, so a Bool encountered before an equal
 Int stays a Bool. Dictionary items and zip rows are immutable tuples. The
 children of a shallow copy retain any writable type restrictions.
 
-`set` and `unique` accept `none`, booleans, integers, finite floats, strings,
+Portable dictionary keys, `group_by` results used as keys, `set` members and
+`unique` inputs accept `none`, booleans, integers, finite floats, strings,
 bytes, and tuples or ordered sets of these values. Tuples compare by position,
 bytes by content, and sets by membership regardless of insertion order.
 For example, `c.unique([c.tuple([true]), c.tuple([1])])` keeps the first
 tuple. A tuple containing a list or dictionary is invalid as a member.
 
-Each member can contain up to 100,000 values including the root at depth
+Each key or member can contain up to 100,000 values including the root at depth
 zero. Nesting can reach depth 64. A shared child counts each time it occurs.
 Bytes and strings each count as a single value. Checking a bytes key charges
 one execution step per started block of 256 bytes. These limits also apply to
@@ -1092,9 +1117,9 @@ or duplicate key raises an error before that entry's value runs.
 The completed dictionary preserves insertion order. It becomes available
 to the caller when construction succeeds.
 
-Both hosts use their existing dictionary key rules. Governed Node requires
-string keys. The reference host uses its native hashable keys and equality
-rules, including the collision between `1` and `true`. Filters, binding
+Both hosts use the ordinary dictionary key rules, including the collision
+between `1` and `true`. The reference host additionally supports native
+hashable keys such as enum values. Filters, binding
 scope, effect admission and execution budgets work as in reservoir
 comprehensions.
 
@@ -2897,10 +2922,10 @@ Integers retain up to 4,300 decimal digits.
 
 Governed Node provides all 26 functions in the collection library.
 Callbacks run under the active effect bounds and policy. Sorting takes a
-shallow snapshot before calling its key function. For portable programs,
-use strings for dictionary and grouping keys. Both hosts accept bytes,
-tuples and nested ordered sets as immutable members of a set. The builtins
-include `length`, `size` and typed list `push`. Dictionary fields can be read with dot notation.
+shallow snapshot before calling its key function. Both hosts accept the same
+portable immutable keys for dictionary construction, grouping, copies and
+merges. The builtins include `length`, `size` and typed list `push`. Dot
+notation reads string fields. Use subscripts for other keys.
 
 The collections namespace also provides `tuple`, `bytes`, `to_list`,
 `encode_utf8` and `decode_utf8` on both hosts. A tuple copies the outer
@@ -3025,7 +3050,7 @@ They evaluate both operands, once, from left to right.
 Collection copies are shallow. Nested mutable values stay shared and retain
 their existing contracts. Each copied item consumes an execution step, including
 an entry that replaces an earlier key. A mixed pair or unsupported dynamic
-operand raises a type error. Node's portable dictionary keys are strings.
+operand raises a type error. Equal keys retain their first representation.
 
 ```thirsty
 drink defaults = {"timeout": 2, "retries": 1}
@@ -4000,7 +4025,7 @@ collections preserve the checked declaration identity of their elements.
 An immutable, checked constructor alias can appear in a field or
 collection type. Mutable constructor variables remain callable.
 Struct fields support scalar types, nominal types, and the governed Node
-list and string-keyed dictionary contracts. Select individual fields
+list and dictionary contracts. Select individual fields
 for portable output or JSON.
 
 ### Binary integer fields
@@ -4390,13 +4415,13 @@ Use `thirsty build app.thirsty --target js --policy policy.tarl`, then
 `thirsty run-js app.js --policy policy.tarl --authority reader`. The installed host
 compares the source and policy against the artifact before launching Node. Each
 output uses the TARL broker under the host-provided subject. Governed Node supports
-insertion-ordered dictionaries with string keys and recursive collection types such
-as `Dict[String, Reservoir[Int]]` and `Dict[String, Dict[String, Int]]`. Binding a
+insertion-ordered dictionaries with immutable keys and recursive types such
+as `Dict[Int, Reservoir[Int]]` and `Dict[String, Dict[Bytes, Int]]`. Binding a
 collection installs its writable type constraints throughout the contained values,
 including aliases reached through arguments or returns. Invalid values leave the
 target and its attached constraints intact. List indices retain the reference rules
 for negative offsets and bounds. Dictionaries reject duplicate literal keys,
-non-string keys and reads of missing entries. Other container annotations and
+mutable keys and reads of missing entries. Other container annotations and
 unmodeled effects are rejected at build time. Rebuild existing governed Node
 artifacts after upgrading the compiler so their runtime matches the installed
 launcher. To preserve intentional output from a program that relied on

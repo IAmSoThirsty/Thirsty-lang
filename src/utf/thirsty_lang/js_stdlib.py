@@ -327,9 +327,12 @@ function __decodeUtf8(value) {
 // enter a composite signature, so strings cannot impersonate a tuple or set.
 function __collectionKeys() {
   const atoms = new Map(), structures = new Map();
-  let next = 0;
+  let next = 0, remember;
   function intern(table, key) {
-    if (!table.has(key)) table.set(key, next++);
+    if (!table.has(key)) {
+      if (!remember) return -1;  // A miss never enters a persistent dictionary index.
+      table.set(key, next++);
+    }
     return table.get(key);
   }
   let remaining;
@@ -360,10 +363,58 @@ function __collectionKeys() {
     if (!sequence) ids.sort((a, b) => a - b);
     return intern(structures, (sequence ? 'tuple:' : 'set:') + ids.join(','));
   }
-  return value => {
+  return (value, insert = true) => {
+    remember = insert;
     remaining = __keyNodes;
     return visit(value, 0);
   };
+}
+// Keep string slots unchanged. Other slots are private structural IDs; expose
+// the original guest keys, including the sign of a first -0.0, on every walk.
+class __GuestDictionary extends Map {
+  #keyOf;
+  #originals;
+  constructor(entries = []) {
+    super();
+    for (const [key, value] of entries) this.set(key, value);
+  }
+  #slot(key, insert = false) {
+    if (typeof key === 'string') return key;
+    this.#keyOf ??= __collectionKeys();
+    // Validate the entire key before retaining anything. Lookups, rejected
+    // members and failed contract checks cannot grow the identity tables.
+    let id = this.#keyOf(key, false);
+    if (insert) {
+      if (id === -1) id = this.#keyOf(key);
+      this.#originals ??= new Map();
+      if (!this.#originals.has(id)) this.#originals.set(id, key);
+    }
+    return id;
+  }
+  has(key) { return super.has(this.#slot(key)); }
+  get(key) { return super.get(this.#slot(key)); }
+  set(key, value) { return super.set(this.#slot(key, true), value); }
+  delete(key) {
+    const slot = this.#slot(key);
+    this.#originals?.delete(slot);
+    return super.delete(slot);
+  }
+  clear() {
+    this.#originals = this.#keyOf = undefined;
+    super.clear();
+  }
+  *keys() {
+    for (const slot of super.keys()) yield typeof slot === 'string' ? slot : this.#originals.get(slot);
+  }
+  *entries() {
+    for (const [slot, value] of super.entries()) {
+      yield [typeof slot === 'string' ? slot : this.#originals.get(slot), value];
+    }
+  }
+  [Symbol.iterator]() { return this.entries(); }
+  forEach(fn, receiver) {
+    for (const [key, value] of this) fn.call(receiver, value, key, this);
+  }
 }
 function __equalSets(a, b) {
   const keyOf = __collectionKeys();
@@ -483,12 +534,11 @@ function __setOperation(left, right, op) {
 }
 function __mergeMaps(source, additions, overwrite) {
   if (typeof overwrite !== 'boolean') throw new TypeError('overwrite must be a Bool');
-  const result = new Map();
+  const result = new __GuestDictionary();
   for (const entries of [__mapping(source), additions]) {
     for (const [key, value] of entries) {
       __step('dictionary copy');
-      __stringKey(key, 'dictionary copy');
-      if (!overwrite && result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
+      if (!overwrite && result.has(key)) throw new TypeError('Duplicate dictionary key' + __keyLabel(key));
       __checkDictionaryEntry(result, key);
       result.set(key, value);
     }
@@ -508,16 +558,16 @@ function __collections() {
     ['items', __stdlibFunction(value => __copySequence(__mapping(value), 'items', pair => __immutable('tuple', pair)), 1)],
     ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
     ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
-    ['has', __stdlibFunction((value, key) => __mapping(value).has(__stringKey(key, 'has')), 2)],
+    ['has', __stdlibFunction((value, key) => __mapping(value).has(key), 2)],
     ['dict', __stdlibFunction((pairs = []) => {
-      const result = new Map();
+      const result = new __GuestDictionary();
       for (const entry of __sequence(pairs)) {
         __step('dict');
         const tuple = __immutableSequences.get(entry);
         const pair = tuple?.kind === 'tuple' ? tuple.items : entry;
         if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
-        const key = __stringKey(pair[0], 'dict');
-        if (result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
+        const key = pair[0];
+        if (result.has(key)) throw new TypeError('Duplicate dictionary key' + __keyLabel(key));
         __checkDictionaryEntry(result, key);
         result.set(key, pair[1]);
       }
@@ -553,9 +603,8 @@ function __collections() {
       return total;
     }, 2, 3)],
     ['group_by', __stdlibFunction((fn, values) => {
-      const result = new Map();
+      const result = new __GuestDictionary();
       __transform(fn, values, (key, value) => {
-        __stringKey(key, 'group_by');
         if (!result.has(key)) {
           __checkDictionaryEntry(result, key);
           result.set(key, []);
@@ -657,7 +706,7 @@ function __decodeJson(value) {
   }
   if (tag === 'list' && Array.isArray(payload)) return payload.map(__decodeJson);
   if (tag === 'dict' && Array.isArray(payload)) {
-    const result = new Map();
+    const result = new __GuestDictionary();
     for (const entry of payload) {
       if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== 'string' || result.has(entry[0])) {
         throw new Error('Invalid JSON dictionary reply');
@@ -688,7 +737,7 @@ function __json() {
       return mapping.has(key) ? mapping.get(key) : fallback;
     }, 2, 3)],
     ['set', __stdlibFunction((value, key, item) => {
-      __set(item, __mapping(value), key, 'json.set');
+      __set(item, __mapping(value), __stringKey(key, 'json.set'), 'json.set');
       return value;
     }, 3)],
   ]);
