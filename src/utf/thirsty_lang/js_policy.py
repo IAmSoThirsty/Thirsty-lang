@@ -209,6 +209,7 @@ _PRIVATE_OPS = (
     *async_https.OPS,
     task_operations.READY_OP,
     task_operations.WAIT_ANY_OP,
+    task_operations.WAIT_ALL_OP,
     https_tools.GET_OP,
     https_tools.POST_OP,
 )
@@ -469,7 +470,7 @@ def _serve(
                     keys.update({"hex", "media_type"})
             elif op == task_operations.READY_OP:
                 keys.add("kind")
-            elif op == task_operations.WAIT_ANY_OP:
+            elif op in task_operations.WAIT_OPS:
                 keys.add("timeout_ms")
             elif op == "write-file":
                 keys.add("text")
@@ -612,7 +613,7 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = task_module.MODULE
             action = "network"
-        elif op == task_operations.WAIT_ANY_OP:
+        elif op in task_operations.WAIT_OPS:
             if not private_session or tasks is None:
                 raise ValueError("Task wait requires a verified Node session")
             try:
@@ -733,7 +734,7 @@ def _serve(
         stdout.flush()
         return 0
 
-    if op == task_operations.WAIT_ANY_OP:
+    if op in task_operations.WAIT_OPS:
         for observation in observations:
             effect = ("network", observation.target)
             if (bound is not None and effect not in bound) or (
@@ -747,7 +748,7 @@ def _serve(
 
     if (
         bound is not None
-        and op not in {"bind", "governed-call", task_operations.WAIT_ANY_OP}
+        and op not in {"bind", "governed-call", *task_operations.WAIT_OPS}
         and op not in _DATA_IMPORTS
         and (action, target) not in bound
     ):
@@ -841,7 +842,7 @@ def _serve(
             stdout.write(b"true")
             return 0
         try:
-            if op == task_operations.WAIT_ANY_OP:
+            if op in task_operations.WAIT_OPS:
                 assert tasks is not None
                 policy_binding = runtime.policy
                 policy_revision = runtime.policy_revision
@@ -862,13 +863,16 @@ def _serve(
                         )
 
                 try:
-                    selected = tasks.wait_any(
+                    wait_group = (
+                        tasks.wait_all if op == task_operations.WAIT_ALL_OP else tasks.wait_any
+                    )
+                    completed = wait_group(
                         tuple(item.handle for item in observations), wait_ms,
                         data_checkpoint, authorize_observation, subject=authority,
                     )
                 except (_DataDeadline, TaskCancelled):
                     return 124
-                stdout.write(str(selected).encode("ascii"))
+                stdout.write(json.dumps(completed).encode("ascii"))
                 stdout.flush()
                 return 0
             if operation_module is not None:

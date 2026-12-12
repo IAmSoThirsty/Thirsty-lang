@@ -2238,6 +2238,9 @@ class Checker:
                     "wait_any": FunctionType(
                         [IntType(), *[task] * MAX_PENDING_TASKS], IntType(), required=2,
                     ),
+                    "wait_all": FunctionType(
+                        [IntType(), *[task] * MAX_PENDING_TASKS], BoolType(), required=2,
+                    ),
                     "ready": FunctionType([task], BoolType()),
                     "cancel": FunctionType([task], BoolType(), effects=frozenset()),
                 },

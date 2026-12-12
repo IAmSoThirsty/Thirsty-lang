@@ -1129,6 +1129,29 @@ its creator's restrictions and the current caller's restrictions. The
 wait leaves all tasks available for later joins or cancellation and
 honors the run's execution limits.
 
+Use `wait_all(timeout_ms, first[, second, third, fourth])` when every
+task must complete before execution continues. It returns `True` when the
+whole group has completed or `False` when the timeout expires with one or
+more tasks pending. Use 0 to check without waiting. The same group limits,
+network authority checks, and execution limits apply. The wait shares a
+single timeout across the group. An error still counts as a completion,
+and each task stays available for a separate `join` or `cancel`.
+
+```thirsty
+import "thirst::async_dns" as dns
+import "thirst::tasks" as tasks
+
+drink first = dns.begin("localhost")
+drink second = dns.begin("localhost")
+thirsty (tasks.wait_all(5000, first, second)) {
+    pour length(tasks.join(first)) > 0
+    pour length(tasks.join(second)) > 0
+} hydrated {
+    tasks.cancel(first)
+    tasks.cancel(second)
+}
+```
+
 ## Asynchronous HTTPS tasks
 
 Use `thirst::async_https` to start a certificate-verified GET or POST against

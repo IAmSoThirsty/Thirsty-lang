@@ -1,7 +1,13 @@
 """Ownership and cooperative cancellation for bounded native-worker tasks."""
 
 from collections.abc import Callable
-from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from concurrent.futures import (
+    ALL_COMPLETED,
+    FIRST_COMPLETED,
+    Future,
+    ThreadPoolExecutor,
+    wait,
+)
 from contextvars import Context
 from dataclasses import dataclass
 from functools import partial
@@ -118,7 +124,39 @@ class TaskScope:
         *,
         subject: str | None = None,
     ) -> int:
-        """Wait for an authorized completion and leave every task in the scope."""
+        """Return the first completed position, or -1 when the wait expires."""
+        completed = self._wait_group(
+            handles, timeout_ms, checkpoint, authorize_observation, subject=subject,
+            all_tasks=False,
+        )
+        return next(iter(completed), -1)
+
+    def wait_all(
+        self,
+        handles: tuple[tuple[object, str], ...],
+        timeout_ms: int,
+        checkpoint: Callable[[], None],
+        authorize_observation: Callable[[], None],
+        *,
+        subject: str | None = None,
+    ) -> bool:
+        """Return whether every task completed within one wait, retaining all handles."""
+        completed = self._wait_group(
+            handles, timeout_ms, checkpoint, authorize_observation, subject=subject,
+            all_tasks=True,
+        )
+        return len(completed) == len(handles)
+
+    def _wait_group(
+        self,
+        handles: tuple[tuple[object, str], ...],
+        timeout_ms: int,
+        checkpoint: Callable[[], None],
+        authorize_observation: Callable[[], None],
+        *,
+        subject: str | None,
+        all_tasks: bool,
+    ) -> tuple[int, ...]:
         timeout_ms = checked_wait_ms(timeout_ms)
         if not 1 <= len(handles) <= MAX_PENDING_TASKS:
             raise ValueError(f"Expected one to {MAX_PENDING_TASKS} Tasks")
@@ -127,27 +165,28 @@ class TaskScope:
         futures = tuple(
             self._get(kind, ticket, subject).future for kind, ticket in handles
         )
-        checkpoint()
-        authorize_observation()
-        checkpoint()
-        end = monotonic() + timeout_ms / 1000
-        while True:
-            selected = next((i for i, future in enumerate(futures) if future.done()), -1)
-            remaining = end - monotonic()
-            if selected >= 0 or remaining <= 0:
-                break
-            done, _ = wait(
-                futures, timeout=min(0.05, remaining), return_when=FIRST_COMPLETED,
-            )
+        def authorize_group() -> None:
+            authorize_observation()
             checkpoint()
-            if done:
-                selected = next(i for i, future in enumerate(futures) if future in done)
-                break
-            if monotonic() >= end:
-                break
-        authorize_observation()
+            # A trusted authorization callback can retire an earlier member.
+            for (kind, ticket), future in zip(handles, futures, strict=True):
+                if self._get(kind, ticket, subject).future is not future:
+                    raise ValueError("Task is not active in this run")
+
         checkpoint()
-        return selected
+        authorize_group()
+        end = monotonic() + timeout_ms / 1000
+        required = len(futures) if all_tasks else 1
+        return_when = ALL_COMPLETED if all_tasks else FIRST_COMPLETED
+        done = {future for future in futures if future.done()}
+        remaining = end - monotonic()
+        while len(done) < required and remaining > 0:
+            # Keep the native completion snapshot even if our thread resumes after the deadline.
+            done, _ = wait(futures, timeout=min(0.05, remaining), return_when=return_when)
+            checkpoint()
+            remaining = end - monotonic()
+        authorize_group()
+        return tuple(i for i, future in enumerate(futures) if future in done)
 
     def join(
         self,
