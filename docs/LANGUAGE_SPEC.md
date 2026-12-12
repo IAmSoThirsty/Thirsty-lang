@@ -243,12 +243,22 @@ also cover the separate two-argument namespace function `flood`.
 
 ### Sequence operations (M3.1)
 
-`value[index]` reads a native list, string, tuple, or bytes value using an
+`value[index]` reads a native list, string, tuple, bytes value or `Range` using an
 exact `Int`; booleans and coercible host objects are rejected. Negative
 indices count from the end; an out-of-range scalar index raises `IndexError`.
 String indices address Unicode code points and return `String`, without
 normalization or grapheme segmentation. Bytes indices return `Int`.
 Dictionary indexing retains native key lookup and missing-key errors.
+
+An integer `Range` supports read-only scalar access returning `Int`.
+Its read-only `length` field and the `length` and `size` builtins return the
+exact number of terms. A slice of a range is a lazy `Range`. Normalize
+the slice against that count. Each clipped endpoint `i` maps to
+`start + i * step`, except that the position just past the end maps to
+the original exclusive stop. A full forward slice retains the original
+bounds, including on an empty range. Multiply the step by the slice stride.
+The constructor's 4096-bit bound applies to each resulting field.
+A slice never makes a range writable or adds fields to its policy projection.
 
 `value[start:stop:step]` returns the same sequence type, with exclusive stop,
 clipped bounds, and a nonzero step. Omitted or `none` bounds use sequence

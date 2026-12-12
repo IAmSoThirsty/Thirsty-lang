@@ -450,8 +450,10 @@ limits before duplicate removal.
 The [shared projection budget](EXECUTION_CONTROL.md#total-selected-rows-in-one-run)
 charges selected rows before guest code runs in a projection. Both ordinary
 hosts enforce one total across nested expressions and imported functions.
-This covers comprehension work within M4. General allocation accounting
-remains open.
+M4 also covers cumulative native sequence result limits on both ordinary
+hosts. [Range access](GENERAL_PURPOSE_LANGUAGE.md#range-indexing-and-lazy-slices)
+adds exact cardinality, scalar reads and lazy slices without materializing
+the interval. General allocation accounting remains open.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|

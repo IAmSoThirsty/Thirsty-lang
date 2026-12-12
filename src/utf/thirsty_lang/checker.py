@@ -2523,7 +2523,8 @@ class Checker:
                 )
             return collection_type.value_type
         if isinstance(
-            collection_type, (ReservoirType, StringType, BytesType, TupleType)
+            collection_type,
+            (ReservoirType, StringType, BytesType, TupleType, RangeType),
         ):
             if not isinstance(index_type, (IntType, AnyType, ErrorType)):
                 self._unsupported(expr.index, "Sequence index must be an Int")
@@ -2531,7 +2532,7 @@ class Checker:
                 return collection_type.inner_type
             if assignment:
                 self._unsupported(expr, f"{collection_type} indices cannot be assigned")
-            if isinstance(collection_type, BytesType):
+            if isinstance(collection_type, (BytesType, RangeType)):
                 return IntType()
             if isinstance(collection_type, TupleType):
                 if isinstance(collection_type, PositionalTupleType):
@@ -2778,7 +2779,7 @@ class Checker:
             )
             return ErrorType()
         if isinstance(object_type, RangeType):
-            if not assignment and expr.member in ("start", "stop", "step"):
+            if not assignment and expr.member in ("start", "stop", "step", "length"):
                 return IntType()
             self._unsupported(
                 expr,
@@ -3394,6 +3395,7 @@ class Checker:
                         StringType,
                         BytesType,
                         TupleType,
+                        RangeType,
                         AnyType,
                         ErrorType,
                     ),
@@ -3402,7 +3404,7 @@ class Checker:
             ):
                 self._unsupported(
                     expr.obj,
-                    "Slicing requires a sequence (list, string, tuple, or bytes)",
+                    "Slicing requires a sequence (list, string, tuple, bytes, or Range)",
                 )
                 slice_type = ErrorType()
             elif any(

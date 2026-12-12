@@ -1,6 +1,6 @@
 """Native guest sequence operations without coercion callbacks.
 
-Only exact list, str, tuple, bytes, and (for indexing) dict containers are
+Only exact list, str, tuple, bytes, RangeValue and (for indexing) dict values are
 accepted. Sequence indices and slice bounds require exact integers, excluding
 booleans and objects implementing ``__index__``. Strings are indexed by Unicode
 code point; no grapheme segmentation or text normalization occurs.
@@ -20,6 +20,7 @@ import sys
 from typing import TypeAlias, cast
 
 from utf.thirsty_lang.mutable_contracts import checked_setitem
+from utf.thirsty_lang.range_value import RangeValue
 
 SequenceValue: TypeAlias = list[object] | str | tuple[object, ...] | bytes
 
@@ -80,6 +81,8 @@ def get_index(obj: object, index: object) -> object:
     """
     if type(obj) is dict:
         return cast(dict[object, object], obj)[index]
+    if type(obj) is RangeValue:
+        return obj.start + _index(index, obj.length) * obj.step
     sequence = _sequence(obj)
     return sequence[_index(index, len(sequence))]
 
@@ -108,20 +111,22 @@ def get_slice(
     start: object = None,
     stop: object = None,
     step: object = None,
-) -> SequenceValue:
+) -> SequenceValue | RangeValue:
     """Slice a native sequence, retaining its type and clipping outlying bounds.
 
     Bounds are none or exact integers; negative steps reverse traversal and
     zero steps raise ValueError. Large integers are handled by native slicing
     without converting arbitrary host objects or allocating from bound sizes.
     """
-    sequence = _sequence(obj)
+    sequence = obj if type(obj) is RangeValue else _sequence(obj)
     first = _bound(start, "start")
     last = _bound(stop, "stop")
     stride = _bound(step, "step")
     if stride == 0:
         raise ValueError("slice step cannot be zero")
     selection = slice(first, last, stride)
+    if isinstance(sequence, RangeValue):
+        return sequence.sliced(selection)
     positions = range(*selection.indices(len(sequence)))
     units = len(positions)
     limit = MAX_SEQUENCE_RESULT_UNITS

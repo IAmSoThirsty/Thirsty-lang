@@ -310,8 +310,13 @@ Only the selected positions count. A stride of zero raises a recoverable
 error. String bounds use Unicode code points in either direction. For
 example, `"a💧b"[::2]` costs two units and `"a💧b"[::-1]` costs four.
 Node scans string input under the step budget without building a separate
-array of all input characters. A full slice consumes its result size even
-if an immutable value can be reused.
+array of all input characters. A full slice of a stored sequence consumes its
+result size even if an immutable value can be reused.
+
+A [range view](GENERAL_PURPOSE_LANGUAGE.md#range-indexing-and-lazy-slices)
+only computes three integer bounds. It allocates no element slots and
+uses no sequence result units. Iterating a view still spends steps, and
+comprehensions over a view still charge their selected rows.
 
 Builtin `push` and the `thirst::reservoir` append operations also enforce the
 one-million-element ceiling on an existing reservoir. The capacity check and

@@ -241,7 +241,8 @@ function __member(value, name, loc) {
     }
   }
   const nominal = __nominalValues.get(value);
-/*__FOUNTAIN_MEMBER__*/  if (nominal?.record) {
+/*__FOUNTAIN_MEMBER__*/  if (nominal?.kind === 'range' && name === 'length') return nominal.length;
+  if (nominal?.record) {
     if (!nominal.record.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
     return nominal.record.get(name);
   }
@@ -439,6 +440,8 @@ function __kind(value) {
   return kinds[typeof value] || 'object';
 }
 const __length = __stdlibFunction(value => {
+  const nominal = __nominalValues.get(value);
+  if (nominal?.kind === 'range') return nominal.length;
   if (typeof value === 'string') return BigInt(Array.from(value).length);
   value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value)) return BigInt(value.length);
@@ -1019,6 +1022,12 @@ RANGE_RUNTIME = (
 function __rangeBounds(record) {
   return {start: record.get('start'), stop: record.get('stop'), step: record.get('step')};
 }
+function __sliceRange(value, first, last, stride) {
+  if (first === 0n && last === this.length && stride === 1n) return value;
+  const {start, stop, step} = __rangeBounds(this.record);
+  const endpoint = position => position === this.length ? stop : start + position * step;
+  return __makeRange(endpoint(first), endpoint(last), step * stride);
+}
 function __makeRange(start, stop, step = 1n) {
   const values = [start, stop, step];
   if (values.some(value => typeof value !== 'bigint')) {
@@ -1030,7 +1039,13 @@ function __makeRange(start, stop, step = 1n) {
   if (step === 0n) throw new RangeError('Range step cannot be zero');
   const value = Object.freeze(Object.create(null));
   const record = new Map([['start', start], ['stop', stop], ['step', step]]);
-  __nominalValues.set(value, {kind: 'range', name: 'Range', tag: __rangeTag, schema: new Map(), record});
+  const distance = step > 0n ? stop - start : start - stop;
+  const width = step > 0n ? step : -step;
+  const length = distance <= 0n ? 0n : 1n + (distance - 1n) / width;
+  __nominalValues.set(value, {
+    kind: 'range', name: 'Range', tag: __rangeTag, schema: new Map(), record,
+    length, slice: __sliceRange,
+  });
   return value;
 }
 """

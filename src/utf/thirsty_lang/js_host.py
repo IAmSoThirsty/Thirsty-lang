@@ -1635,7 +1635,7 @@ function __position(index, length, loc) {
   const size = BigInt(length);
   if (index < 0n) index += size;
   if (index < 0n || index >= size) throw new RangeError(loc + ': index out of bounds');
-  return Number(index);
+  return index;
 }
 function __get(sequence, index, loc) {
 /*__SOURCE_GET__*/  if (sequence instanceof Map) {
@@ -1643,10 +1643,15 @@ function __get(sequence, index, loc) {
     if (!sequence.has(key)) throw new Error(loc + ': dictionary key not found' + __keyLabel(key));
     return sequence.get(key);
   }
+  const nominal = __nominalValues.get(sequence);
+  if (nominal?.kind === 'range') {
+    const position = __position(index, nominal.length, loc);
+    return nominal.record.get('start') + position * nominal.record.get('step');
+  }
   if (typeof sequence === 'string') sequence = Array.from(sequence);
   sequence = __immutableSequences.get(sequence)?.items ?? sequence;
   if (!Array.isArray(sequence)) throw new TypeError(loc + ': expected an indexable sequence or dictionary');
-  return sequence[__position(index, sequence.length, loc)];
+  return sequence[Number(__position(index, sequence.length, loc))];
 }
 function __sliceBound(value, name, loc) {
   if (value !== null && typeof value !== 'bigint') {
@@ -1658,8 +1663,10 @@ function __slice(sequence, start, stop, step, loc) {
   const text = typeof sequence === 'string';
   const immutable = __immutableSequences.get(sequence);
   if (immutable) sequence = immutable.items;
-  if (!text && !Array.isArray(sequence)) {
-    throw new TypeError(loc + ': slicing requires a list, string, tuple, or bytes');
+  const nominal = __nominalValues.get(sequence);
+  const lazy = nominal?.kind === 'range';
+  if (!text && !lazy && !Array.isArray(sequence)) {
+    throw new TypeError(loc + ': slicing requires a list, string, tuple, bytes, or Range');
   }
   start = __sliceBound(start, 'start', loc);
   stop = __sliceBound(stop, 'stop', loc);
@@ -1677,7 +1684,7 @@ function __slice(sequence, start, stop, step, loc) {
   }
 
   const reverse = stride < 0n;
-  const size = BigInt(length);
+  const size = lazy ? nominal.length : BigInt(length);
   const lower = reverse ? -1n : 0n;
   const upper = size + lower;
   const clip = (bound, fallback) => {
@@ -1689,6 +1696,7 @@ function __slice(sequence, start, stop, step, loc) {
   };
   const first = clip(start, reverse ? upper : lower);
   const last = clip(stop, reverse ? lower : upper);
+  if (lazy) return nominal.slice(sequence, first, last, stride);
 
   const distance = reverse ? first - last : last - first;
   const increment = reverse ? -stride : stride;
@@ -1744,7 +1752,7 @@ function __set(value, target, index, loc) {
 /*__SOURCE_WRITE__*/  const dictionary = target instanceof Map;
   if (!dictionary && !Array.isArray(target)) throw new TypeError(loc + ': indexed assignment requires a list or dictionary');
   const slot = dictionary ? (target instanceof __GuestDictionary ? index : __stringKey(index, loc))
-    : __position(index, target.length, loc);
+    : Number(__position(index, target.length, loc));
   const assign = () => {
     if (dictionary) {
       __checkDictionaryEntry(target, slot);

@@ -1946,8 +1946,13 @@ def _unsupported_builtin(*args: object) -> object:
     )
 
 
+def _collection_length(value: Any) -> int:
+    # Python len() cannot represent the cardinality of a very large range.
+    return value.length if type(value) is RangeValue else len(value)
+
+
 BUILTINS: dict[str, Callable[..., Any]] = {
-    "length": len,
+    "length": _collection_length,
     "contains": lambda x, y: y in x,
     "split": lambda s, sep=None: str.split(s, sep),
     "abs": abs,
@@ -1955,7 +1960,7 @@ BUILTINS: dict[str, Callable[..., Any]] = {
     "max": lambda *args: max(args),
     "push": _list_push,
     "pop": _list_pop,
-    "size": len,
+    "size": _collection_length,
     "get": lambda x, i: x[i],
     "flood": _list_flood,
     "condense": lambda q: q.get("value"),

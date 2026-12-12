@@ -1263,11 +1263,10 @@ pour squares["three"]
 This prints `9` on both hosts. A `Range` stores its three bounds and
 can be iterated again from the start. `start`, `stop`, and `step`
 are read-only fields. Ranges compare by their stored bounds. Use them in
-`for` loops and either comprehension form. Each iteration consumes the
+`for` loops and reservoir, dictionary or set comprehensions. Each iteration consumes the
 host's step budget, including iterations that a comprehension filters out.
 The range itself uses constant space in the number of elements. A
-comprehension still allocates its result. Range indexing and slicing are
-outside the current interface.
+comprehension still allocates its result.
 
 TARL approves the import on target `thirst::range`. Range construction,
 field reads, and traversal are ordinary computation and can run inside an
@@ -1275,6 +1274,30 @@ empty function effect bound. Effects inside a loop or comprehension still
 require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
+
+### Range indexing and lazy slices
+
+A range can describe billions of positions while keeping just three bounds.
+Read its exact count with `values.length`, `length(values)` or `size(values)`.
+Negative indices count from the end. A slice returns another replayable
+`Range`, so it can be indexed or sliced again before iteration.
+
+~~~thirsty
+import "thirst::range" as ranges
+drink values: Range = ranges.between(3, 14, 3)
+drink recent: Range = values[::-2]
+pour values.length
+pour values[-1]
+pour [i for i in recent]
+pour [i for i in recent]
+pour values[:] == values
+~~~
+
+This prints `4`, `12`, `[12, 6]` twice, and `True`. An index outside the
+range fails. Slices clip their bounds and reject a zero step. Full
+forward slices preserve the original stop, even when the step would
+pass it. The resulting start, stop and multiplied step must each fit the
+4096-bit limit. Invalid slices raise a recoverable error.
 
 ## Shared task operations
 

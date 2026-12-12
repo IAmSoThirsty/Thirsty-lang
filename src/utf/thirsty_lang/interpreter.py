@@ -4209,7 +4209,7 @@ class Interpreter:
         obj = self._evaluate_impl(expr.obj)
         name = expr.member
         if type(obj) is RangeValue:
-            if name in ("start", "stop", "step"):
+            if name in ("start", "stop", "step", "length"):
                 return getattr(obj, name)
             raise NameError(f"Range has no field '{name}'")
         if type(obj) is ResultValue:
