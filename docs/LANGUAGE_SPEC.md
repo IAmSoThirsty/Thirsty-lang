@@ -69,6 +69,7 @@ and portable enforcement remain open requirements in the development plan.
 | Keyword | Token | Purpose |
 |---------|-------|---------|
 | `drink` | DRINK | Variable declaration |
+| `symbol` | SYMBOL | Bind an immutable string equal to the identifier spelling |
 | `mut` | MUT | Mutable modifier |
 | `pour` | POUR | Print/emit value |
 | `sip` | SIP | Read input |
@@ -181,6 +182,13 @@ thirsty (x > 0) {
 - `String` — String values
 - `Bool` — Boolean values
 - `Void` — The type of `none`
+
+### Symbol declarations
+
+`symbol Ready;` binds `Ready` to the string `"Ready"` in the current scope.
+The semicolon is optional. The declaration produces `none` as its completion
+value. The usual scope, export, duplicate-name and immutable-binding rules
+apply. A symbol introduces no TARL decision or TSCG registry entry.
 
 ### Writable collections and value choices
 

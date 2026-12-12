@@ -79,6 +79,7 @@ from utf.thirsty_lang.ast import (
     StringLiteral,
     StructDecl,
     Subscript,
+    SymbolStmt,
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
@@ -158,6 +159,7 @@ from utf.thirsty_lang.source_limits import SourceLimitError, read_source_text, w
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
+    DeclareSymbol,
     DeclareVariable,
     IndexDestination,
     MemberDestination,
@@ -2700,6 +2702,7 @@ def _emit_js_module(
                 SpillageStmt,
                 StructDecl,
                 Subscript,
+                SymbolStmt,
                 ThrowStmt,
                 TimesStmt,
                 WhileStmt,
@@ -2817,6 +2820,7 @@ def _emit_js_module(
                 stmt,
                 (
                     VariableDecl,
+                    SymbolStmt,
                     FunctionDecl,
                     GovernedFunctionDecl,
                     ClassDecl,
@@ -2827,11 +2831,12 @@ def _emit_js_module(
                     StructDecl,
                 ),
             ):
-                name = (
-                    (stmt.alias or stmt.module_path)
-                    if isinstance(stmt, ImportStmt)
-                    else stmt.name
-                )
+                if isinstance(stmt, ImportStmt):
+                    name = stmt.alias or stmt.module_path
+                elif isinstance(stmt, SymbolStmt):
+                    name = stmt.symbol_name
+                else:
+                    name = stmt.name
                 if name in seen:
                     raise ValueError("JS target rejects duplicate bindings in a scope")
                 seen.add(name)
@@ -3032,6 +3037,8 @@ def _emit_js_exports(ast, lines):
     for stmt in ast.stmts:
         if isinstance(stmt, ImportStmt):
             name = stmt.alias or stmt.module_path
+        elif isinstance(stmt, SymbolStmt):
+            name = stmt.symbol_name
         elif isinstance(
             stmt,
             (
@@ -4130,6 +4137,7 @@ def _emit_js_stmt(
         stmt,
         (
             VariableDecl,
+            SymbolStmt,
             IfStmt,
             MatchStmt,
             WhileStmt,
@@ -4214,6 +4222,14 @@ def _emit_js_stmt(
         lines.append(
             f"{prefix}const {binding} = __importStdlib({json.dumps(instruction.requested_path)});"
         )
+    elif contracts is not None and isinstance(stmt, SymbolStmt):
+        symbol = contract_for(stmt, None, instruction_type=DeclareSymbol)
+        binding = _js_name(symbol.name)
+        if names is not None:
+            binding = f"__local_{stmt.span[0]}_{stmt.span[1]}"
+            names[symbol.name] = binding
+            contracts[symbol.name] = None
+        lines.append(f"{prefix}const {binding} = {json.dumps(symbol.name)};")
     elif isinstance(stmt, VariableDecl):
         if contracts is not None:
             declaration = contract_for(stmt, None, instruction_type=DeclareVariable)

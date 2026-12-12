@@ -211,6 +211,7 @@ from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
 from utf.thirsty_lang.url_tools import MODULE as URL_MODULE
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
+    DeclareSymbol,
     DeclareVariable,
     IndexDestination,
     MemberDestination,
@@ -2071,11 +2072,16 @@ class Checker:
         return unify(declared, VoidType())
 
     def _check_symbol_stmt(self, stmt: SymbolStmt):
+        descriptor = StringType()
         if not self.scope.declare(
-            stmt.symbol_name, {"type": StringType(), "is_mut": False, "kind": "symbol"}
+            stmt.symbol_name, {"type": descriptor, "is_mut": False, "kind": "symbol"}
         ):
             self.errors.append(
                 make_error("E010", span=stmt.span, name=stmt.symbol_name)
+            )
+        elif self._write_instructions is not None:
+            self._write_instructions[id(stmt)] = DeclareSymbol(
+                stmt.symbol_name, descriptor
             )
 
     def _check_import_stmt(self, stmt: ImportStmt):

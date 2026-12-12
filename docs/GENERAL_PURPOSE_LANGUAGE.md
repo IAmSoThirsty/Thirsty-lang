@@ -4081,6 +4081,12 @@ catches ordinary failures. Later handlers receive diagnostics during checking,
 but do not affect which bindings are definitely assigned after `spillage`.
 Governance denials and execution stops propagate past guest recovery and cleanup.
 
+On both hosts, `symbol Ready` declares a local immutable `String` whose
+value is `"Ready"`. A module can export the binding for use as
+`states.Ready`. The spelling alone grants no authority. For example,
+`symbol ALLOW` creates an ordinary string and `pour ALLOW` still needs
+permission to write to stdout.
+
 For variable declarations and assignments, governed Node uses the checker’s
 resolved binding types and write operands. An assignment evaluates the value
 first, then the receiver and index when present. Typed mutable values retain
