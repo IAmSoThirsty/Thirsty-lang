@@ -128,6 +128,7 @@ from utf.thirsty_lang.module_system import (
     LockedImports,
     _OrderedSet,
     check_native_dictionary_key,
+    collection_contains,
     resolve_import,
     validate_stdlib_exports,
 )
@@ -847,6 +848,7 @@ class Interpreter:
         """Register builtin functions in the global environment."""
         builtins_map = {
             **BUILTINS,
+            "contains": self._builtin_contains,
             "print": self._builtin_print,
             "pour": self._builtin_pour,
         }
@@ -877,6 +879,9 @@ class Interpreter:
                 stream.flush()
 
             dispatch.publish(write_and_flush)
+
+    def _builtin_contains(self, value: object, item: object) -> bool:
+        return collection_contains(self._iteration_source(value), item)
 
     def _builtin_print(self, *args):
         self._publish_stdout(*args)

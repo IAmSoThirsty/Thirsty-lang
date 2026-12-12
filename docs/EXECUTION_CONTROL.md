@@ -318,6 +318,15 @@ only computes three integer bounds. It allocates no element slots and
 uses no sequence result units. Iterating a view still spends steps, and
 comprehensions over a view still charge their selected rows.
 
+[Membership](GENERAL_PURPOSE_LANGUAGE.md#membership-with-contains) in a
+range checks the bounds and the step without walking the interval.
+Searching a list, tuple or producer spends one step per examined element
+in addition to producer work. The first match ends traversal and closes
+a suspended generator. A terminal stop abandons it without guest cleanup.
+String and Bytes searches charge the input and pattern separately, one
+step per started block of 256 Unicode code points or bytes. A single
+integer byte has no pattern charge.
+
 Builtin `push` and the `thirst::reservoir` append operations also enforce the
 one-million-element ceiling on an existing reservoir. The capacity check and
 the typed write happen within the same mutation scope. A successful `pop`

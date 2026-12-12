@@ -44,6 +44,21 @@ class RangeValue:
 
         return RangeValue(endpoint(first), endpoint(last), self.step * stride)
 
+    def __contains__(self, item: object) -> bool:
+        """Match integer equality without a linear search or a coercion hook."""
+        if type(item) is int or type(item) is bool:
+            value = int(item)
+        elif type(item) is float and item.is_integer():
+            value = int(item)
+        else:
+            return False
+        if self.step > 0:
+            if not self.start <= value < self.stop:
+                return False
+        elif not self.stop < value <= self.start:
+            return False
+        return (value - self.start) % self.step == 0
+
     def __iter__(self) -> Iterator[int]:
         return iter(range(self.start, self.stop, self.step))
 

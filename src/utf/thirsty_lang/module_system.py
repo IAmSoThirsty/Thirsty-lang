@@ -34,6 +34,7 @@ from utf.thirsty_lang import (
 )
 from utf.thirsty_lang.execution import charge_network, checkpoint_execution
 from utf.thirsty_lang.file_lines import read_lines
+from utf.thirsty_lang.generator_cursor import managed_iteration
 from utf.thirsty_lang.governed_values import is_registered_enum_member
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
@@ -1946,6 +1947,42 @@ def _unsupported_builtin(*args: object) -> object:
     )
 
 
+def _charge_search(size: int) -> None:
+    for _ in range(0, size, COLLECTION_KEY_BYTES_PER_STEP):
+        checkpoint_execution(step=True)
+
+
+def collection_contains(value: Any, item: Any) -> bool:
+    """Search native values or a managed producer under the caller's budget."""
+    if type(value) is RangeValue or type(value) is _OrderedSet:
+        return item in value
+    if type(value) is dict:
+        check_native_dictionary_key(item)
+        return item in value
+    if type(value) is str:
+        if type(item) is not str:
+            raise TypeError("String membership requires a String")
+        _charge_search(len(value))
+        _charge_search(len(item))
+        return item in value
+    if type(value) is bytes:
+        if type(item) is bytes:
+            _charge_search(len(item))
+        elif type(item) is int or type(item) is bool:
+            if not 0 <= item <= 255:
+                raise ValueError("Bytes require integers from 0 to 255")
+        else:
+            raise TypeError("Bytes membership requires a byte or Bytes")
+        _charge_search(len(value))
+        return item in value
+    with managed_iteration(value) as cursor:
+        for candidate in cursor:
+            checkpoint_execution(step=True)
+            if candidate is item or candidate == item:
+                return True
+    return False
+
+
 def _collection_length(value: Any) -> int:
     # Python len() cannot represent the cardinality of a very large range.
     return value.length if type(value) is RangeValue else len(value)
@@ -1953,7 +1990,7 @@ def _collection_length(value: Any) -> int:
 
 BUILTINS: dict[str, Callable[..., Any]] = {
     "length": _collection_length,
-    "contains": lambda x, y: y in x,
+    "contains": collection_contains,
     "split": lambda s, sep=None: str.split(s, sep),
     "abs": abs,
     "min": lambda *args: min(args),

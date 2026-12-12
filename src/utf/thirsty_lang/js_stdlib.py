@@ -75,7 +75,12 @@ NODE_MODULES = (
     TSCGB_MODULE,
     *dict.fromkeys(module for module, _ in READ_TARGETS.values()),
 )
-NODE_BUILTINS = {"length": "__length", "size": "__length", "push": "__push"}
+NODE_BUILTINS = {
+    "length": "__length",
+    "size": "__length",
+    "push": "__push",
+    "contains": "__contains",
+}
 JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 
@@ -439,6 +444,59 @@ function __kind(value) {
   const kinds = {bigint: 'int', number: 'float', boolean: 'bool', string: 'string', function: 'function'};
   return kinds[typeof value] || 'object';
 }
+function __containsRange(record, item) {
+  if (typeof item === 'boolean' || Number.isInteger(item)) item = BigInt(item);
+  if (typeof item !== 'bigint') return false;
+  const start = record.get('start'), stop = record.get('stop'), step = record.get('step');
+  if (step > 0n ? item < start || item >= stop : item > start || item <= stop) return false;
+  return (item - start) % step === 0n;
+}
+function __chargeTextSearch(text) {
+  let index = 0;
+  for (const point of text) {
+    if (index++ % __keyBytesPerStep === 0) __step('String membership');
+  }
+}
+function __chargeByteSearch(values) {
+  for (let i = 0; i < values.length; i += __keyBytesPerStep) __step('Bytes membership');
+}
+function __searchOctets(values) {
+  const bytes = Buffer.alloc(values.length);
+  for (let i = 0; i < values.length; ++i) bytes[i] = Number(values[i]);
+  return bytes;
+}
+const __contains = __stdlibFunction((value, item) => {
+  const nominal = __nominalValues.get(value);
+  if (nominal?.kind === 'range') return __containsRange(nominal.record, item);
+  if (value instanceof Map || value instanceof __GuestSet) return __collectionHas(value, item);
+  if (typeof value === 'string') {
+    if (typeof item !== 'string') throw new TypeError('String membership requires a String');
+    __chargeTextSearch(value);
+    __chargeTextSearch(item);
+    return value.includes(item);
+  }
+  const source = __immutableSequences.get(value);
+  if (source?.kind === 'bytes') {
+    const needle = __immutableSequences.get(item);
+    if (needle?.kind === 'bytes') {
+      __chargeByteSearch(needle.items);
+      __chargeByteSearch(source.items);
+      if (!needle.items.length) return true;
+      if (needle.items.length > source.items.length) return false;
+      return __searchOctets(source.items).includes(__searchOctets(needle.items));
+    }
+    if (typeof item === 'boolean') item = BigInt(item);
+    if (typeof item !== 'bigint') throw new TypeError('Bytes membership requires a byte or Bytes');
+    const byte = __checkedByte(item);
+    __chargeByteSearch(source.items);
+    return source.items.includes(byte);
+  }
+  for (const candidate of __iterate(value, 'contains')) {
+    __step('contains');
+    if (__equal(candidate, item)) return true;
+  }
+  return false;
+}, 2);
 const __length = __stdlibFunction(value => {
   const nominal = __nominalValues.get(value);
   if (nominal?.kind === 'range') return nominal.length;

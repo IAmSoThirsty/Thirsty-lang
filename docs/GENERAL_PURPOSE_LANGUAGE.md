@@ -1299,6 +1299,29 @@ forward slices preserve the original stop, even when the step would
 pass it. The resulting start, stop and multiplied step must each fit the
 4096-bit limit. Invalid slices raise a recoverable error.
 
+### Membership with contains
+
+Use `contains(value, item)` to test whether a collection includes an item.
+A dictionary searches its keys. A string searches for a substring. Bytes
+accept a byte value or a consecutive sequence of bytes.
+
+~~~thirsty
+import "thirst::range" as ranges
+import "thirst::collections" as c
+drink slots = ranges.between(2, 20, 3)
+pour contains(slots[::-1], 17)
+pour contains(slots, 18)
+pour contains("write stdout", "stdout")
+pour contains(c.bytes([65, 66, 67]), c.bytes([66, 67]))
+pour contains({"read": 1}, "read")
+~~~
+
+The results are `True`, `False`, `True`, `True` and `True`. Both hosts
+check a range using its bounds and step, even for a reversed slice.
+Lists, tuples and lazy producers stop on the first match. A successful
+early return closes a suspended generator under the caller's authority.
+Errors from cleanup can prevent the result from being returned.
+
 ## Shared task operations
 
 Import `thirst::tasks` to join, check or cancel tasks from either the DNS or

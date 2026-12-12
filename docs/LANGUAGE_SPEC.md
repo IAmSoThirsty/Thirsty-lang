@@ -260,6 +260,16 @@ bounds, including on an empty range. Multiply the step by the slice stride.
 The constructor's 4096-bit bound applies to each resulting field.
 A slice never makes a range writable or adds fields to its policy projection.
 
+The builtin `contains(value, item)` returns a boolean. For a range, a candidate
+must equal an integer term. Integral floats and booleans participate in
+numeric equality. Lists, tuples and iterable producers use element equality.
+Dictionaries and sets use their respective key and member lookup rules.
+A string accepts only a substring. Bytes accept a contiguous Bytes value
+or an integer in 0 through 255, with booleans equal to 0 or 1. An empty
+substring or empty byte sequence matches even an empty value. Invalid
+operands raise a recoverable error. A policy denial or execution stop
+during traversal or disposal remains terminal.
+
 `value[start:stop:step]` returns the same sequence type, with exclusive stop,
 clipped bounds, and a nonzero step. Omitted or `none` bounds use sequence
 defaults; negative steps reverse traversal. List slices are shallow copies.

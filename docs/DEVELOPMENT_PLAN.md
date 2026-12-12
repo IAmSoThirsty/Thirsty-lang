@@ -453,7 +453,9 @@ hosts enforce one total across nested expressions and imported functions.
 M4 also covers cumulative native sequence result limits on both ordinary
 hosts. [Range access](GENERAL_PURPOSE_LANGUAGE.md#range-indexing-and-lazy-slices)
 adds exact cardinality, scalar reads and lazy slices without materializing
-the interval. General allocation accounting remains open.
+the interval. [Membership](GENERAL_PURPOSE_LANGUAGE.md#membership-with-contains)
+now supports both hosts, including bounded searches and early producer
+disposal. General allocation accounting remains open.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|
