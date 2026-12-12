@@ -372,6 +372,34 @@ Iterator cleanup follows the ordinary error path. Effects that already ran
 in earlier rows, iterables, or filters can remain visible. A zero limit
 allows empty comprehensions. Shield modules reject this ordinary limit option.
 
+### Total selected rows in one run
+
+`--max-total-comprehension-entries N` gives the run a shared allowance
+for selected rows across reservoir, dictionary and ordered set comprehensions.
+The default is 1,000,000. An embedded reference host uses
+`ExecutionLimits(max_total_comprehension_entries=N)`. Both hosts accept
+integers from zero through 2^63 minus one. The ordinary CLI accepts the
+option for `run`, `run-js` and `repl`. Shield modules reject this option.
+
+After the filter passes, the host checks the per-comprehension limit first.
+If that check succeeds, the host reserves one entry from the shared allowance
+before evaluating the projection. A dictionary pair costs one entry. Repeated
+set members, duplicate dictionary keys and throwing projections consume their
+reservations. A rejected filter consumes no entry. Nested comprehensions
+reserve the outer row before starting the inner one.
+
+For example, `[[n for n in [1, 2]] for row in [1, 2]]` needs six entries
+in total. A limit of five stops before the second inner projection of the
+second row. Exhausting the shared allowance terminates the run on the next
+reservation, outside guest recovery and guest cleanup. Previously admitted
+effects remain visible. This limit counts selected rows. It does not measure bytes or
+other allocations.
+
+An imported function shares its caller's remaining allowance. A joined
+reference domain can only tighten the limit for the rest of the run. A
+domain that joins with a limit below the work already spent stops the run
+immediately. A new top-level run starts with a fresh allowance.
+
 Rebuild and, where used, re-sign ordinary JavaScript artifacts containing
 comprehensions with the compiler used by the launcher.
 
@@ -399,6 +427,7 @@ Interpreter(
 | `max_stdout_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_stdin_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through 1,000,000 |
+| `max_total_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_network_operations` | `256` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_network_input_bytes` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_integer_bits` | `65_536` | Exact Python `int` from zero through 1,000,000 |
@@ -649,7 +678,8 @@ separate: retaining lexical names does not remove caller restrictions.
 
 `thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
 `--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`,
-`--max-comprehension-entries`, `--max-network-operations`, and
+`--max-comprehension-entries`, `--max-total-comprehension-entries`,
+`--max-network-operations`, and
 `--max-network-input-bytes`. Omitted values use the defaults
 above. Invalid values fail
 before interpreter/runtime/archive acquisition. `--unsafe-core` does not disable

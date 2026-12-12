@@ -1142,6 +1142,9 @@ reservoir from an iterable. The optional `thirsty` clause filters entries.
 The hosts can limit the number of produced entries with
 [`--max-comprehension-entries`](EXECUTION_CONTROL.md#comprehension-entry-limits).
 The same limit applies to dictionary and ordered set comprehensions.
+[`--max-total-comprehension-entries`](EXECUTION_CONTROL.md#total-selected-rows-in-one-run)
+limits selected rows across all three forms in a run. Exceeding that
+shared budget stops the run before another projection can execute.
 
 ```thirsty
 drink values = [1, 4, 6]

@@ -947,6 +947,9 @@ def launch_verified(
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
         THIRSTY_JS_MAX_COMPREHENSION_ENTRIES=str(limits.max_comprehension_entries),
     )
+    env["THIRSTY_JS_MAX_TOTAL_COMPREHENSION_ENTRIES"] = str(
+        limits.max_total_comprehension_entries
+    )
     env[NETWORK_OPERATIONS_ENV] = str(limits.max_network_operations)
     env[NETWORK_INPUT_ENV] = str(limits.max_network_input_bytes)
     env[INTEGER_BITS_ENV] = str(limits.max_integer_bits)

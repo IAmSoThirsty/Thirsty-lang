@@ -447,6 +447,11 @@ first numeric representative through set construction and algebra.
 [Ordered set comprehensions](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-comprehensions)
 extend M3 and M4 with scoped projections, checked member types and per-row
 limits before duplicate removal.
+The [shared projection budget](EXECUTION_CONTROL.md#total-selected-rows-in-one-run)
+charges selected rows before guest code runs in a projection. Both ordinary
+hosts enforce one total across nested expressions and imported functions.
+This covers comprehension work within M4. General allocation accounting
+remains open.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|

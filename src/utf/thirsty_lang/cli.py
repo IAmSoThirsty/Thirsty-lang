@@ -112,6 +112,7 @@ from utf.thirsty_lang.execution import (
     INTEGER_BIT_LIMIT_ERROR,
     INTEGER_BITS_ENV,
     MAX_INTEGER_BITS,
+    TOTAL_COMPREHENSION_LIMIT_ERROR,
     ExecutionLimits,
     resolve_execution_mode,
 )
@@ -244,6 +245,11 @@ def _add_execution_limit_options(parser, *, node=False):
         type=int,
         help=f"Maximum entries per comprehension (default: {MAX_SEQUENCE_RESULT_UNITS})",
     )
+    parser.add_argument(
+        "--max-total-comprehension-entries",
+        type=int,
+        help=f"Maximum selected rows across a run (default: {MAX_SEQUENCE_RESULT_UNITS})",
+    )
 
 
 def _execution_limits(args):
@@ -256,6 +262,7 @@ def _execution_limits(args):
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_total_comprehension_entries",
             "max_file_input_bytes",
             "max_file_output_bytes",
             "max_network_operations",
@@ -1174,6 +1181,7 @@ result
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_total_comprehension_entries",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
                 "max_network_operations",
@@ -1252,6 +1260,7 @@ result
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_total_comprehension_entries",
             "max_file_input_bytes",
             "max_file_output_bytes",
             "max_network_operations",
@@ -1977,6 +1986,7 @@ def cmd_run_js(args):
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_total_comprehension_entries",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
                 "max_network_operations",
@@ -2527,6 +2537,12 @@ def _transpile_to_js(
                 else None
             ),
         )
+        if {
+            ReservoirComprehension,
+            SetComprehension,
+            DictComprehension,
+        } & runtime_features:
+            lines[prelude_index] += _JS_COMPREHENSION_LIMITS
         lines.append("}")
         if SipStmt in runtime_features:
             lines.insert(1, STDIN_MARKER)
@@ -2732,6 +2748,9 @@ def _emit_js_module(
                 EvaporateExpr,
                 FloodExpr,
                 MatchStmt,
+                ReservoirComprehension,
+                DictComprehension,
+                SetComprehension,
                 SipStmt,
                 TimesStmt,
                 TypeTest,
@@ -3297,6 +3316,23 @@ def _plain_integer_arithmetic(primitives: str) -> str:
     )
 
 
+# One counter for the entire module closure, even when only an import
+# contains a comprehension. A dictionary key/value pair is one selection.
+_JS_COMPREHENSION_LIMITS = f"""
+const __entryLimit = Number(process.env.THIRSTY_JS_MAX_COMPREHENSION_ENTRIES ?? __repeatSequenceLimit);
+let __projectionsLeft = BigInt(process.env.THIRSTY_JS_MAX_TOTAL_COMPREHENSION_ENTRIES ?? {MAX_SEQUENCE_RESULT_UNITS}n);
+if (!Number.isSafeInteger(__entryLimit) || __entryLimit < 0 || __entryLimit > __repeatSequenceLimit ||
+    __projectionsLeft < 0n || __projectionsLeft > 9223372036854775807n) {{
+  throw new RangeError('Invalid comprehension entry limit');
+}}
+function __reserveProjection(count, loc) {{
+  if (count >= __entryLimit) throw new RangeError('Comprehension result limit exceeded');
+  if (__projectionsLeft === 0n) __stop('{TOTAL_COMPREHENSION_LIMIT_ERROR}', loc);
+  __projectionsLeft--;
+}}
+"""
+
+
 # A native JS Set normalizes -0 to +0. Keep the first representative in
 # the value column of the same ordered index used for membership.
 _JS_ORDERED_SET = """
@@ -3522,34 +3558,25 @@ def _js_expression_value(
             )
         loop = "".join(loops)
         close = "} " * len(loops)
-        limit = (
-            "const __limit = Number(process.env.THIRSTY_JS_MAX_COMPREHENSION_ENTRIES "
-            "?? __repeatSequenceLimit); "
-            "if (!Number.isSafeInteger(__limit) || __limit < 0 || __limit > __repeatSequenceLimit) "
-            "throw new RangeError('Invalid comprehension entry limit'); "
-        )
         reservoir = isinstance(instruction, ReservoirComprehensionInstruction)
         size = "__items.length" if reservoir else "__entries"
-        guard = (
-            f"if ({size} >= __limit) "
-            "throw new RangeError('Comprehension result limit exceeded'); "
-        )
+        guard = f"__reserveProjection({size}, '{loc}'); "
         if isinstance(instruction, SetComprehensionInstruction):
             member = emit_iteration(instruction.projection)
             return (
-                f"__makeSet((function* () {{ {limit}let __entries = 0; {loop}{{ {guard}"
+                f"__makeSet((function* () {{ let __entries = 0; {loop}{{ {guard}"
                 f"__entries++; yield {member}; }} {close}}})(), '{loc}')"
             )
         if isinstance(instruction, DictComprehensionInstruction):
             key = emit_iteration(instruction.key)
             value = emit_iteration(instruction.value)
             return (
-                f"__dict((function* () {{ {limit}let __entries = 0; {loop}{{ {guard}"
+                f"__dict((function* () {{ let __entries = 0; {loop}{{ {guard}"
                 f"__entries++; yield [() => {key}, () => {value}]; }} "
                 f"{close}}})(), '{loc}')"
             )
         return (
-            f"(() => {{ {limit}const __items = []; "
+            f"(() => {{ const __items = []; "
             f"{loop}{{ {guard}__items.push({emit_iteration(instruction.projection)}); }} "
             f"{close}return __items; }})()"
         )
