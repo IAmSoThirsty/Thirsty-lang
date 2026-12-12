@@ -14,6 +14,7 @@ from typing import Any
 
 from utf.thirsty_lang import (
     async_dns,
+    async_https,
     binary_codec,
     casing_tools,
     crypto_tools,
@@ -22,14 +23,16 @@ from utf.thirsty_lang import (
     decimal_value,
     dns_tools,
     grapheme_tools,
+    https_stream,
     https_tools,
     process_lifecycle,
+    task_operations,
     text_tools,
     time_tools,
     timezone_tools,
     url_tools,
 )
-from utf.thirsty_lang.execution import checkpoint_execution
+from utf.thirsty_lang.execution import charge_network, checkpoint_execution
 from utf.thirsty_lang.file_lines import read_lines
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
@@ -87,7 +90,12 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
     },
     dns_tools.MODULE: {"lookup": "network"},
     async_dns.MODULE: {"begin": "network", "join": "network"},
+    async_https.MODULE: {"begin_get": "network", "begin_post": "network", "join": "network"},
     https_tools.MODULE: {"get": "network", "post": "network"},
+    https_stream.MODULE: {"get": "network"},
+    task_operations.MODULE: {
+        "join": "network", "ready": "network", "wait_any": "network", "wait_all": "network",
+    },
     "thirst::http": {
         "get": "network",
         "post": "network",
@@ -209,7 +217,10 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::http": frozenset(),
     dns_tools.MODULE: frozenset(),
     async_dns.MODULE: frozenset({"cancel"}),
+    async_https.MODULE: frozenset({"cancel"}),
     https_tools.MODULE: frozenset(),
+    https_stream.MODULE: frozenset(),
+    task_operations.MODULE: frozenset({"cancel"}),
     "thirst::env": frozenset(),
     "thirst::process": frozenset(),
     "thirst::log": frozenset(),
@@ -637,12 +648,15 @@ def _make_http_module() -> dict:
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=encoded, headers=headers, method=method)
         opener = urllib.request.build_opener(ExplicitRedirects())
+        charge_network(operations=1)
         try:
             with opener.open(req, timeout=float(timeout)) as response:
-                body = response.read(max_bytes + 1)
+                body: bytes = response.read(max_bytes + 1)
                 if len(body) > max_bytes:
                     raise ValueError("HTTP response exceeds max_bytes")
-                return str(body.decode("utf-8"))
+                text = body.decode("utf-8")
+                charge_network(input_bytes=len(body))
+                return text
         except urllib.error.HTTPError as exc:
             exc.close()
             raise
@@ -1330,6 +1344,7 @@ def _make_net_module() -> dict:
     def tcp_connect(host: str, port: int, timeout: float = 10) -> dict:
         family, endpoint = address(host, port)
         seconds = deadline(timeout)
+        charge_network(operations=1)
         sock = socket.socket(family, socket.SOCK_STREAM)
         try:
             sock.settimeout(seconds)
@@ -1352,6 +1367,7 @@ def _make_net_module() -> dict:
         family, endpoint = address(host, port, binding=True)
         seconds = deadline(timeout)
         bounded_int(backlog, 1, 128, "backlog")
+        charge_network(operations=1)
         sock = socket.socket(family, socket.SOCK_STREAM)
         try:
             sock.settimeout(seconds)
@@ -1371,6 +1387,7 @@ def _make_net_module() -> dict:
 
     def tcp_accept(handle: str) -> dict:
         with operation(handle, "listener") as (listener, seconds):
+            charge_network(operations=1)
             accepted, peer = listener.accept()
             try:
                 accepted.settimeout(seconds)
@@ -1389,18 +1406,22 @@ def _make_net_module() -> dict:
     def tcp_send(handle: str, data: str | list[int] | bytes) -> dict:
         encoded = payload(data)
         with operation(handle, "tcp") as (sock, _):
+            charge_network(operations=1)
             sock.sendall(encoded)
         return {"sent": len(encoded)}
 
     def tcp_receive(handle: str, max_bytes: int = 65536) -> dict:
         bounded_int(max_bytes, 1, max_transfer, "max_bytes")
         with operation(handle, "tcp") as (sock, _):
+            charge_network(operations=1)
             data = sock.recv(max_bytes)
+        charge_network(input_bytes=len(data))
         return {"data": list(data), "received": len(data), "eof": not data}
 
     def udp_bind(port: int, host: str = "127.0.0.1", timeout: float = 10) -> dict:
         family, endpoint = address(host, port, binding=True)
         seconds = deadline(timeout)
+        charge_network(operations=1)
         sock = socket.socket(family, socket.SOCK_DGRAM)
         try:
             sock.settimeout(seconds)
@@ -1423,6 +1444,7 @@ def _make_net_module() -> dict:
         family, endpoint = address(host, port)
         seconds = deadline(timeout)
         encoded = payload(data, max_datagram)
+        charge_network(operations=1)
         with socket.socket(family, socket.SOCK_DGRAM) as sock:
             sock.settimeout(seconds)
             sent = sock.sendto(encoded, endpoint)
@@ -1431,11 +1453,13 @@ def _make_net_module() -> dict:
     def udp_receive(handle: str, max_bytes: int = max_datagram) -> dict:
         bounded_int(max_bytes, 1, max_datagram, "max_bytes")
         with operation(handle, "udp") as (sock, _):
+            charge_network(operations=1)
             # One extra byte detects truncation instead of returning incomplete
             # data as a successful full datagram. Windows may raise WSAEMSGSIZE.
             data, peer = sock.recvfrom(max_bytes + 1)
         if len(data) > max_bytes:
             raise ValueError("UDP datagram exceeds max_bytes; datagram discarded")
+        charge_network(input_bytes=len(data))
         return {
             "data": list(data),
             "received": len(data),
@@ -1754,7 +1778,10 @@ STDLIB_MODULES = {
     url_tools.MODULE: url_tools.exports,
     dns_tools.MODULE: dns_tools.exports,
     async_dns.MODULE: async_dns.exports,
+    async_https.MODULE: async_https.exports,
     https_tools.MODULE: https_tools.exports,
+    https_stream.MODULE: https_stream.exports,
+    task_operations.MODULE: task_operations.exports,
     "thirst::crypto": _make_crypto_module,
     RESERVOIR_MODULE: _make_reservoir_module,
     "thirst::fs": _make_fs_module,
@@ -1862,7 +1889,7 @@ class LockedImports:
     """
 
     def __init__(self, project_root: str = "."):
-        from utf.thirsty_lang.package_manager import PackageManager, content_integrity
+        from utf.thirsty_lang.package_manager import PackageManager
 
         self.root = Path(project_root).resolve()
         manager = PackageManager(str(self.root))
@@ -1877,12 +1904,27 @@ class LockedImports:
                     f"integrity check failed: {names}; regenerate thirsty.lock"
                 )
             self.catalog = manager.verified_catalog
-            serialized = json.dumps(
-                self.lock, sort_keys=True, separators=(",", ":"), allow_nan=False
-            )
-            self.fingerprint = content_integrity(serialized.encode("utf-8"))
+            self.fingerprint = self._inventory_fingerprint()
         except (OSError, ValueError, TypeError) as exc:
             raise ImportError(f"Lockfile check failed: {exc}") from exc
+
+    def _inventory_fingerprint(self) -> str:
+        from utf.thirsty_lang.package_manager import content_integrity
+
+        serialized = json.dumps(
+            self.lock, sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        return content_integrity(serialized.encode("utf-8"))
+
+    def verified_fingerprint(self) -> str:
+        """Reject edits to the active inventory, including transitive dependencies."""
+        try:
+            current = self._inventory_fingerprint()
+        except (TypeError, ValueError, RecursionError, OverflowError) as exc:
+            raise ImportError("Invalid active lock inventory") from exc
+        if current != self.fingerprint:
+            raise ImportError("Verified lock inventory changed")
+        return current
 
     def package_source(self, requester: Path | None, name: str) -> Path:
         if self.catalog is None:
@@ -2014,7 +2056,7 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
             raise ImportError(f"File not found: {path_str}")
         # Lazy imports: the interpreter imports this module at top level.
         from utf.thirsty_lang.checker import check_ast
-        from utf.thirsty_lang.interpreter import Interpreter
+        from utf.thirsty_lang.interpreter import Interpreter, _ImportedSource
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
 
@@ -2042,6 +2084,9 @@ def resolve_import(path_str: str, locked: bool = False) -> object:
             if lock_context.catalog is not None:
                 interp._import_stack = (entry,)
             interp.set_locked(lock_context)
+        interp._imported_source = _ImportedSource.capture(
+            entry, ((interp._restrictions, lock_context),)
+        )
         baseline = set(interp.env.vars)  # builtins to exclude from the module
         interp.interpret(ast)
         module = {

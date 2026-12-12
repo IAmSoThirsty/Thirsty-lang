@@ -158,9 +158,13 @@ def matches_runtime_type(value: Any, expected: Type) -> bool:
             and value.declaration is expected.declaration_id
         )
     if isinstance(expected, TaskType):
-        from utf.thirsty_lang.async_dns import DnsTask, supports_task_type
+        from utf.thirsty_lang import async_dns, async_https
 
-        return type(value) is DnsTask and supports_task_type(expected)
+        return (
+            type(value) is async_dns.DnsTask and async_dns.supports_task_type(expected)
+        ) or (
+            type(value) is async_https.HttpsTask and async_https.supports_task_type(expected)
+        )
     if isinstance(expected, GenericType):
         raise TypeError(f"no guest runtime representation for {expected}")
     return False

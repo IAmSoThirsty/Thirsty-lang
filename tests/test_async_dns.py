@@ -8,7 +8,7 @@ import pytest
 
 from utf.thirsty_lang.async_dns import BEGIN_OP
 from utf.thirsty_lang.network_worker import run_worker
-from utf.thirsty_lang.task_scope import MAX_PENDING_TASKS, TaskScope
+from utf.thirsty_lang.task_scope import MAX_PENDING_TASKS, TaskKind, TaskScope
 
 from .test_js_policy import envelope, exchange
 from .test_js_source_modules import launch, write
@@ -118,8 +118,9 @@ def test_actual_worker_starts_before_join_and_is_reaped(tmp_path, retirement):
         f"while not Path({str(permit)!r}).exists(): sleep(0.01)\n"
         f"Path({str(late)!r}).touch()\n",
     )
-    owner: TaskScope[bytes] = TaskScope(lambda: None)
-    foreign: TaskScope[bytes] = TaskScope(lambda: None)
+    kind = TaskKind[bytes]()
+    owner = TaskScope(lambda: None)
+    foreign = TaskScope(lambda: None)
 
     def work(checkpoint):
         return run_worker(
@@ -132,25 +133,25 @@ def test_actual_worker_starts_before_join_and_is_reaped(tmp_path, retirement):
         )
 
     try:
-        ticket = owner.start("fixture", work, subject="fixture-owner")
+        ticket = owner.start(kind, "fixture", work, subject="fixture-owner")
         end = monotonic() + 8
         while not ready.exists() and monotonic() < end:
             sleep(0.01)
         assert ready.exists(), "worker had not started before join or cancel"
-        assert owner.target(ticket, subject="fixture-owner") == "fixture"
+        assert owner.target(kind, ticket, subject="fixture-owner") == "fixture"
         with pytest.raises(ValueError, match="not active"):
-            foreign.target(ticket, subject="fixture-owner")
+            foreign.target(kind, ticket, subject="fixture-owner")
         with pytest.raises(ValueError, match="not active"):
-            owner.target(ticket, subject="unrelated-subject")
+            owner.target(kind, ticket, subject="unrelated-subject")
         if retirement == "cancel":
-            assert owner.cancel(ticket, subject="fixture-owner")
+            assert owner.cancel(kind, ticket, subject="fixture-owner")
         else:
             owner.close()
         permit.touch()
         sleep(0.12)
         assert not late.exists()
         with pytest.raises(ValueError, match="not active"):
-            owner.join(ticket, lambda: None, subject="fixture-owner")
+            owner.join(kind, ticket, lambda: None, subject="fixture-owner")
     finally:
         owner.close()
         foreign.close()

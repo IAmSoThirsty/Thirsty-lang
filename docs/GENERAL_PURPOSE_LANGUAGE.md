@@ -214,6 +214,8 @@ independently replay the stored proof.
 
 Scalar Boolean values no longer act as numbers in language operators.
 Arithmetic, ordering, and arithmetic negation with a `Bool` raise a type error.
+Native integer arithmetic on both hosts follows the operator's
+[integer magnitude ceiling](EXECUTION_CONTROL.md#integer-arithmetic-limits).
 `Bool == Bool` and `Bool != Bool` are valid; equality or inequality between a
 Bool and another present type is rejected, including `true == 1`. Equality
 and inequality against `none` test presence for every type, including Bool.
@@ -1069,6 +1071,128 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Shared task operations
+
+Import `thirst::tasks` to join, check or cancel tasks from either the DNS or
+HTTPS adapter on the reference and governed Node hosts. `join(task)` consumes
+the task and returns its adapter result. When the checker knows the result type
+of a `Task[T]`, it infers `T` for the call, including calls through an
+inferred alias of `tasks.join`. An explicit callable can specialize both
+types, such as `Callable[Task[Tuple[String]], Tuple[String]]`. An argument of
+type `Task[Any]` yields an `Any` result.
+
+```thirsty
+import "thirst::async_dns" as dns
+import "thirst::tasks" as tasks
+
+drink pending = dns.begin("localhost", 5000)
+drink finish = tasks.join
+drink addresses: Tuple[String] = finish(pending)
+for address in addresses { pour address }
+```
+
+Grant `import` on both namespaces, `network` on
+`thirst::dns.lookup:localhost.`, and `write` on `stdout` for this example.
+`ready(task)` reports whether work has completed, with the same Boolean
+result for success and failure. The task remains available to join or
+cancel afterward. Both readiness and result delivery require the
+original target's network authority under the creator and live consumer
+restrictions. Joining checks again immediately before releasing the outcome.
+`cancel(task)` retires the task using the holder's active handle and
+requires no network grant.
+
+### Waiting on a group
+
+`wait_any(timeout_ms, first[, second, third, fourth])` returns the
+zero-based index of a completed task. It accepts one to four distinct,
+active tasks and a timeout from 0 to 15000 milliseconds. A timeout of 0
+checks the current group once. A return value of `-1` means the wait
+expired. If several tasks are already complete in a check, the first one
+in the argument order wins. Failed tasks count as complete, and joining
+the selected task is where the result or error is delivered.
+
+```thirsty
+import "thirst::async_dns" as dns
+import "thirst::tasks" as tasks
+
+drink pending = [dns.begin("localhost"), dns.begin("localhost")]
+drink selected = tasks.wait_any(5000, pending[0], pending[1])
+thirsty (selected >= 0) {
+    drink addresses = tasks.join(pending[selected])
+    pour length(addresses) > 0
+    tasks.cancel(pending[1 - selected])
+}
+```
+
+The same grants as the preceding example apply. A group may mix DNS and
+HTTPS tasks. Before the wait and again before revealing the index or
+timeout, the host checks each candidate's original network target under
+its creator's restrictions and the current caller's restrictions. The
+wait leaves all tasks available for later joins or cancellation and
+honors the run's execution limits.
+
+Use `wait_all(timeout_ms, first[, second, third, fourth])` when every
+task must complete before execution continues. It returns `True` when the
+whole group has completed or `False` when the timeout expires with one or
+more tasks pending. Use 0 to check without waiting. The same group limits,
+network authority checks, and execution limits apply. The wait shares a
+single timeout across the group. An error still counts as a completion,
+and each task stays available for a separate `join` or `cancel`.
+
+```thirsty
+import "thirst::async_dns" as dns
+import "thirst::tasks" as tasks
+
+drink first = dns.begin("localhost")
+drink second = dns.begin("localhost")
+thirsty (tasks.wait_all(5000, first, second)) {
+    pour length(tasks.join(first)) > 0
+    pour length(tasks.join(second)) > 0
+} hydrated {
+    tasks.cancel(first)
+    tasks.cancel(second)
+}
+```
+
+## Asynchronous HTTPS tasks
+
+Use `thirst::async_https` to start a certificate-verified GET or POST against
+a pinned numeric peer while the program continues. `begin_get(url, peer[,
+timeout_ms, max_bytes])` and `begin_post(url, peer, body[, media_type,
+timeout_ms, max_bytes])` return opaque `Task[Dict[String, Any]]` handles.
+`join(task)` consumes the handle and returns a dictionary with `status`
+as an `Int` and `body` as immutable `Bytes`.
+
+```thirsty
+import "thirst::async_https" as https
+
+drink request: Task[Dict[String, Any]] = https.begin_get(
+    "https://app.example/report", "192.0.2.10", 5000, 1024
+)
+pour "Request started"
+drink response = https.join(request)
+pour response["status"]
+```
+
+This example uses documentation addresses. A deployment selects its own
+certificate name, network peer, and policy. Grant `import` on
+`thirst::async_https` and `network` on the exact
+`thirst::https.get:https://app.example/report via 192.0.2.10` target for this
+example. The POST target also includes the normalized media type and the
+SHA-256 digest of the original upload bytes. The TLS worker honors the
+existing request validation, reply limits, and redirect behavior. Use a
+separate `write` grant for stdout.
+
+The network grant is checked at dispatch. Joining checks it under the
+creator's and live consumer's restrictions, then checks again immediately
+before delivering the result. `cancel(task)` retires the work without a
+network grant or response disclosure. Exiting the run reaps pending workers.
+A peer may already have acted on a POST before cancellation succeeds.
+
+DNS and HTTPS share a four-task limit per run, including completed tasks
+whose results are unclaimed. `Task[Any]` can hold either kind. Each adapter
+accepts only its own tasks for join and cancellation.
+
 ## Asynchronous DNS tasks
 
 Import `thirst::async_dns` to start bounded system-resolver work while the
@@ -1088,8 +1212,9 @@ for address in addresses { pour address }
 
 Grant `import` on `thirst::async_dns`, `network` on
 `thirst::dns.lookup:localhost.`, and `write` on `stdout` for this example.
-The first network decision authorizes dispatch. Joining rechecks that
-exact network target under both the creator's and the live consumer's
+The first network decision authorizes dispatch. Before waiting and again
+just before delivery, joining rechecks that exact network target under
+both the creator's and the live consumer's
 restrictions before returning any addresses. The task can be passed as
 `Task[Any]` or `Task[Tuple[String]]`. Its result is consumable once.
 An unrelated value passed through `Any` cannot impersonate a task.
@@ -1809,6 +1934,12 @@ A send receipt does not establish delivery, authorization, or successful
 processing by the peer. Loopback tests exercise OS behavior; public network
 services were not contacted to establish these results.
 
+Ordinary runs share host-selected operation and response-payload
+allowances across their network adapters. An over-budget dispatch stops
+before contacting the peer. A response that exceeds the remaining byte
+allowance stops before delivery to guest code. See
+[cumulative network budgets](EXECUTION_CONTROL.md#cumulative-network-budgets).
+
 ## Governed DNS address lookup
 
 Import `thirst::dns` to resolve a DNS name through the host system resolver on
@@ -1911,6 +2042,48 @@ when true => DENY
 A canceled or timed-out POST can have reached the server before the client
 stops. Retrying requires a new authorization and may repeat the server-side
 effect. Treat a response as an observation from the peer.
+
+## Governed HTTPS response streams
+
+Use `thirst::https_stream` to process an HTTPS GET body as bounded
+`Bytes` chunks. Creating the `Unfold[Bytes]` performs no network
+request. Each traversal opens a fresh connection and starts from the
+beginning of the response. The URL must name an HTTPS origin, and the
+caller must supply the exact numeric peer. Both hosts use the certificate
+identity of the URL and send the request only to that peer.
+
+```thirsty
+import "thirst::https_stream" as https
+
+drink report: Unfold[Bytes] = https.get(
+    "https://app.example/report", "192.0.2.10", 10000, 262144, 4096
+)
+for chunk in report {
+    pour length(chunk)
+}
+```
+
+`get(url, peer[, timeout_ms, max_bytes, chunk_bytes])` defaults to
+5,000 milliseconds, 1 MiB, and 16 KiB chunks. A single timeout of 1 to
+15,000 milliseconds covers connecting, reading, and time between pulls.
+Each chunk contains up to the requested size, from 1 byte to 64 KiB.
+The body limit covers the whole traversal. Each run can hold up to four
+active HTTPS streams. Both hosts close the connection on exhaustion, early
+exit, a failed read, or run shutdown.
+
+TARL separately admits the module import and an exact network target such
+as `thirst::https_stream.get:https://app.example/report via 192.0.2.10`.
+The connection requires its own decision. Before a pull and before
+returning its bytes or end-of-stream result, the host rechecks the target
+under the creator and consumer restrictions. A successful grant for
+`thirst::https.get` has its own target spelling.
+
+The stream accepts 2xx responses and reports other statuses as errors.
+To inspect a redirect or error response status, use the buffered
+`thirst::https.get`. HTTP framing is checked as bytes arrive. A program
+can act on a chunk before a later network or framing error is known. The
+bytes do not include HTTP chunk framing and need not align with text or
+application record boundaries.
 
 ## Serialization, SQL, crypto, and locks
 
@@ -3805,6 +3978,32 @@ authorization after those callbacks return. Nested imports and exported
 functions retain the caller’s governance. The launcher opens the
 command-line entry file.
 
+### Retained functions from reference source imports
+
+A function imported under a verified `LockedImports` context keeps the
+canonical project root, full lock fingerprint, runtime fingerprint and
+defining file digest from its load. The interpreter checks these against
+the active locks when the function is called and before mediated effects.
+A method, nested closure, suspended generator or `cascade` retains the same
+requirements. A conflicting lock or withdrawal of an original lock provider
+raises `GovernanceViolation` before the next guarded operation. A guest
+`spillage` handler cannot convert this denial into a successful return.
+
+An embedding host can replace a lock with a newly verified equivalent lock
+for the same root. After an upgrade, import the module again and use its new
+exports. Even if the defining file is unchanged, a different dependency
+inventory invalidates the retained function. The interpreter recomputes
+the canonical fingerprint of the in-memory inventory, so editing a dependency
+digest in place also blocks the call. Enabling a lock after an
+unlocked import also requires a fresh import. Calls use the already loaded
+code and the current lock contexts. They do not reread files on every call.
+
+This applies to guest source imported through the reference interpreter
+and the standalone file resolver. Custom Python lock adapters still govern
+their own reads. Only the built-in verified lock supplies this source
+identity. Directly supplied entry ASTs and arbitrary Python callbacks
+remain trusted host inputs.
+
 ### Local source modules on governed Node
 
 Use module-scope imports such as `import "workers/report.thirsty" as report`.
@@ -4141,10 +4340,10 @@ additional behavior is safe to ignore.
 
 OS isolation, complete runtime resource limits, descriptor-relative file I/O,
 full static effect typing, and a constrained Python bridge remain planned.
-Imports are checked by all active caller/definer lock restrictions. A lockfile
-does not yet prove the defining-source identity of a foreign callable already
-injected by the embedding host; that M6 provenance boundary remains open, and
-Python embedding remains trusted. Static obligation reports are syntactic and
+The reference interpreter checks the [defining lock of imported guest
+functions](GENERAL_PURPOSE_LANGUAGE.md#retained-functions-from-reference-source-imports). Arbitrary
+Python callbacks and host-supplied ASTs still depend on trusted embedding.
+Static obligation reports are syntactic and
 do not claim complete discovery through dynamic calls or imported-module bodies.
 Robotics and swarm work is deferred until priority fixes and the general-purpose
 language milestones are implemented and verified.

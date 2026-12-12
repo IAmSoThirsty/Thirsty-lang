@@ -15,7 +15,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import __version__, async_dns, dns_tools
+from utf.thirsty_lang import (
+    __version__,
+    async_dns,
+    async_https,
+    dns_tools,
+    https_stream,
+    https_tools,
+    task_operations,
+)
 from utf.thirsty_lang.ast import (
     ArrayLiteral,
     AssignStmt,
@@ -94,7 +102,14 @@ from utf.thirsty_lang.control_flow_instructions import (
     YieldInstruction,
 )
 from utf.thirsty_lang.enum_values import EnumValue
-from utf.thirsty_lang.execution import ExecutionLimits, resolve_execution_mode
+from utf.thirsty_lang.execution import (
+    DEFAULT_MAX_INTEGER_BITS,
+    INTEGER_BIT_LIMIT_ERROR,
+    INTEGER_BITS_ENV,
+    MAX_INTEGER_BITS,
+    ExecutionLimits,
+    resolve_execution_mode,
+)
 from utf.thirsty_lang.expression_instructions import (
     BinaryInstruction,
     CombineInstruction,
@@ -200,6 +215,21 @@ def _add_execution_limit_options(parser, *, node=False):
         help="Maximum guest file payload bytes per run (default: 16777216)",
     )
     parser.add_argument(
+        "--max-network-operations",
+        type=int,
+        help="Maximum network adapter operations per run (default: 256)",
+    )
+    parser.add_argument(
+        "--max-network-input-bytes",
+        type=int,
+        help="Maximum bytes of network response payload delivered per run (default: 16777216)",
+    )
+    parser.add_argument(
+        "--max-integer-bits",
+        type=int,
+        help=f"Maximum magnitude bits for Int arithmetic (default: {DEFAULT_MAX_INTEGER_BITS})",
+    )
+    parser.add_argument(
         "--max-comprehension-entries",
         type=int,
         help=f"Maximum entries per comprehension (default: {MAX_SEQUENCE_RESULT_UNITS})",
@@ -218,6 +248,9 @@ def _execution_limits(args):
             "max_comprehension_entries",
             "max_file_input_bytes",
             "max_file_output_bytes",
+            "max_network_operations",
+            "max_network_input_bytes",
+            "max_integer_bits",
         )
         if (value := getattr(args, name, None)) is not None
     }
@@ -371,6 +404,20 @@ def main():
         metavar="FILE",
         help="Ed25519 proof-signer private key file from 'tarl keygen'",
     )
+
+    contain_parser = subparsers.add_parser(
+        "contain", help="Apply OS process limits to a run or run-js command",
+        allow_abbrev=False,
+    )
+    contain_parser.add_argument(
+        "--memory-bytes", type=int, metavar="BYTES",
+        help="Maximum memory charged to the supervised process group",
+    )
+    contain_parser.add_argument(
+        "--wall-seconds", type=float, metavar="SECONDS",
+        help="Maximum elapsed time for the supervised command",
+    )
+    contain_parser.add_argument("run_arguments", nargs=argparse.REMAINDER, metavar="RUN ...")
 
     # repl
     repl_parser = subparsers.add_parser("repl", help="Start interactive REPL")
@@ -778,6 +825,8 @@ def main():
     try:
         if args.command == "run":
             cmd_run(args)
+        elif args.command == "contain":
+            cmd_contain(args)
         elif args.command == "repl":
             cmd_repl(args)
         elif args.command == "fmt":
@@ -994,6 +1043,26 @@ def _check_shield_subject(subject, signed):
         raise ShieldDenied("shield requires a matching signed subject")
 
 
+def cmd_contain(args):
+    """Apply kernel resource limits around a child CLI run."""
+    from utf.thirsty_lang.contained_run import ProcessDeadlineExceeded, run_contained
+
+    arguments = args.run_arguments
+    if arguments[:1] == ["--"]:
+        arguments = arguments[1:]
+    try:
+        status = run_contained(
+            arguments, memory_bytes=args.memory_bytes, wall_seconds=args.wall_seconds
+        )
+    except ProcessDeadlineExceeded as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(124)
+    except KeyboardInterrupt:
+        print("Error: execution stopped: operator interrupted contained run", file=sys.stderr)
+        sys.exit(130)
+    sys.exit(status)
+
+
 def cmd_run(args):
     """Execute a .thirsty file."""
     with ExitStack() as resources:
@@ -1097,6 +1166,9 @@ result
                 "max_comprehension_entries",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
+                "max_network_operations",
+                "max_network_input_bytes",
+                "max_integer_bits",
                 "policy",
                 "context_schema",
                 "authority",
@@ -1172,6 +1244,9 @@ result
             "max_comprehension_entries",
             "max_file_input_bytes",
             "max_file_output_bytes",
+            "max_network_operations",
+            "max_network_input_bytes",
+            "max_integer_bits",
         ):
             if getattr(args, name, None) is not None:
                 option = name.replace("_", "-")
@@ -1894,6 +1969,9 @@ def cmd_run_js(args):
                 "max_comprehension_entries",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
+                "max_network_operations",
+                "max_network_input_bytes",
+                "max_integer_bits",
             )
         ):
             raise ValueError(
@@ -2241,6 +2319,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.typesys import (
         BytesType,
         PositionalTupleType,
+        TaskType,
         TupleType,
         UnfoldType,
     )
@@ -2257,9 +2336,9 @@ def _transpile_to_js(
         return header + _shield_javascript(
             checked_body(block), policy, context_schema=context_schema
         )
-    lines = ["// Generated by Thirsty-Lang compiler", _JS_PRIMITIVES, ""]
-
     guarded = policy is not None
+    primitives = _JS_GOVERNED_PRIMITIVES if guarded else _JS_PRIMITIVES
+    lines = ["// Generated by Thirsty-Lang compiler", primitives, ""]
     input_modules = {
         PATH_MODULE,
         TIME_MODULE,
@@ -2381,7 +2460,8 @@ def _transpile_to_js(
             lines.insert(line, f"__typeTestNominals.add({json.dumps(tag)});")
     if policy is not None:
         mode = ast.header.mode if ast.header else None
-        generators = stream_operators or GeneratorDecl in runtime_features
+        streaming_https = https_stream.MODULE in imported_paths
+        generators = stream_operators or streaming_https or GeneratorDecl in runtime_features
         lines[prelude_index] = host_prelude(
             policy,
             pure=mode == "pure",
@@ -2393,7 +2473,9 @@ def _transpile_to_js(
             urls=URL_MODULE in imported_paths,
             dns=DNS_MODULE in imported_paths,
             async_dns=async_dns.MODULE in imported_paths,
+            async_https=async_https.MODULE in imported_paths,
             https=HTTPS_MODULE in imported_paths,
+            https_stream=streaming_https,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,
@@ -2401,6 +2483,8 @@ def _transpile_to_js(
             tuple_contracts=TupleType in runtime_features,
             positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
+            task_contracts=TaskType in runtime_features,
+            task_operations=task_operations.MODULE in imported_paths,
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             file_lines=FILE_LINES_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
@@ -2412,8 +2496,7 @@ def _transpile_to_js(
             type_tests=TypeTest in runtime_features,
             fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
-            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths)
-            or GeneratorDecl in runtime_features,
+            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths) or generators,
             typed_unfolds=UnfoldType in runtime_features,
             stream_operators=stream_operators,
             generators=generators,
@@ -2538,6 +2621,7 @@ def _emit_js_module(
         BytesType,
         FountainType,
         PositionalTupleType,
+        TaskType,
         TupleType,
         Type,
         UnfoldType,
@@ -2812,6 +2896,8 @@ def _emit_js_module(
                     runtime_features.add(TupleType)
                 elif part[0] == "TupleShape":
                     runtime_features.add(PositionalTupleType)
+                elif part[0] == "Task":
+                    runtime_features.add(TaskType)
                 pending.extend(part[1:])
         if isinstance(stmt, TypeTestInstruction):
             readiness = None
@@ -3042,12 +3128,12 @@ function __truth(v) {
   if (immutable) return immutable.items.length !== 0;
   return Array.isArray(v) || typeof v === 'string' ? v.length !== 0 : Boolean(v);
 }
-function __neg(v) {
+/*__INTEGER_LIMIT_HELPERS__*/function __neg(v) {
   const decimal = __decimalValues.get(v);
   if (decimal) return __makeDecimal(-decimal.coefficient, decimal.scale);
   if (typeof v === 'boolean') throw new TypeError('Unary minus does not accept Bool');
   if (!['number', 'bigint'].includes(typeof v)) throw new Error('Numeric operand required');
-  return -v;
+/*__INTEGER_LIMIT_NEGATION__*/  return -v;
 }
 /*__CONCAT_HELPER__*/function __binary(op, a, b) {
   const boolA = typeof a === 'boolean', boolB = typeof b === 'boolean';
@@ -3097,7 +3183,7 @@ function __neg(v) {
   if (Array.isArray(a) || Array.isArray(b)) throw new Error('Array operators unsupported by JS target');
   const numeric = x => ['number', 'bigint'].includes(typeof x);
   if (!numeric(a) || !numeric(b)) throw new Error('Numeric operands required by JS target');
-  if (op === '/' && typeof a === 'bigint' && typeof b === 'bigint') return __intDivide(a, b);
+/*__INTEGER_LIMIT_OPERANDS__*/  if (op === '/' && typeof a === 'bigint' && typeof b === 'bigint') return __intDivide(a, b);
   if (op === '<') return a < b;
   if (op === '<=') return a <= b;
   if (op === '>') return a > b;
@@ -3108,10 +3194,7 @@ function __neg(v) {
     a = Number(a); b = Number(b);
   }
   if ((op === '/' || op === '%') && (b === 0 || b === 0n)) throw new Error('Division by zero');
-  if (op === '+') return a + b;
-  if (op === '-') return a - b;
-  if (op === '*') return a * b;
-  if (op === '/') return a / b;
+/*__INTEGER_ARITHMETIC_RESULTS__*/  if (op === '/') return a / b;
   if (op === '%') {
     let r = a % b;
     if (r === 0) return b < 0 ? -0 : 0;
@@ -3121,7 +3204,61 @@ function __neg(v) {
 }
 """.replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n") + DECIMAL_RUNTIME
 
-_JS_PRIMITIVES = (
+_JS_INTEGER_LIMIT_HELPERS = r"""const __integerBitLimit = Number(
+  process.env./*__INTEGER_BITS_ENV__*/ ?? /*__DEFAULT_MAX_INTEGER_BITS__*/
+);
+if (!Number.isSafeInteger(__integerBitLimit) ||
+    __integerBitLimit < 0 || __integerBitLimit > /*__MAX_INTEGER_BITS__*/) {
+  throw new RangeError('Invalid Node integer bit limit');
+}
+const __integerMagnitude = 1n << BigInt(__integerBitLimit);
+const __integerProductSmall = 1n << BigInt(Math.floor(__integerBitLimit / 2));
+function __checkIntegerWidth(value) {
+  if (typeof value === 'bigint' && (value <= -__integerMagnitude || value >= __integerMagnitude)) {
+    __stop(/*__INTEGER_LIMIT_ERROR__*/);
+  }
+  return value;
+}
+function __integerWidth(value) {
+  return value.toString(2).length - (value < 0n ? 1 : 0);
+}
+function __checkIntegerProduct(a, b) {
+  if (typeof a === 'bigint' && a !== 0n && b !== 0n &&
+      (a <= -__integerProductSmall || a >= __integerProductSmall ||
+       b <= -__integerProductSmall || b >= __integerProductSmall) &&
+      __integerWidth(a) + __integerWidth(b) - 1 > __integerBitLimit) {
+    __stop(/*__INTEGER_LIMIT_ERROR__*/);
+  }
+}
+"""
+_JS_INTEGER_LIMIT_OPERANDS = """  if (op === '+' || op === '-' || op === '*' || op === '/' || op === '%') {
+    __checkIntegerWidth(a);
+    __checkIntegerWidth(b);
+  }
+"""
+_JS_BOUNDED_ARITHMETIC_RESULTS = """  if (op === '+') return __checkIntegerWidth(a + b);
+  if (op === '-') return __checkIntegerWidth(a - b);
+  if (op === '*') {
+    __checkIntegerProduct(a, b);
+    return __checkIntegerWidth(a * b);
+  }
+"""
+_JS_PLAIN_ARITHMETIC_RESULTS = """  if (op === '+') return a + b;
+  if (op === '-') return a - b;
+  if (op === '*') return a * b;
+"""
+
+
+def _plain_integer_arithmetic(primitives: str) -> str:
+    return (
+        primitives.replace("/*__INTEGER_LIMIT_HELPERS__*/", "")
+        .replace("/*__INTEGER_LIMIT_NEGATION__*/", "")
+        .replace("/*__INTEGER_LIMIT_OPERANDS__*/", "")
+        .replace("/*__INTEGER_ARITHMETIC_RESULTS__*/", _JS_PLAIN_ARITHMETIC_RESULTS)
+    )
+
+
+_JS_PRIMITIVES_WITH_CONCAT = (
     _JS_PRIMITIVES_TEMPLATE.replace(
         "/*__SEQUENCE_RESULT_LIMIT__*/", str(MAX_SEQUENCE_RESULT_UNITS)
     )
@@ -3140,9 +3277,22 @@ _JS_PRIMITIVES = (
     )
     .replace("/*__CONCAT_AFTER__*/", "\n  }")
 )
+_JS_PRIMITIVES = _plain_integer_arithmetic(_JS_PRIMITIVES_WITH_CONCAT)
+_JS_GOVERNED_PRIMITIVES = (
+    _JS_PRIMITIVES_WITH_CONCAT.replace(
+        "/*__INTEGER_LIMIT_HELPERS__*/",
+        _JS_INTEGER_LIMIT_HELPERS.replace("/*__INTEGER_BITS_ENV__*/", INTEGER_BITS_ENV)
+        .replace("/*__DEFAULT_MAX_INTEGER_BITS__*/", str(DEFAULT_MAX_INTEGER_BITS))
+        .replace("/*__MAX_INTEGER_BITS__*/", str(MAX_INTEGER_BITS))
+        .replace("/*__INTEGER_LIMIT_ERROR__*/", json.dumps(INTEGER_BIT_LIMIT_ERROR)),
+    )
+    .replace("/*__INTEGER_LIMIT_NEGATION__*/", "  __checkIntegerWidth(v);\n")
+    .replace("/*__INTEGER_LIMIT_OPERANDS__*/", _JS_INTEGER_LIMIT_OPERANDS)
+    .replace("/*__INTEGER_ARITHMETIC_RESULTS__*/", _JS_BOUNDED_ARITHMETIC_RESULTS)
+)
 
 # The shield v1 compiler must reproduce its previously signed artifact bytes.
-_JS_SHIELD_PRIMITIVES = (
+_JS_SHIELD_PRIMITIVES = _plain_integer_arithmetic(
     _JS_PRIMITIVES_TEMPLATE.replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
     .replace("/*__CONCAT_HELPER__*/", "")
     .replace("/*__CONCAT_BEFORE__*/", "")
@@ -4803,6 +4953,19 @@ def _emit_manifest(
                 *(
                     [{"action": "network", "target_prefix": dns_tools.TARGET_PREFIX}]
                     if async_dns.MODULE in modules
+                    else []
+                ),
+                *(
+                    [
+                        {"action": "network", "target_prefix": https_tools.TARGET_PREFIX},
+                        {"action": "network", "target_prefix": https_tools.POST_TARGET_PREFIX},
+                    ]
+                    if async_https.MODULE in modules
+                    else []
+                ),
+                *(
+                    [{"action": "network", "target_prefix": https_stream.TARGET_PREFIX}]
+                    if https_stream.MODULE in modules
                     else []
                 ),
                 {"action": "write", "target": "stdout"},

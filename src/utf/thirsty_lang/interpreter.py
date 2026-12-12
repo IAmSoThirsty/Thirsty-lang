@@ -16,12 +16,19 @@ from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlProof
-from utf.thirsty_lang import async_dns, dns_tools, https_tools
+from utf.thirsty_lang import (
+    async_dns,
+    async_https,
+    dns_tools,
+    https_stream,
+    https_tools,
+    task_operations,
+)
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -106,6 +113,8 @@ from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
     ExecutionLimits,
+    charge_network,
+    check_integer_arithmetic,
     execution_diagnostic_token,
     resolve_execution_mode,
 )
@@ -147,6 +156,7 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationIntentDenied,
     require_unprotected_audit_destination,
 )
+from utf.thirsty_lang.task_scope import TaskAuthorization
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
@@ -162,6 +172,7 @@ from utf.thirsty_lang.typesys import (
     RangeType,
     StringType,
     StructType,
+    TaskJoinType,
     Type,
     TypeAlias,
     compile_type_alias,
@@ -210,6 +221,7 @@ def _merge_execution_frames(frames):
 @contextmanager
 def _execution_scope(frames):
     combined = _merge_execution_frames((*_EXECUTION_FRAMES.get(), *frames))
+    _check_imported_sources(combined)
     token = _EXECUTION_FRAMES.set(combined)
     pure_token = _PURE_EXECUTION.set(
         _PURE_EXECUTION.get() or any(frame.pure for frame in combined)
@@ -237,6 +249,77 @@ class _ExecutionRestrictions:
     lock: Any = field(default_factory=RLock, repr=False, compare=False)
     native_values: NativeValueRegistry = field(default_factory=NativeValueRegistry)
     mutable_contracts: MutableContracts = field(default_factory=MutableContracts)
+
+
+class _LockIdentity(NamedTuple):
+    root: Path
+    fingerprint: str
+    runtime: str
+    digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class _ImportedSource:
+    """Identity of the bytes admitted for a reference source module."""
+
+    path: Path
+    providers: tuple[_ExecutionRestrictions, ...]
+    identity: _LockIdentity | None
+
+    @classmethod
+    def capture(cls, path: Path, bindings):
+        providers = []
+        identity = None
+        for restrictions, lock in bindings:
+            if type(lock) is not LockedImports:
+                continue
+            candidate = cls._identity(lock, path)
+            if identity is not None and candidate != identity:
+                raise GovernanceViolation(str(path), "conflicting source locks")
+            identity = candidate
+            providers.append(restrictions)
+        return cls(path, tuple(providers), identity)
+
+    @staticmethod
+    def _identity(lock: LockedImports, path: Path) -> _LockIdentity:
+        try:
+            return _LockIdentity(
+                lock.root,
+                lock.verified_fingerprint(),
+                lock.lock["runtime_integrity"],
+                lock.source_integrity(path),
+            )
+        except (ImportError, KeyError, TypeError, ValueError) as error:
+            raise GovernanceViolation(
+                str(path), "defining source or active lock inventory is invalid"
+            ) from error
+
+    def check(self, current: dict[int, LockedImports]) -> None:
+        if any(id(provider) not in current for provider in self.providers):
+            raise GovernanceViolation(str(self.path), "defining source lock withdrawn")
+        for lock in current.values():
+            if (
+                self.identity is None
+                or self._identity(lock, self.path) != self.identity
+            ):
+                raise GovernanceViolation(
+                    str(self.path), "defining source does not match the active lock"
+                )
+
+
+def _check_imported_sources(frames: tuple[_ExecutionFrame, ...]) -> None:
+    """Require every original provider and every active native lock to agree."""
+    if not any(frame.owner._imported_source is not None for frame in frames):
+        return
+    current = {
+        id(frame.owner._restrictions): lock
+        for frame in frames
+        if type(lock := frame.owner.locked_imports) is LockedImports
+    }
+    for frame in frames:
+        origin = frame.owner._imported_source
+        if origin is not None:
+            origin.check(current)
 
 
 @dataclass
@@ -479,6 +562,7 @@ class Interpreter:
         self._allow_ungoverned = allow_ungoverned
         self._execution_governed = governed
         self._restrictions = _ExecutionRestrictions()
+        self._imported_source: _ImportedSource | None = None
         self.source_directory = Path.cwd()
         self._import_stack: tuple[Path, ...] = ()
         self._diagnostic_paths: tuple[Path, ...] = ()
@@ -616,15 +700,18 @@ class Interpreter:
             bound.__dict__["_thirsty_callable_signature"] = signature
         return bound
 
-    def _active_import_locks(self):
-        locks = []
-        seen = set()
-        for frame in (*_EXECUTION_FRAMES.get(), self._execution_frame()):
-            locked = frame.owner.locked_imports
-            if locked is not None and id(locked) not in seen:
-                seen.add(id(locked))
-                locks.append(locked)
-        return locks
+    def _import_bindings(self):
+        providers = {
+            id(frame.owner._restrictions): frame.owner._restrictions
+            for frame in (*_EXECUTION_FRAMES.get(), self._execution_frame())
+        }
+        return tuple((owner, owner.locked_imports) for owner in providers.values())
+
+    def _active_import_locks(self, bindings=None):
+        if bindings is None:
+            bindings = self._import_bindings()
+        distinct = {id(lock): lock for _, lock in bindings if lock is not None}
+        return list(distinct.values())
 
     @property
     def tarl_runtime(self):
@@ -1462,6 +1549,7 @@ class Interpreter:
         source_integrity: str | None = None,
         publication_dispatch: PublicationDispatch | None = None,
         removal_audit: ExitStack | None = None,
+        authorization_checks: list[TaskAuthorization] | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
@@ -1475,6 +1563,7 @@ class Interpreter:
         frames = _merge_execution_frames(
             (*_EXECUTION_FRAMES.get(), self._execution_frame())
         )
+        _check_imported_sources(frames)
         if any(
             frame.effects is not None and (action, target) not in frame.effects
             for frame in frames
@@ -1518,6 +1607,36 @@ class Interpreter:
             (owner, owner._authorization_snapshot())
             for owner in (*owners, *(alias for alias, _ in aliases))
         ]
+        policy_bindings = (
+            tuple(
+                (runtime, runtime.policy, runtime.policy_revision, runtime._audit_configuration_revision)
+                for owner, _ in snapshots if isinstance(runtime := owner.tarl_runtime, TarlRuntime)
+            ) if authorization_checks is not None else ()
+        )
+
+        def check_live_controls() -> None:
+            _check_imported_sources(frames)
+            for owner, snapshot in snapshots:
+                changed = owner._changed_authorization(snapshot, action, target)
+                violation = changed or owner._hardened_precheck(action, target)
+                if violation is not None:
+                    raise violation
+
+        def check_bindings() -> None:
+            _check_imported_sources(frames)
+            for owner, snapshot in snapshots:
+                violation = owner._changed_authorization(snapshot, action, target)
+                if violation is not None:
+                    raise violation
+            for runtime, policy, revision, audit_revision in policy_bindings:
+                if (
+                    runtime.policy is not policy or runtime.policy_revision != revision
+                    or runtime._audit_configuration_revision != audit_revision
+                ):
+                    raise GovernanceViolation(
+                        f"{action} {target}", "policy or audit configuration changed during authorization",
+                    )
+
         guarded_path = (freeze_path or expected_canonical is not None) and any(
             owner.path_guard is not None for owner, _ in snapshots
         )
@@ -1573,21 +1692,11 @@ class Interpreter:
                 and prepare_guarded_path is not None
             ):
                 self._invoke(prepare_guarded_path, selected_path)
-            # Policy and preparation callbacks cannot revoke or replace an
-            # earlier binding and still release this authorization.
-            for owner, snapshot in snapshots:
-                changed = owner._changed_authorization(snapshot, action, target)
-                violation = changed or owner._hardened_precheck(action, target)
-                if violation is not None:
-                    raise violation
+            # Credential and clock checks may call trusted host code.
+            check_live_controls()
             if publication_dispatch is not None:
                 publication_dispatch.check_authorization_windows()
-            # Credential and clock checks may call trusted host code. Check
-            # every original binding after all such callbacks have returned.
-            for owner, snapshot in snapshots:
-                violation = owner._changed_authorization(snapshot, action, target)
-                if violation is not None:
-                    raise violation
+            check_bindings()
             if removal_audit is not None and selected_path is not None:
                 # Acquire shared runtime locks in a consistent order, after
                 # callback-capable authorization has finished.
@@ -1615,6 +1724,8 @@ class Interpreter:
             self._last_proof = denied.proof
             raise
         self._execution_domain.checkpoint()
+        if authorization_checks is not None:
+            authorization_checks.append(TaskAuthorization(check_live_controls, check_bindings))
         return selected_path if guarded_path or audited_removal else None
 
     def _gate_capability_local(
@@ -1772,23 +1883,41 @@ class Interpreter:
                 __is_fs=is_fs,
                 __is_chunk=is_chunk,
             ):
-                if module_path == async_dns.MODULE:
+                if module_path == task_operations.MODULE:
+                    return __fn(*args)
+                if module_path in {async_dns.MODULE, async_https.MODULE}:
                     if __name == "join":
                         return __fn(*args)
 
-                    def authorize_dns(target: str) -> None:
+                    def authorize_request(target: str) -> None:
                         self._gate_capability(__action, target)
 
-                    return __fn(*args, authorize=authorize_dns, bind=self._bind_callable)
+                    def authorize_observation(target: str) -> TaskAuthorization:
+                        checks: list[TaskAuthorization] = []
+                        self._gate_capability(__action, target, authorization_checks=checks)
+                        return checks[0]
+
+                    return __fn(
+                        *args, authorize=authorize_request, bind=self._bind_callable,
+                        authorize_observation=authorize_observation,
+                    )
+                if module_path == https_stream.MODULE:
+                    def authorize_stream(target: str) -> None:
+                        self._gate_capability(__action, target)
+
+                    return __fn(*args, authorize=authorize_stream, bind=self._bind_callable)
                 if module_path == https_tools.MODULE:
                     if __name == "post":
                         request = https_tools.prepare_post(*args)
                     else:
                         request = https_tools.prepare_get(*args)
                     self._gate_capability(__action, request.policy_target)
-                    return https_tools.dispatch_prepared(
+                    charge_network(operations=1)
+                    response = https_tools.dispatch_prepared(
                         request, checkpoint=self._execution_domain.checkpoint
                     )
+                    charge_network(input_bytes=https_tools.response_body_size(response))
+                    return response
                 target_detail = args[0] if args else ""
                 if __is_fs or __is_chunk:
                     from utf.thirsty_lang.js_input import file_path_string
@@ -1936,7 +2065,10 @@ class Interpreter:
                         return __fn(fixed_name, *args[1:])
                 self._gate_capability(__action, target, path=path)
                 if module_path == dns_tools.MODULE:
-                    return __fn(*args, checkpoint=self._execution_domain.checkpoint)
+                    charge_network(operations=1)
+                    addresses = __fn(*args, checkpoint=self._execution_domain.checkpoint)
+                    charge_network(input_bytes=sum(len(address) for address in addresses))
+                    return addresses
                 if module_path in {"thirst::log", "thirst::test"}:
                     return __fn(
                         *args,
@@ -1944,7 +2076,10 @@ class Interpreter:
                     )
                 return __fn(*args)
 
-            wrapped[name] = self._bind_callable(guarded)
+            signature = (
+                TaskJoinType if module_path == task_operations.MODULE and name == "join" else None
+            )
+            wrapped[name] = self._bind_callable(guarded, signature=signature)
         return wrapped
 
     def _import_thirsty_file(
@@ -1978,7 +2113,8 @@ class Interpreter:
         source_path = Path(path)
         if not source_path.is_absolute():
             source_path = Path(self.source_directory) / source_path
-        locks = self._active_import_locks()
+        bindings = self._import_bindings()
+        locks = self._active_import_locks(bindings)
         requester = self._import_stack[-1] if self._import_stack else None
         if not package:
             source_path = source_path.resolve()
@@ -2043,6 +2179,14 @@ class Interpreter:
                     raise ImportError("active import locks disagree about source bytes")
             else:
                 source = self._invoke(read_source_text, source_path, budget=budget)
+        # Bind this read before parsing and any further authorization callbacks.
+        origin = _ImportedSource.capture(source_path, bindings)
+        if (
+            (guarded_name is not None or package)
+            and origin.identity is not None
+            and expected_digest != origin.identity.digest
+        ):
+            raise GovernanceViolation(name, "source lock changed during import")
         lexer = Lexer(source)
         tokens = lexer.lex()
         if lexer.errors:
@@ -2080,6 +2224,7 @@ class Interpreter:
         child._execution_domain.close()
         child._execution_domain = self._execution_domain
         child._restrictions = self._restrictions
+        child._imported_source = origin
         child.source_directory = source_path.parent
         child._import_stack = (*self._import_stack, source_path)
         child._diagnostic_paths = (*self._diagnostic_paths, source_path)
@@ -3325,6 +3470,7 @@ class Interpreter:
         frames = _merge_execution_frames(
             (self._execution_frame(), *_EXECUTION_FRAMES.get())
         )
+        _check_imported_sources(frames)
         owners = [self]
         seen_bindings = {self._policy_binding_key()}
         for frame in frames:
@@ -3889,6 +4035,12 @@ class Interpreter:
                 raise TypeError(
                     "Bool operands support only Boolean equality and logical operators"
                 )
+        if (
+            op in (TokenType.PLUS, TokenType.MINUS, TokenType.STAR, TokenType.SLASH, TokenType.PERCENT)
+            and type(left) in (int, float)
+            and type(right) in (int, float)
+        ):
+            check_integer_arithmetic(left, right, product=op == TokenType.STAR)
         if op == TokenType.EQEQ:
             return left == right
         elif op == TokenType.NE:
@@ -3907,15 +4059,21 @@ class Interpreter:
                 kind is str or kind is list or kind is tuple or kind is bytes
             ):
                 check_sequence_concatenation(left, right)
-            return left + right
+            result = left + right
+            check_integer_arithmetic(result)
+            return result
         elif op == TokenType.MINUS:
-            return left - right
+            result = left - right
+            check_integer_arithmetic(result)
+            return result
         elif op == TokenType.STAR:
             if type(left) in (str, list, tuple, bytes):
                 return repeat_sequence(left, right)
             if type(right) in (str, list, tuple, bytes):
                 return repeat_sequence(right, left)
-            return left * right
+            result = left * right
+            check_integer_arithmetic(result)
+            return result
         elif op == TokenType.SLASH:
             return left / right
         elif op == TokenType.PERCENT:
@@ -3929,6 +4087,7 @@ class Interpreter:
         if expr.op == TokenType.MINUS:
             if type(operand) is bool:
                 raise TypeError("Bool operands do not support arithmetic negation")
+            check_integer_arithmetic(operand)
             return -operand
         elif expr.op == TokenType.NOT:
             return not operand

@@ -5,6 +5,7 @@ import math
 import re
 
 from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
+from utf.thirsty_lang.async_https import MODULE as ASYNC_HTTPS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
@@ -13,6 +14,7 @@ from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.https_stream import MODULE as HTTPS_STREAM_MODULE
 from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.js_input import (
     FILE_CHUNK_BYTES_PER_STEP,
@@ -27,6 +29,7 @@ from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
 from utf.thirsty_lang.sequences import RESERVOIR_MODULE
 from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
+from utf.thirsty_lang.task_operations import MODULE as TASK_OPERATIONS_MODULE
 from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
     MAX_TEXT_BYTES,
@@ -47,7 +50,10 @@ NODE_MODULES = (
     URL_MODULE,
     DNS_MODULE,
     ASYNC_DNS_MODULE,
+    ASYNC_HTTPS_MODULE,
+    TASK_OPERATIONS_MODULE,
     HTTPS_MODULE,
+    HTTPS_STREAM_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,
     CASING_MODULE,

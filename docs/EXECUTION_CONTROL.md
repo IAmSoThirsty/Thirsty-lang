@@ -47,6 +47,67 @@ This transport changes the verified launcher. Existing artifact bytes,
 signatures, and program source locations remain usable through the same
 artifact verification rules.
 
+## Windows process containment
+
+On Windows 10 and Windows Server 2016 or later, `thirsty contain` can
+apply a committed-memory ceiling, a hard wall deadline, or both around
+`thirsty run` and `thirsty run-js`.
+
+```powershell
+thirsty contain --memory-bytes 536870912 --wall-seconds 30 -- run program.thirsty --policy launch.tarl --authority operator
+thirsty contain --memory-bytes 536870912 --wall-seconds 30 -- run-js program.js --policy launch.tarl --authority operator
+```
+
+The supervisor creates the child CLI inside a Windows Job Object. The
+memory ceiling measures committed virtual memory across the processes in
+the job, including inherited descendants and nested jobs. Enter a byte
+count of at least one system page. The supervisor rounds down to a page
+boundary. When the job reaches its commit ceiling, Windows refuses
+additional commitment that would exceed the allowance. The command
+inherits standard input, output and error. The child Python CLI uses
+unbuffered output and error streams to publish records as it runs. The
+supervisor returns the child's exit status for a completed run.
+
+The wall deadline starts before job creation and includes the child CLI's
+startup, source and policy validation, and execution. The supervisor checks
+the deadline again before accepting the child's exit status. On expiry, it
+closes the job, waits for the direct child to terminate, and returns status 124. Operator interruption returns status 130. Closing the
+job also terminates its remaining processes on ordinary exit. The command
+inside the job performs its usual policy, authority, audit and artifact
+checks. [Windows Job Object limits](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
+[Windows nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)
+
+## Linux process containment
+
+On Linux, the same two `thirsty contain` commands work with systemd 254 or
+later and a running user manager under `/run/user/<uid>`. The host needs a
+unified cgroup v2 hierarchy, unprivileged user namespaces, and the cgroup
+memory controller when using `--memory-bytes`. The service's user namespace
+can restrict access granted through supplementary groups.
+
+The launcher starts a transient service with read-only cgroup controls. It
+checks those controls before executing the child CLI. The memory ceiling
+applies to memory charged to the service's cgroup, including the bootstrap,
+the language host, and descendants. With a memory limit, swap is disabled for
+the service and a cgroup out-of-memory kill stops the entire group. Start-up
+can fail when a budget cannot accommodate the bootstrap and language host.
+
+Standard streams, working directory, arguments, and the caller's environment
+carry through to the child CLI. A local socket authenticates the supervisor
+and the service's main process before sending the arguments and environment.
+The service definition contains the bootstrap identity. On normal exit,
+interruption, or loss of the supervisor connection, systemd retires the
+service and its remaining descendants, including children that started a new
+session. The wall deadline includes service startup and language validation.
+A completed program returns its exit status. Expiry returns 124 and operator
+interruption returns 130. Both launch paths use the ordinary policy,
+authority, audit, and artifact checks.
+
+The resource boundary covers members of the service cgroup. Effects that an
+authorized operation delegates to a separate service are subject to that
+service's own limits. See the [systemd execution controls](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html)
+and [systemd resource controls](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html).
+
 ## Cumulative stdout budget
 
 Both hosts give ordinary runs 1,048,576 bytes of guest stdout by default.
@@ -175,6 +236,61 @@ adapter. The Node launcher meters verified artifacts at the read boundary
 without changing their signed JavaScript bytes. Shield modules reject the
 ordinary input budget option.
 
+## Cumulative network budgets
+
+An ordinary run starts with 256 network operations and 16 MiB of network
+payload delivery. Set the allowances with `--max-network-operations N` and
+`--max-network-input-bytes N` on `thirsty run`, `thirsty repl`, and
+`thirsty run-js`. Reference embeddings can set the corresponding
+`ExecutionLimits` fields. Both values accept nonnegative signed 64-bit
+integers. Every new run starts with fresh allowances.
+
+TARL authorizes the effect first. An authorized dispatch attempt spends
+one operation, including an attempt that fails to connect or start its
+worker. A replayed HTTPS stream spends one operation each time it opens.
+Task readiness checks, waits, joins, and cancellation use the original
+operation. Stream pulls use the connection opened for that traversal.
+The reference host also counts legacy HTTP and socket operations.
+Closing a socket or stream is cleanup.
+
+The byte counter measures HTTPS body bytes, the canonical address strings
+returned by DNS, and payloads returned by the reference HTTP and socket
+adapters. Each chunk or result must fit before guest delivery, and a
+zero-byte allowance can admit an empty result. The underlying adapters
+enforce their own limits on protocol framing, timeouts, and in-flight
+responses. A canceled task retains its dispatch charge. Results admitted
+for guest delivery spend the byte allowance.
+
+An attempt that exceeds either allowance stops the run with exit status
+1, including inside guest recovery. On the reference host, calls,
+imports, and cascades share the balances. A tighter interpreter joining
+the same run retains the existing charges. The verified Node launcher
+passes both limits to its launch-owned private broker, which also serves
+previously verified artifacts. Shield launches use their own effect
+grants.
+
+## Integer arithmetic limits
+
+Set the ordinary host's integer arithmetic ceiling with
+`--max-integer-bits N` on `thirsty run`, `thirsty run-js`, or
+`thirsty repl`. Reference embeddings can set `ExecutionLimits.max_integer_bits`.
+The default is 65,536 bits. Valid ceilings are integers from zero through
+1,000,000, inclusive. A joining reference interpreter can lower the ceiling
+for the current run.
+
+The ceiling measures the bits in the absolute value of each `Int` operand
+to numeric `+`, `-`, `*`, `/`, `%`, and unary minus, including `Int` operands
+in mixed `Int`/`Float` arithmetic. Zero occupies zero bits for this check.
+The resulting `Int` must also fit. Multiplication checks a lower bound from
+the input widths before allocating the product, then checks the exact result
+when the bound is one bit below its possible width. A violation stops the run
+with exit status 1, including inside guest recovery.
+
+This ceiling covers native integer arithmetic. Source acquisition, sequence
+sizes, and governed value projection have their own limits. Rebuild ordinary
+governed JavaScript artifacts with the compiler used by the launcher and
+re-sign them when signatures are required.
+
 ## Sequence result limits
 
 Native sequence repetition and concatenation share a ceiling of 1,000,000
@@ -272,6 +388,9 @@ Interpreter(
 | `max_stdout_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_stdin_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through 1,000,000 |
+| `max_network_operations` | `256` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_network_input_bytes` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_integer_bits` | `65_536` | Exact Python `int` from zero through 1,000,000 |
 
 `ExecutionLimits` is an immutable dataclass. Booleans, numeric subclasses,
 nonpositive values, infinite or NaN deadlines, and unrepresentable integer
@@ -518,8 +637,9 @@ separate: retaining lexical names does not remove caller restrictions.
 ## CLI and REPL behavior
 
 `thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
-`--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`, and
-`--max-comprehension-entries`. Omitted values use the defaults
+`--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`,
+`--max-comprehension-entries`, `--max-network-operations`, and
+`--max-network-input-bytes`. Omitted values use the defaults
 above. Invalid values fail
 before interpreter/runtime/archive acquisition. `--unsafe-core` does not disable
 these limits.
@@ -542,9 +662,10 @@ second module header also requires a cleared session.
 
 ## Concrete boundaries still requiring work
 
-- Frontend and import limits bound source acquisition. A hard aggregate time or
-  memory budget for the whole process and interruption of blocking file reads
-  remain open.
+- Frontend and import limits bound source acquisition. Windows and Linux
+  operators can supervise CLI runs with a group-wide memory ceiling and wall
+  deadline. OS containment on macOS and platforms without either backend and
+  interruption of blocking file reads in an embedded interpreter remain open.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.

@@ -5,6 +5,24 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.19] - 2026-12-12
+
+Development commits 171–180 after 0.9.1, ending at `0bcc0a9ff56194b46ee212d83a409e25b779ccda`. Local release tag `pypi-v0.9.19`.
+
+- Add governed asynchronous HTTPS tasks (`3294ff4cff69`)
+- Add shared governed task operations (`321ce8431c6e`)
+- Add governed task group waiting (`ebcc3a95005c`)
+- Add governed all-task group waiting (`732d925a6302`)
+- Add governed HTTPS response streams (`c2753466535d`)
+- Enforce run-wide network budgets (`863b50dc34de`)
+- Bound native integer arithmetic on both hosts (`8006ed050778`)
+- Contain Windows language runs with kernel process limits (`bc380a5668de`)
+- Contain Linux language runs in cgroup v2 services (`0d53d8db7553`)
+- Bind retained reference source calls to live import locks (`0bcc0a9ff561`)
+
+The release also carries the V0.9.18 test correction for native DNS tasks in
+typed collections. It changes no runtime behavior.
+
 ## [0.9.18] - 2026-12-11
 
 Development commits 161–170 after 0.9.1, ending at `8ff3d4c077e2beaa0fb85413661041ed7f76f698`. Local release tag `pypi-v0.9.18`.

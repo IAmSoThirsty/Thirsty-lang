@@ -12,17 +12,26 @@ from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang import (
+    async_dns as dns_tasks,
+)
+from utf.thirsty_lang import (
+    async_https as https_tasks,
+)
+from utf.thirsty_lang import (
     js_async_dns,
+    js_async_https,
     js_casing,
     js_dns,
     js_https,
+    js_https_stream,
+    js_tasks,
     js_timezone,
     js_url,
 )
-from utf.thirsty_lang.async_dns import TASK_TAG, supports_task_type
 from utf.thirsty_lang.execution import (
     FILE_INPUT_LIMIT_ERROR,
     FILE_OUTPUT_LIMIT_ERROR,
+    INTEGER_BITS_ENV,
     ExecutionLimits,
 )
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
@@ -66,6 +75,7 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_TAG,
 )
 from utf.thirsty_lang.mutable_contracts import MAX_DICTIONARY_ENTRIES
+from utf.thirsty_lang.network_budget import NETWORK_INPUT_ENV, NETWORK_OPERATIONS_ENV
 from utf.thirsty_lang.node_file_output import (
     BUDGET_ENV,
     FILE_INPUT_STOP_STATUS,
@@ -147,7 +157,7 @@ _CALLABLE_HOOKS = {
 function __assignContract(source, target, exact = false) {
   if (source === target) return true;
   if (!exact && (target === 'Any' || (source === 'Int' && target === 'Float'))) return true;
-/*__POSITIONAL_TUPLE_ASSIGN__*/  if (!Array.isArray(source) || !Array.isArray(target) ||
+/*__TASK_JOIN_ASSIGN__*//*__POSITIONAL_TUPLE_ASSIGN__*/  if (!Array.isArray(source) || !Array.isArray(target) ||
       source[0] !== target[0] || source.length !== target.length) return false;
   const kind = source[0];
   if (kind === 'Callable') {
@@ -313,6 +323,22 @@ function __matchPayloadEnum(value, constructor, patterns, loc) {
 """
 _PAYLOAD_ENUM_EQUALITY = "  if (left.kind === 'enum_payload' || right.kind === 'enum_payload') return false;\n"
 
+_TASK_CONTRACT = f"""    if (expected[0] === 'Task') {{
+      const tag = __nominalValues.get(value)?.tag;
+      if ((tag !== '{dns_tasks.TASK_TAG}' && tag !== '{https_tasks.TASK_TAG}') ||
+          (expected[1] !== 'Any' && tag !== expected[1])) {{
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }}
+      return;
+    }}
+"""
+_TASK_NAME = f"""  if (kind === 'Task') {{
+    if (member === '{dns_tasks.TASK_TAG}') return 'Task[Tuple[String]]';
+    if (member === '{https_tasks.TASK_TAG}') return 'Task[Dict[String, Any]]';
+  }}
+"""
+
+
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
@@ -357,8 +383,12 @@ def collection_contract(
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
         if isinstance(descriptor, TaskType):
-            if supports_task_type(descriptor):
-                return ("Nominal", TASK_TAG)
+            if isinstance(descriptor.type_args[0], AnyType):
+                return ("Task", "Any")
+            if dns_tasks.supports_task_type(descriptor):
+                return ("Task", dns_tasks.TASK_TAG)
+            if https_tasks.supports_task_type(descriptor):
+                return ("Task", https_tasks.TASK_TAG)
             raise ValueError(unsupported)
         if isinstance(descriptor, UnfoldType):
             if not isinstance(descriptor.item_type, AnyType):
@@ -411,7 +441,6 @@ def collection_contract(
             "Decimal",
             ("Nominal", RANGE_TAG),
             ("Nominal", UNFOLD_TAG),
-            ("Nominal", TASK_TAG),
         )
     ):
         return contract
@@ -523,7 +552,11 @@ def host_prelude(
     urls: bool = False,
     dns: bool = False,
     async_dns: bool = False,
+    async_https: bool = False,
+    task_contracts: bool = False,
+    task_operations: bool = False,
     https: bool = False,
+    https_stream: bool = False,
     statistics: bool = False,
     callables: bool = False,
     interfaces: bool = False,
@@ -616,10 +649,21 @@ def host_prelude(
         .replace("/*__DNS_TYPES__*/", js_dns.REPLY_TYPES if dns else "")
         .replace("/*__ASYNC_DNS_REPLY__*/", js_async_dns.REPLY_OPS if async_dns else "")
         .replace("/*__ASYNC_DNS_TYPES__*/", js_async_dns.REPLY_TYPES if async_dns else "")
-        .replace("/*__ASYNC_DNS_DISPLAY__*/",
-                 f"  if (nominal.tag === '{TASK_TAG}') return 'Task()';\n" if async_dns else "")
+        .replace("/*__ASYNC_HTTPS_REPLY__*/", js_async_https.REPLY_OPS if async_https else "")
+        .replace("/*__ASYNC_HTTPS_TYPES__*/", js_async_https.REPLY_TYPES if async_https else "")
+        .replace(
+            "/*__TASK_DISPLAY__*/",
+            f"  if (nominal.tag === '{dns_tasks.TASK_TAG}' || nominal.tag === '{https_tasks.TASK_TAG}') return 'Task()';\n"
+            if async_dns or async_https else "",
+        )
+        .replace("/*__TASK_CONTRACT__*/", _TASK_CONTRACT if task_contracts else "")
+        .replace("/*__TASK_NAME__*/", _TASK_NAME if task_contracts else "")
+        .replace("/*__TASK_READY_REPLY__*/", js_tasks.REPLY_OPS if task_operations else "")
+        .replace("/*__TASK_READY_TYPES__*/", js_tasks.REPLY_TYPES if task_operations else "")
         .replace("/*__HTTPS_REPLY__*/", js_https.REPLY_OPS if https else "")
         .replace("/*__HTTPS_TYPES__*/", js_https.REPLY_TYPES if https else "")
+        .replace("/*__HTTPS_STREAM_REPLY__*/", js_https_stream.REPLY_OPS if https_stream else "")
+        .replace("/*__HTTPS_STREAM_TYPES__*/", js_https_stream.REPLY_TYPES if https_stream else "")
         .replace(
             "/*__CSV_REPLY__*/",
             "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
@@ -675,6 +719,7 @@ def host_prelude(
         host = host.replace(marker, hook if generators else "")
     for marker, hook in _CALLABLE_HOOKS.items():
         host = host.replace(marker, hook if callables else "")
+    host = host.replace("/*__TASK_JOIN_ASSIGN__*/", js_tasks.JOIN_ASSIGN if task_operations else "")
     for marker, hook in _POSITIONAL_TUPLE_HOOKS.items():
         host = host.replace(marker, hook if positional_tuple_contracts else "")
     for marker, hook in _INTERFACE_HOOKS.items():
@@ -750,8 +795,12 @@ def host_prelude(
         + (js_timezone.RUNTIME if timezones else "")
         + (js_url.RUNTIME if urls else "")
         + (js_dns.RUNTIME if dns else "")
+        + (js_tasks.task_runtime(task_operations) if async_dns or async_https or task_operations else "")
+        + (js_tasks.operations_runtime(callables) if task_operations else "")
         + (js_async_dns.RUNTIME if async_dns else "")
+        + (js_async_https.RUNTIME if async_https else "")
         + (js_https.RUNTIME if https else "")
+        + (js_https_stream.RUNTIME if https_stream else "")
         + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
@@ -848,6 +897,9 @@ def launch_verified(
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
         THIRSTY_JS_MAX_COMPREHENSION_ENTRIES=str(limits.max_comprehension_entries),
     )
+    env[NETWORK_OPERATIONS_ENV] = str(limits.max_network_operations)
+    env[NETWORK_INPUT_ENV] = str(limits.max_network_input_bytes)
+    env[INTEGER_BITS_ENV] = str(limits.max_integer_bits)
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
     if context_schema is not None:
@@ -948,8 +1000,11 @@ def _verified_node(
         "THIRSTY_JS_REQUIRE_AUDIT",
         "THIRSTY_JS_MAX_STDOUT_BYTES",
         "THIRSTY_JS_MAX_COMPREHENSION_ENTRIES",
+        INTEGER_BITS_ENV,
         "THIRSTY_JS_LAUNCH_BINDING",
         BUDGET_ENV,
+        NETWORK_INPUT_ENV,
+        NETWORK_OPERATIONS_ENV,
     }
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected
@@ -1149,7 +1204,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__TASK_READY_REPLY__*//*__HTTPS_REPLY__*//*__HTTPS_STREAM_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1192,7 +1247,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__TASK_READY_TYPES__*//*__HTTPS_TYPES__*//*__HTTPS_STREAM_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
@@ -1260,7 +1315,7 @@ function __matches(value, type) {
 /*__TYPE_TEST_RUNTIME__*//*__CALLABLE_RUNTIME__*/function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
-/*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
+/*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*//*__TASK_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
   if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
   const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
@@ -1299,7 +1354,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*/    const list = expected[0] === 'Reservoir';
+/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*//*__TASK_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }
@@ -1368,7 +1423,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__ASYNC_DNS_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__TASK_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];

@@ -85,6 +85,7 @@ from utf.thirsty_lang.ast import (
     comprehension_clauses,
 )
 from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
+from utf.thirsty_lang.async_https import MODULE as ASYNC_HTTPS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
@@ -148,6 +149,7 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.https_stream import MODULE as HTTPS_STREAM_MODULE
 from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.invocation_instructions import (
     CallInstruction,
@@ -157,6 +159,8 @@ from utf.thirsty_lang.invocation_instructions import (
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE
 from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
+from utf.thirsty_lang.task_operations import MODULE as TASK_OPERATIONS_MODULE
+from utf.thirsty_lang.task_scope import MAX_PENDING_TASKS
 from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
 from utf.thirsty_lang.typesys import (
     MAX_POSITIONAL_TUPLE_ITEMS,
@@ -184,6 +188,7 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TaskJoinType,
     TaskType,
     TupleType,
     Type,
@@ -2081,6 +2086,14 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == HTTPS_STREAM_MODULE:
+            descriptor = ModuleType(
+                HTTPS_STREAM_MODULE,
+                {"get": FunctionType(
+                    [StringType(), StringType(), IntType(), IntType(), IntType()],
+                    UnfoldType(BytesType()), required=2,
+                )},
+            )
         elif stmt.module_path == HTTPS_MODULE:
             descriptor = ModuleType(
                 HTTPS_MODULE,
@@ -2095,6 +2108,24 @@ class Checker:
                         DictType(StringType(), AnyType()),
                         required=3,
                     ),
+                },
+            )
+        elif stmt.module_path == ASYNC_HTTPS_MODULE:
+            response = DictType(StringType(), AnyType())
+            https_task = TaskType(response)
+            descriptor = ModuleType(
+                ASYNC_HTTPS_MODULE,
+                {
+                    "begin_get": FunctionType(
+                        [StringType(), StringType(), IntType(), IntType()], https_task, required=2
+                    ),
+                    "begin_post": FunctionType(
+                        [StringType(), StringType(), BytesType(), StringType(), IntType(), IntType()],
+                        https_task,
+                        required=3,
+                    ),
+                    "join": FunctionType([https_task], response),
+                    "cancel": FunctionType([https_task], BoolType(), effects=frozenset()),
                 },
             )
         elif stmt.module_path == DNS_MODULE:
@@ -2205,6 +2236,22 @@ class Checker:
                         effects=frozenset(),
                         required=2,
                     )
+                },
+            )
+        elif stmt.module_path == TASK_OPERATIONS_MODULE:
+            task = TaskType(AnyType())
+            descriptor = ModuleType(
+                TASK_OPERATIONS_MODULE,
+                {
+                    "join": TaskJoinType(),
+                    "wait_any": FunctionType(
+                        [IntType(), *[task] * MAX_PENDING_TASKS], IntType(), required=2,
+                    ),
+                    "wait_all": FunctionType(
+                        [IntType(), *[task] * MAX_PENDING_TASKS], BoolType(), required=2,
+                    ),
+                    "ready": FunctionType([task], BoolType()),
+                    "cancel": FunctionType([task], BoolType(), effects=frozenset()),
                 },
             )
         elif stmt.module_path == ASYNC_DNS_MODULE:
@@ -2613,11 +2660,19 @@ class Checker:
                 make_error("E031", span=call.span, found=type_to_string(callee_type))
             )
             return ErrorType()
-        result = signatures[0].return_type
+        def return_type(signature: FunctionType) -> Type:
+            if isinstance(signature, TaskJoinType) and len(arg_types) == 1:
+                return _join_types([
+                    item.type_args[0] if isinstance(item, TaskType) else AnyType()
+                    for item in _alternatives(arg_types[0])
+                ])
+            return signature.return_type
+
+        result = return_type(signatures[0])
         names = call.arg_names if isinstance(call, (CallExpr, NewExpr)) else ()
         reported_arity = set()
         for signature in signatures:
-            result = unify(result, signature.return_type)
+            result = unify(result, return_type(signature))
             minimum, maximum = signature.minimum_arity, len(signature.param_types)
             if not minimum <= len(args) <= maximum:
                 bounds = (minimum, maximum)

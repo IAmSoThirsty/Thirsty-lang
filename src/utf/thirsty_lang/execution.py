@@ -9,6 +9,13 @@ from math import isfinite
 from threading import RLock, get_ident
 from time import monotonic
 
+from utf.thirsty_lang.https_stream import HttpsStreamScope
+from utf.thirsty_lang.network_budget import (
+    DEFAULT_MAX_NETWORK_INPUT_BYTES,
+    DEFAULT_MAX_NETWORK_OPERATIONS,
+    NetworkBudget,
+    NetworkBudgetExceeded,
+)
 from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
 from utf.thirsty_lang.task_scope import TaskCancelled, TaskScope
@@ -20,6 +27,10 @@ class ExecutionError(RuntimeError):
 
 FILE_INPUT_LIMIT_ERROR = "file input byte limit exceeded"
 FILE_OUTPUT_LIMIT_ERROR = "file output byte limit exceeded"
+INTEGER_BIT_LIMIT_ERROR = "integer arithmetic bit limit exceeded"
+DEFAULT_MAX_INTEGER_BITS = 65_536
+MAX_INTEGER_BITS = 1_000_000
+INTEGER_BITS_ENV = "THIRSTY_JS_MAX_INTEGER_BITS"
 
 
 class ExecutionBusyError(ExecutionError):
@@ -55,6 +66,9 @@ class ExecutionLimits:
     max_comprehension_entries: int = MAX_SEQUENCE_RESULT_UNITS
     max_file_output_bytes: int = 16_777_216
     max_file_input_bytes: int = 16_777_216
+    max_network_operations: int = DEFAULT_MAX_NETWORK_OPERATIONS
+    max_network_input_bytes: int = DEFAULT_MAX_NETWORK_INPUT_BYTES
+    max_integer_bits: int = DEFAULT_MAX_INTEGER_BITS
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
@@ -66,6 +80,8 @@ class ExecutionLimits:
             "max_stdin_bytes",
             "max_file_input_bytes",
             "max_file_output_bytes",
+            "max_network_operations",
+            "max_network_input_bytes",
         ):
             value = getattr(self, name)
             if type(value) is not int or not 0 <= value < 2**63:
@@ -75,6 +91,9 @@ class ExecutionLimits:
             raise ValueError(
                 f"max_comprehension_entries must be an Int from 0 to {MAX_SEQUENCE_RESULT_UNITS}"
             )
+        count = self.max_integer_bits
+        if type(count) is not int or not 0 <= count <= MAX_INTEGER_BITS:
+            raise ValueError(f"max_integer_bits must be an Int from 0 to {MAX_INTEGER_BITS}")
         value = self.timeout_seconds
         try:
             valid_time = type(value) in (int, float) and value > 0 and isfinite(value)
@@ -102,6 +121,7 @@ class _ExecutionRun:
         self.file_output_bytes = 0
         self.source_imports = SourceImportBudget()
         self.max_comprehension_entries = MAX_SEQUENCE_RESULT_UNITS
+        self.max_integer_bits = MAX_INTEGER_BITS
         self.max_steps: int | None = None
         self.max_call_depth: int | None = None
         self.max_stdout_bytes: int | None = None
@@ -114,7 +134,9 @@ class _ExecutionRun:
         self.worker = False
         self.finished = False
         self.domains: list[ExecutionDomain] = []
-        self.dns_tasks: TaskScope[tuple[str, ...]] | None = None
+        self.tasks: TaskScope | None = None
+        self.https_streams: HttpsStreamScope | None = None
+        self.network_budget: NetworkBudget | None = None
 
     def check_background(self) -> None:
         """Let a native worker observe cancellation without entering guest execution."""
@@ -180,6 +202,18 @@ class _ExecutionRun:
                 self.max_comprehension_entries = min(
                     self.max_comprehension_entries, limits.max_comprehension_entries
                 )
+                self.max_integer_bits = min(self.max_integer_bits, limits.max_integer_bits)
+                if self.network_budget is None:
+                    self.network_budget = NetworkBudget(
+                        limits.max_network_operations, limits.max_network_input_bytes,
+                    )
+                else:
+                    try:
+                        self.network_budget.restrict(
+                            limits.max_network_operations, limits.max_network_input_bytes,
+                        )
+                    except NetworkBudgetExceeded as error:
+                        self.stop(str(error))
                 deadline = self.started + limits.timeout_seconds
                 self.deadline = min(self.deadline or deadline, deadline)
             # A tighter definer limit accounts for work already done by callers.
@@ -293,14 +327,58 @@ def checkpoint_execution(*, step: bool = False) -> None:
         run.check(step=step)
 
 
-def active_dns_tasks() -> TaskScope[tuple[str, ...]]:
+def check_integer_arithmetic(
+    value: object, other: object = None, *, product: bool = False
+) -> None:
+    """Limit exact arithmetic in the active run before it can amplify an Int."""
     run = _CURRENT_RUN.get()
     if run is None:
-        raise ValueError("DNS tasks require an active execution")
+        return
+    width = value.bit_length() if type(value) is int else 0
+    other_width = other.bit_length() if type(other) is int else 0
+    limit = run.max_integer_bits
+    # A nonzero product occupies at least this many bits. The one-bit
+    # uncertainty near the boundary is resolved by checking the result.
+    if max(width, other_width) > limit or (
+        product and width and other_width and width + other_width - 1 > limit
+    ):
+        run.stop(INTEGER_BIT_LIMIT_ERROR)
+        run.check()
+
+
+def active_tasks() -> TaskScope:
+    run = _CURRENT_RUN.get()
+    if run is None:
+        raise ValueError("Tasks require an active execution")
     run.check()
-    if run.dns_tasks is None:
-        run.dns_tasks = TaskScope(run.check_background)
-    return run.dns_tasks
+    if run.tasks is None:
+        run.tasks = TaskScope(run.check_background)
+    return run.tasks
+
+
+def charge_network(*, operations: int = 0, input_bytes: int = 0) -> None:
+    """Debit the current execution before a network operation or guest delivery."""
+    run = _CURRENT_RUN.get()
+    if run is None:
+        return
+    with _STATE_LOCK:
+        run.check()
+        assert run.network_budget is not None
+        try:
+            run.network_budget.spend(operations=operations, input_bytes=input_bytes)
+        except NetworkBudgetExceeded as error:
+            run.stop(str(error))
+            run.check()
+
+
+def active_https_streams() -> HttpsStreamScope:
+    run = _CURRENT_RUN.get()
+    if run is None:
+        raise ValueError("HTTPS streams require an active execution")
+    run.check()
+    if run.https_streams is None:
+        run.https_streams = HttpsStreamScope()
+    return run.https_streams
 
 
 class ExecutionDomain:
@@ -353,8 +431,12 @@ class ExecutionDomain:
             _CURRENT_RUN.reset(token)
             if outer:
                 try:
-                    if run.dns_tasks is not None:
-                        run.dns_tasks.close()
+                    try:
+                        if run.https_streams is not None:
+                            run.https_streams.close()
+                    finally:
+                        if run.tasks is not None:
+                            run.tasks.close()
                 finally:
                     with _STATE_LOCK:
                         run.finished = True
