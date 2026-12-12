@@ -69,16 +69,19 @@ if sys.platform == "win32":
             ("PeakJobMemoryUsed", c.c_size_t),
         ]
 
-    def assign_windows_job(pid: int) -> Callable[[], None]:
-        api = c.WinDLL("kernel32", use_last_error=True)
+    _JOB_EXTENDED_LIMIT_INFORMATION = 9
+    _JOB_LIMIT_COMMITTED_MEMORY = 0x00000200
+    _JOB_LIMIT_KILL_ON_CLOSE = 0x00002000
+
+    def _create_windows_job(api: c.WinDLL, *, memory_bytes: int | None = None) -> int:
+        if memory_bytes is not None and (
+            type(memory_bytes) is not int or not 0 < memory_bytes <= c.c_size_t(-1).value
+        ):
+            raise ValueError("Windows job memory limit must fit SIZE_T")
         api.CreateJobObjectW.argtypes = [c.c_void_p, w.LPCWSTR]
         api.CreateJobObjectW.restype = w.HANDLE
         api.SetInformationJobObject.argtypes = [w.HANDLE, c.c_int, c.c_void_p, w.DWORD]
         api.SetInformationJobObject.restype = w.BOOL
-        api.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
-        api.OpenProcess.restype = w.HANDLE
-        api.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
-        api.AssignProcessToJobObject.restype = w.BOOL
         api.CloseHandle.argtypes = [w.HANDLE]
         api.CloseHandle.restype = w.BOOL
 
@@ -87,11 +90,27 @@ if sys.platform == "win32":
             raise c.WinError(c.get_last_error())
         try:
             limits = _ExtendedLimits()
-            limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
+            limits.BasicLimitInformation.LimitFlags = _JOB_LIMIT_KILL_ON_CLOSE
+            if memory_bytes is not None:
+                limits.BasicLimitInformation.LimitFlags |= _JOB_LIMIT_COMMITTED_MEMORY
+                limits.JobMemoryLimit = memory_bytes
             if not api.SetInformationJobObject(
-                job, 9, c.byref(limits), c.sizeof(limits)
+                job, _JOB_EXTENDED_LIMIT_INFORMATION, c.byref(limits), c.sizeof(limits)
             ):
                 raise c.WinError(c.get_last_error())
+        except BaseException:
+            api.CloseHandle(job)
+            raise
+        return int(job)
+
+    def assign_windows_job(pid: int) -> Callable[[], None]:
+        api = c.WinDLL("kernel32", use_last_error=True)
+        api.OpenProcess.argtypes = [w.DWORD, w.BOOL, w.DWORD]
+        api.OpenProcess.restype = w.HANDLE
+        api.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+        api.AssignProcessToJobObject.restype = w.BOOL
+        job = _create_windows_job(api)
+        try:
             child = api.OpenProcess(
                 0x0100 | 0x0001, False, pid
             )  # SET_QUOTA | TERMINATE

@@ -405,6 +405,20 @@ def main():
         help="Ed25519 proof-signer private key file from 'tarl keygen'",
     )
 
+    contain_parser = subparsers.add_parser(
+        "contain", help="Apply Windows process limits to a run or run-js command",
+        allow_abbrev=False,
+    )
+    contain_parser.add_argument(
+        "--memory-bytes", type=int, metavar="BYTES",
+        help="Maximum committed memory across the process tree",
+    )
+    contain_parser.add_argument(
+        "--wall-seconds", type=float, metavar="SECONDS",
+        help="Maximum elapsed time for the supervised command",
+    )
+    contain_parser.add_argument("run_arguments", nargs=argparse.REMAINDER, metavar="RUN ...")
+
     # repl
     repl_parser = subparsers.add_parser("repl", help="Start interactive REPL")
     _add_execution_limit_options(repl_parser)
@@ -811,6 +825,8 @@ def main():
     try:
         if args.command == "run":
             cmd_run(args)
+        elif args.command == "contain":
+            cmd_contain(args)
         elif args.command == "repl":
             cmd_repl(args)
         elif args.command == "fmt":
@@ -1025,6 +1041,26 @@ def _check_shield_subject(subject, signed):
 
     if subject is not None and (signed is None or subject != signed.subject):
         raise ShieldDenied("shield requires a matching signed subject")
+
+
+def cmd_contain(args):
+    """Apply kernel resource limits around a child CLI run."""
+    from utf.thirsty_lang.contained_run import ProcessDeadlineExceeded, run_contained
+
+    arguments = args.run_arguments
+    if arguments[:1] == ["--"]:
+        arguments = arguments[1:]
+    try:
+        status = run_contained(
+            arguments, memory_bytes=args.memory_bytes, wall_seconds=args.wall_seconds
+        )
+    except ProcessDeadlineExceeded as error:
+        print(f"Error: {error}", file=sys.stderr)
+        sys.exit(124)
+    except KeyboardInterrupt:
+        print("Error: execution stopped: operator interrupted contained run", file=sys.stderr)
+        sys.exit(130)
+    sys.exit(status)
 
 
 def cmd_run(args):

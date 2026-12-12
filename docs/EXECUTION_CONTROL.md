@@ -47,6 +47,36 @@ This transport changes the verified launcher. Existing artifact bytes,
 signatures, and program source locations remain usable through the same
 artifact verification rules.
 
+## Windows process containment
+
+On Windows 10 and Windows Server 2016 or later, `thirsty contain` can
+apply a committed-memory ceiling, a hard wall deadline, or both around
+`thirsty run` and `thirsty run-js`.
+
+```powershell
+thirsty contain --memory-bytes 536870912 --wall-seconds 30 -- run program.thirsty --policy launch.tarl --authority operator
+thirsty contain --memory-bytes 536870912 --wall-seconds 30 -- run-js program.js --policy launch.tarl --authority operator
+```
+
+The supervisor creates the child CLI inside a Windows Job Object. The
+memory ceiling measures committed virtual memory across the processes in
+the job, including inherited descendants and nested jobs. Enter a byte
+count of at least one system page. The supervisor rounds down to a page
+boundary. When the job reaches its commit ceiling, Windows refuses
+additional commitment that would exceed the allowance. The command
+inherits standard input, output and error. The child Python CLI uses
+unbuffered output and error streams to publish records as it runs. The
+supervisor returns the child's exit status for a completed run.
+
+The wall deadline starts before job creation and includes the child CLI's
+startup, source and policy validation, and execution. The supervisor checks
+the deadline again before accepting the child's exit status. On expiry, it
+closes the job, waits for the direct child to terminate, and returns status 124. Operator interruption returns status 130. Closing the
+job also terminates its remaining processes on ordinary exit. The command
+inside the job performs its usual policy, authority, audit and artifact
+checks. [Windows Job Object limits](https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-jobobject_basic_limit_information)
+[Windows nested jobs](https://learn.microsoft.com/en-us/windows/win32/procthread/nested-jobs)
+
 ## Cumulative stdout budget
 
 Both hosts give ordinary runs 1,048,576 bytes of guest stdout by default.
@@ -601,9 +631,10 @@ second module header also requires a cleared session.
 
 ## Concrete boundaries still requiring work
 
-- Frontend and import limits bound source acquisition. A hard aggregate time or
-  memory budget for the whole process and interruption of blocking file reads
-  remain open.
+- Frontend and import limits bound source acquisition. Windows operators can
+  supervise CLI runs with a job-level memory ceiling and wall deadline.
+  Equivalent OS containment on other platforms and interruption of
+  blocking file reads within an embedded interpreter remain open.
 - One arithmetic operation, string/list allocation, container copy, or host
   iterator callback can consume substantial time or memory between checkpoints.
   Dispatch accounting is not an allocation limit or an OS memory quota.
