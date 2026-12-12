@@ -14,6 +14,7 @@ from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
 from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.https_stream import MODULE as HTTPS_STREAM_MODULE
 from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.js_input import (
     FILE_CHUNK_BYTES_PER_STEP,
@@ -52,6 +53,7 @@ NODE_MODULES = (
     ASYNC_HTTPS_MODULE,
     TASK_OPERATIONS_MODULE,
     HTTPS_MODULE,
+    HTTPS_STREAM_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,
     CASING_MODULE,

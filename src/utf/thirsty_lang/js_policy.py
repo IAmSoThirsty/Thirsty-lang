@@ -37,6 +37,7 @@ from utf.thirsty_lang import (
     csv_codec,
     dns_tools,
     grapheme_tools,
+    https_stream,
     https_tools,
     task_operations,
     timezone_tools,
@@ -212,6 +213,7 @@ _PRIVATE_OPS = (
     task_operations.WAIT_ALL_OP,
     https_tools.GET_OP,
     https_tools.POST_OP,
+    *https_stream.OPS,
 )
 
 
@@ -389,6 +391,7 @@ def _serve(
     private_json: bool = False,
     private_session: bool = False,
     tasks: TaskScope | None = None,
+    streams: https_stream.HttpsStreamScope | None = None,
 ) -> int:
     deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
 
@@ -464,6 +467,8 @@ def _serve(
                 keys.add("fallback")
             elif op in {dns_tools.LOOKUP_OP, async_dns.BEGIN_OP}:
                 keys.add("timeout")
+            elif op == https_stream.OPEN_OP:
+                keys.update({"peer", "timeout", "limit", "chunk"})
             elif op in {https_tools.GET_OP, https_tools.POST_OP, *async_https.BEGIN_OPS}:
                 keys.update({"peer", "timeout", "limit"})
                 if op in {https_tools.POST_OP, async_https.BEGIN_POST_OP}:
@@ -623,6 +628,28 @@ def _serve(
                 print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
             action = "network"
+        elif op in https_stream.OPS:
+            if not private_session or streams is None:
+                raise ValueError("HTTPS streaming requires a verified Node session")
+            try:
+                if op == https_stream.OPEN_OP:
+                    stream_request = https_stream.prepare(
+                        request["value"], request["peer"], request["timeout"],
+                        request["limit"], request["chunk"],
+                    )
+                    target = stream_request.target
+                else:
+                    stream_ticket = request["value"]
+                    if (type(stream_ticket) is not str or len(stream_ticket) != 32
+                            or any(char not in "0123456789abcdef" for char in stream_ticket)):
+                        raise ValueError("Invalid HTTPS stream ticket")
+                    if op == https_stream.PULL_OP:
+                        target = streams.target(stream_ticket, subject=authority)
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = https_stream.MODULE
+            action = "network"
         elif op in {https_tools.GET_OP, https_tools.POST_OP, *async_https.BEGIN_OPS}:
             if op in async_https.BEGIN_OPS and tasks is None:
                 raise ValueError("HTTPS tasks require a verified Node session")
@@ -730,6 +757,13 @@ def _serve(
         tasks.cancel(task_module.KIND, ticket, subject=authority)
         if expired():
             return 124
+        stdout.write(b"true")
+        stdout.flush()
+        return 0
+
+    if op == https_stream.CLOSE_OP:
+        assert streams is not None
+        streams.release(stream_ticket, subject=authority)
         stdout.write(b"true")
         stdout.flush()
         return 0
@@ -884,6 +918,26 @@ def _serve(
                     denial="file removal would remove audit storage",
                 )
             decision = broker.require(action, target)
+            if op == https_stream.PULL_OP:
+                assert streams is not None
+
+                def authorize_delivery_chunk(_chunk: bytes | None) -> None:
+                    broker.require("import", https_stream.MODULE)
+                    broker.require("network", target)
+
+                try:
+                    chunk = streams.pull(
+                        stream_ticket, data_checkpoint, subject=authority,
+                        authorize_delivery=authorize_delivery_chunk,
+                    )
+                except _DataDeadline:
+                    return 124
+                except (OSError, ValueError) as error:
+                    print(str(error), file=stderr)
+                    return GUEST_OPERATION_FAILED
+                stdout.write(json.dumps(None if chunk is None else chunk.hex()).encode("ascii"))
+                stdout.flush()
+                return 0
             if op == "make-directory":
                 try:
                     missing = missing_directories(destination)
@@ -1034,6 +1088,16 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             except (OSError, ValueError):
                 print("DNS lookup failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == https_stream.OPEN_OP:
+            assert streams is not None
+            try:
+                stream_ticket = streams.open(stream_request, data_checkpoint, subject=authority)
+                output = json.dumps(stream_ticket).encode("ascii")
+            except _DataDeadline:
+                return 124
+            except (OSError, ValueError) as error:
+                print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in {https_tools.GET_OP, https_tools.POST_OP}:
             try:
@@ -1257,14 +1321,15 @@ def main() -> int:
                     raise TaskCancelled("Task cancelled by Node deadline")
 
             tasks = TaskScope(check_background)
-            try:
+            streams = https_stream.HttpsStreamScope()
+            with ExitStack() as resources:
+                resources.callback(tasks.close)
+                resources.callback(streams.close)
                 return serve_session(
                     sys.stdin.buffer,
                     sys.stdout.buffer,
-                    partial(_serve, private_json=True, private_session=True, tasks=tasks),
+                    partial(_serve, private_json=True, private_session=True, tasks=tasks, streams=streams),
                 )
-            finally:
-                tasks.close()
         if arguments not in ([], ["--private-json"]):
             raise ValueError("unknown Node broker mode")
         return _serve(

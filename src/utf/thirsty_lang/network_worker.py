@@ -27,6 +27,23 @@ def _read_reply(pipe: IO[bytes], limit: int) -> bytes:
         return pipe.read(limit + 1)
 
 
+def launch_worker(script: str) -> subprocess.Popen[bytes]:
+    """Open the fixed adapter without inheriting guest-controlled worker variables."""
+    path = Path(script).resolve()
+    # Launch the actual interpreter so cancellation owns the real worker.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    env = {"SystemRoot": _SYSTEM_ROOT} if _SYSTEM_ROOT else {}
+    return subprocess.Popen(
+        [python, "-I", "-B", str(path)],
+        cwd=path.parent,
+        env=env,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+
+
 def run_worker(
     script: str,
     payload: bytes,
@@ -40,20 +57,8 @@ def run_worker(
     deadline = monotonic() + timeout_ms / 1000
     if checkpoint is not None:
         checkpoint()
-    path = Path(script).resolve()
-    # Launch the actual interpreter so cancellation owns the real worker.
-    python = getattr(sys, "_base_executable", None) or sys.executable
-    env = {"SystemRoot": _SYSTEM_ROOT} if _SYSTEM_ROOT else {}
     try:
-        worker = subprocess.Popen(
-            [python, "-I", "-B", str(path)],
-            cwd=path.parent,
-            env=env,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
+        worker = launch_worker(script)
     except OSError:
         raise ValueError(f"{label} failed") from None
     with worker, ThreadPoolExecutor(max_workers=2) as pipes:

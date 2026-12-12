@@ -20,6 +20,7 @@ from utf.thirsty_lang import (
     async_dns,
     async_https,
     dns_tools,
+    https_stream,
     https_tools,
     task_operations,
 )
@@ -2389,7 +2390,8 @@ def _transpile_to_js(
             lines.insert(line, f"__typeTestNominals.add({json.dumps(tag)});")
     if policy is not None:
         mode = ast.header.mode if ast.header else None
-        generators = stream_operators or GeneratorDecl in runtime_features
+        streaming_https = https_stream.MODULE in imported_paths
+        generators = stream_operators or streaming_https or GeneratorDecl in runtime_features
         lines[prelude_index] = host_prelude(
             policy,
             pure=mode == "pure",
@@ -2403,6 +2405,7 @@ def _transpile_to_js(
             async_dns=async_dns.MODULE in imported_paths,
             async_https=async_https.MODULE in imported_paths,
             https=HTTPS_MODULE in imported_paths,
+            https_stream=streaming_https,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,
@@ -2423,8 +2426,7 @@ def _transpile_to_js(
             type_tests=TypeTest in runtime_features,
             fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
-            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths)
-            or GeneratorDecl in runtime_features,
+            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths) or generators,
             typed_unfolds=UnfoldType in runtime_features,
             stream_operators=stream_operators,
             generators=generators,
@@ -4825,6 +4827,11 @@ def _emit_manifest(
                         {"action": "network", "target_prefix": https_tools.POST_TARGET_PREFIX},
                     ]
                     if async_https.MODULE in modules
+                    else []
+                ),
+                *(
+                    [{"action": "network", "target_prefix": https_stream.TARGET_PREFIX}]
+                    if https_stream.MODULE in modules
                     else []
                 ),
                 {"action": "write", "target": "stdout"},

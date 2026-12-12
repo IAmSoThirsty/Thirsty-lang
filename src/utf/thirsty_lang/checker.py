@@ -149,6 +149,7 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.https_stream import MODULE as HTTPS_STREAM_MODULE
 from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.invocation_instructions import (
     CallInstruction,
@@ -2085,6 +2086,14 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == HTTPS_STREAM_MODULE:
+            descriptor = ModuleType(
+                HTTPS_STREAM_MODULE,
+                {"get": FunctionType(
+                    [StringType(), StringType(), IntType(), IntType(), IntType()],
+                    UnfoldType(BytesType()), required=2,
+                )},
+            )
         elif stmt.module_path == HTTPS_MODULE:
             descriptor = ModuleType(
                 HTTPS_MODULE,

@@ -21,7 +21,7 @@ def _identity_bind(function: Callable) -> Callable:
     return function
 
 
-def _compose(
+def owned_stream(
     traverse: Callable[[GeneratorState], Generator[object, None, None]],
     bind: Callable | None,
 ) -> UnfoldValue:
@@ -56,7 +56,7 @@ def take(value: object, count: int, *, bind: Callable | None = None) -> UnfoldVa
                 checkpoint_execution(step=True)
                 yield item
 
-    return _compose(traverse, bind)
+    return owned_stream(traverse, bind)
 
 
 def map_items(
@@ -77,7 +77,7 @@ def map_items(
                 checkpoint_execution(step=True)
                 yield transform(item) if invoke is None else invoke(transform, item)
 
-    return _compose(traverse, bind)
+    return owned_stream(traverse, bind)
 
 
 def filter_items(
@@ -104,4 +104,4 @@ def filter_items(
                 if selected:
                     yield item
 
-    return _compose(traverse, bind)
+    return owned_stream(traverse, bind)

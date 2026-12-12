@@ -9,6 +9,7 @@ from math import isfinite
 from threading import RLock, get_ident
 from time import monotonic
 
+from utf.thirsty_lang.https_stream import HttpsStreamScope
 from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
 from utf.thirsty_lang.task_scope import TaskCancelled, TaskScope
@@ -115,6 +116,7 @@ class _ExecutionRun:
         self.finished = False
         self.domains: list[ExecutionDomain] = []
         self.tasks: TaskScope | None = None
+        self.https_streams: HttpsStreamScope | None = None
 
     def check_background(self) -> None:
         """Let a native worker observe cancellation without entering guest execution."""
@@ -303,6 +305,16 @@ def active_tasks() -> TaskScope:
     return run.tasks
 
 
+def active_https_streams() -> HttpsStreamScope:
+    run = _CURRENT_RUN.get()
+    if run is None:
+        raise ValueError("HTTPS streams require an active execution")
+    run.check()
+    if run.https_streams is None:
+        run.https_streams = HttpsStreamScope()
+    return run.https_streams
+
+
 class ExecutionDomain:
     """Owned state and scheduler for an interpreter and its file imports.
 
@@ -353,8 +365,12 @@ class ExecutionDomain:
             _CURRENT_RUN.reset(token)
             if outer:
                 try:
-                    if run.tasks is not None:
-                        run.tasks.close()
+                    try:
+                        if run.https_streams is not None:
+                            run.https_streams.close()
+                    finally:
+                        if run.tasks is not None:
+                            run.tasks.close()
                 finally:
                     with _STATE_LOCK:
                         run.finished = True

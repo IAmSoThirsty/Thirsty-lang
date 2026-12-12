@@ -23,6 +23,7 @@ from utf.thirsty_lang import (
     js_casing,
     js_dns,
     js_https,
+    js_https_stream,
     js_tasks,
     js_timezone,
     js_url,
@@ -553,6 +554,7 @@ def host_prelude(
     task_contracts: bool = False,
     task_operations: bool = False,
     https: bool = False,
+    https_stream: bool = False,
     statistics: bool = False,
     callables: bool = False,
     interfaces: bool = False,
@@ -658,6 +660,8 @@ def host_prelude(
         .replace("/*__TASK_READY_TYPES__*/", js_tasks.REPLY_TYPES if task_operations else "")
         .replace("/*__HTTPS_REPLY__*/", js_https.REPLY_OPS if https else "")
         .replace("/*__HTTPS_TYPES__*/", js_https.REPLY_TYPES if https else "")
+        .replace("/*__HTTPS_STREAM_REPLY__*/", js_https_stream.REPLY_OPS if https_stream else "")
+        .replace("/*__HTTPS_STREAM_TYPES__*/", js_https_stream.REPLY_TYPES if https_stream else "")
         .replace(
             "/*__CSV_REPLY__*/",
             "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
@@ -794,6 +798,7 @@ def host_prelude(
         + (js_async_dns.RUNTIME if async_dns else "")
         + (js_async_https.RUNTIME if async_https else "")
         + (js_https.RUNTIME if https else "")
+        + (js_https_stream.RUNTIME if https_stream else "")
         + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
@@ -1191,7 +1196,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__TASK_READY_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__TASK_READY_REPLY__*//*__HTTPS_REPLY__*//*__HTTPS_STREAM_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1234,7 +1239,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__TASK_READY_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__TASK_READY_TYPES__*//*__HTTPS_TYPES__*//*__HTTPS_STREAM_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;

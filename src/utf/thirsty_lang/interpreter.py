@@ -25,6 +25,7 @@ from utf.thirsty_lang import (
     async_dns,
     async_https,
     dns_tools,
+    https_stream,
     https_tools,
     task_operations,
 )
@@ -1819,6 +1820,11 @@ class Interpreter:
                         *args, authorize=authorize_request, bind=self._bind_callable,
                         authorize_observation=authorize_observation,
                     )
+                if module_path == https_stream.MODULE:
+                    def authorize_stream(target: str) -> None:
+                        self._gate_capability(__action, target)
+
+                    return __fn(*args, authorize=authorize_stream, bind=self._bind_callable)
                 if module_path == https_tools.MODULE:
                     if __name == "post":
                         request = https_tools.prepare_post(*args)

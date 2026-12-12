@@ -2035,6 +2035,48 @@ A canceled or timed-out POST can have reached the server before the client
 stops. Retrying requires a new authorization and may repeat the server-side
 effect. Treat a response as an observation from the peer.
 
+## Governed HTTPS response streams
+
+Use `thirst::https_stream` to process an HTTPS GET body as bounded
+`Bytes` chunks. Creating the `Unfold[Bytes]` performs no network
+request. Each traversal opens a fresh connection and starts from the
+beginning of the response. The URL must name an HTTPS origin, and the
+caller must supply the exact numeric peer. Both hosts use the certificate
+identity of the URL and send the request only to that peer.
+
+```thirsty
+import "thirst::https_stream" as https
+
+drink report: Unfold[Bytes] = https.get(
+    "https://app.example/report", "192.0.2.10", 10000, 262144, 4096
+)
+for chunk in report {
+    pour length(chunk)
+}
+```
+
+`get(url, peer[, timeout_ms, max_bytes, chunk_bytes])` defaults to
+5,000 milliseconds, 1 MiB, and 16 KiB chunks. A single timeout of 1 to
+15,000 milliseconds covers connecting, reading, and time between pulls.
+Each chunk contains up to the requested size, from 1 byte to 64 KiB.
+The body limit covers the whole traversal. Each run can hold up to four
+active HTTPS streams. Both hosts close the connection on exhaustion, early
+exit, a failed read, or run shutdown.
+
+TARL separately admits the module import and an exact network target such
+as `thirst::https_stream.get:https://app.example/report via 192.0.2.10`.
+The connection requires its own decision. Before a pull and before
+returning its bytes or end-of-stream result, the host rechecks the target
+under the creator and consumer restrictions. A successful grant for
+`thirst::https.get` has its own target spelling.
+
+The stream accepts 2xx responses and reports other statuses as errors.
+To inspect a redirect or error response status, use the buffered
+`thirst::https.get`. HTTP framing is checked as bytes arrive. A program
+can act on a chunk before a later network or framing error is known. The
+bytes do not include HTTP chunk framing and need not align with text or
+application record boundaries.
+
 ## Serialization, SQL, crypto, and locks
 
 - `fs.read_file(path[, max_bytes])` optionally bounds the bytes read before

@@ -97,7 +97,9 @@ def test_reviewed_inventory_covers_the_shipped_registry():
     }
     assert SENSITIVE_STDLIB_CAPABILITIES["thirst::file_lines"] == {"read": "read"}
     assert not NO_AMBIENT_STDLIB_EXPORTS["thirst::file_lines"]
-    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 60
+    assert SENSITIVE_STDLIB_CAPABILITIES["thirst::https_stream"] == {"get": "network"}
+    assert not NO_AMBIENT_STDLIB_EXPORTS["thirst::https_stream"]
+    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 61
     assert all(
         isinstance(names, frozenset) for names in NO_AMBIENT_STDLIB_EXPORTS.values()
     )
