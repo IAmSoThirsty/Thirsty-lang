@@ -134,6 +134,10 @@ checker, a type system, and a formatter.
 `pop`, `flood`, `condense`, `evaporate`, `strain`, `transmute`, `distill`,
 `print`, `pour`.
 
+Both the reference and governed Node hosts support the prefix expressions
+[`flood`, `drip` and `evaporate`](GENERAL_PURPOSE_LANGUAGE.md#reservoir-operations).
+They preserve aliases and runtime collection contracts.
+
 `strain`, `transmute`, and `distill` are reserved and raise an explicit unsupported
 error. Invalid arguments no longer return fabricated empty or zero results.
 Pure mode restricts mediated external effects through aliases, imports, callbacks,

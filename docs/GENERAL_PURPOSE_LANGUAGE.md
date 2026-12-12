@@ -932,6 +932,29 @@ comprehensions, including filters and nested construction.
 
 ## Reservoir operations
 
+The reference and governed Node hosts evaluate the operand of each prefix
+expression once. These expressions need no import. Calls in the operand
+still require their usual permissions.
+
+| Expression | Result and mutation |
+|---|---|
+| `flood value` | Return the same reservoir if given one. Otherwise create a new reservoir containing just that value. |
+| `drip values` | Remove and return the last element of a nonempty reservoir. Return `none` for an empty reservoir or any other kind of value. |
+| `evaporate values` | Clear a reservoir or dictionary in place and return `none`. Other values are left alone. A typed `Quenched[T]` wrapper rejects clearing to preserve its required fields. |
+
+~~~thirsty
+drink values: Reservoir[Int] = [3, 5]
+drink alias = flood values
+pour (drip alias)
+pour values
+evaporate alias
+pour values
+~~~
+
+This prints `5`, `[3]`, and `[]`. Clearing the reservoir keeps its element
+contract, so a later append through either name must still supply an `Int`.
+The two-argument function `r.flood(queue, value)` below appends an element.
+
 Both the reference and governed Node hosts can import `thirst::reservoir`.
 The import needs an allowing TARL decision.
 

@@ -218,6 +218,21 @@ embedding operations. Each independent interpreter can enforce only the
 contracts it has observed. `Task`, `Result` and `Governed` lack a general guest value
 representation for validating collection elements.
 
+### Collection expressions
+
+On the reference and governed Node hosts, each prefix operator evaluates its
+operand once. `flood x` preserves the identity of a reservoir and wraps any
+other value in a fresh one-element reservoir. `drip x` removes the final
+element of a nonempty reservoir and returns it. Otherwise it returns `none`.
+For a `Reservoir[T]` the result can therefore be either `T` or `Void`.
+
+`evaporate x` clears a reservoir or dictionary in place. It has no effect on
+other values and returns `none` on success. A runtime `Quenched[T]` contract
+prevents removal of required fields before any mutation. Removal preserves
+existing contracts on the collection and is visible through all aliases.
+The [reservoir examples](GENERAL_PURPOSE_LANGUAGE.md#reservoir-operations)
+also cover the separate two-argument namespace function `flood`.
+
 ### Sequence operations (M3.1)
 
 `value[index]` reads a native list, string, tuple, or bytes value using an

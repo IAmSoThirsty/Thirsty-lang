@@ -128,7 +128,10 @@ from utf.thirsty_lang.expression_instructions import (
     DictComprehensionInstruction,
     DictLiteralEntry,
     DictLiteralInstruction,
+    DripInstruction,
+    EvaporateInstruction,
     ExpressionInstruction,
+    FloodInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
@@ -3217,26 +3220,43 @@ class Checker:
                 )
             return guard_result
         elif isinstance(expr, FloodExpr):
-            return _join_types(
+            flood_target = self._check_expr(expr.target)
+            flooded = _join_types(
                 [
                     item if isinstance(item, ReservoirType) else ReservoirType(item)
-                    for item in _alternatives(self._check_expr(expr.target))
+                    for item in _alternatives(flood_target)
                 ]
             )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = FloodInstruction(
+                    expr.target, flood_target, flooded
+                )
+            return flooded
         elif isinstance(expr, DripExpr):
-            return _join_types(
+            drip_target = self._check_expr(expr.target)
+            dripped = _join_types(
                 [
                     (
                         unify(item.inner_type, VoidType())
                         if isinstance(item, ReservoirType)
                         else item if isinstance(item, AnyType) else VoidType()
                     )
-                    for item in _alternatives(self._check_expr(expr.target))
+                    for item in _alternatives(drip_target)
                 ]
             )
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = DripInstruction(
+                    expr.target, drip_target, dripped
+                )
+            return dripped
         elif isinstance(expr, EvaporateExpr):
-            self._check_expr(expr.target)
-            return VoidType()
+            clear_target = self._check_expr(expr.target)
+            cleared = VoidType()
+            if self._expression_instructions is not None:
+                self._expression_instructions[id(expr)] = EvaporateInstruction(
+                    expr.target, clear_target, cleared
+                )
+            return cleared
         elif isinstance(expr, CondenseExpr):
             condense_target_type = self._check_expr(expr.target)
             outcomes: list[Type] = []

@@ -40,10 +40,13 @@ from utf.thirsty_lang.ast import (
     CStyleForStmt,
     DictComprehension,
     DictLiteral,
+    DripExpr,
     EnumDecl,
+    EvaporateExpr,
     Expr,
     ExprStmt,
     FloatLiteral,
+    FloodExpr,
     ForStmt,
     FunctionDecl,
     GeneratorDecl,
@@ -116,7 +119,10 @@ from utf.thirsty_lang.expression_instructions import (
     CondenseInstruction,
     DictComprehensionInstruction,
     DictLiteralInstruction,
+    DripInstruction,
+    EvaporateInstruction,
     ExpressionInstruction,
+    FloodInstruction,
     GuardExpressionInstruction,
     IndexInstruction,
     MemberInstruction,
@@ -2503,6 +2509,9 @@ def _transpile_to_js(
             fountains=ClassDecl in runtime_features,
             fountain_iterables=IterableFountainDecl in runtime_features,
             combines=CombineExpr in runtime_features,
+            collection_flows=bool(
+                {FloodExpr, DripExpr, EvaporateExpr} & runtime_features
+            ),
             local_sources=len(modules) > 1,
             context_schema=context_schema,
             governed_calls=(
@@ -2659,7 +2668,10 @@ def _emit_js_module(
                 ComprehensionClause,
                 DictComprehension,
                 DictLiteral,
+                DripExpr,
                 EnumDecl,
+                EvaporateExpr,
+                FloodExpr,
                 TypeAliasDecl,
                 ForStmt,
                 GeneratorDecl,
@@ -2702,7 +2714,19 @@ def _emit_js_module(
     method_receivers: dict[int, str] = {}
 
     for node in syntax_nodes:
-        if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt, TypeTest)):
+        if isinstance(
+            node,
+            (
+                CombineExpr,
+                DripExpr,
+                EvaporateExpr,
+                FloodExpr,
+                MatchStmt,
+                SipStmt,
+                TimesStmt,
+                TypeTest,
+            ),
+        ):
             runtime_features.add(type(node))
         if isinstance(node, MatchStmt) and node.bindings:
             runtime_features.add(EnumValue)
@@ -3507,6 +3531,16 @@ def _js_expression_value(
         )
         payload = "null" if instruction.value is None else emit(instruction.value)
         return f"new Map([['type', {json.dumps(instruction.type_tag)}], ['value', {payload}]])"
+    elif guarded and isinstance(expr, FloodExpr):
+        instruction = contract_for(expr, None, instruction_type=FloodInstruction)
+        return f"__flood({emit(instruction.target)})"
+    elif guarded and isinstance(expr, DripExpr):
+        instruction = contract_for(expr, None, instruction_type=DripInstruction)
+        return f"__drip({emit(instruction.target)})"
+    elif guarded and isinstance(expr, EvaporateExpr):
+        instruction = contract_for(expr, None, instruction_type=EvaporateInstruction)
+        loc = f"{expr.span[0]}:{expr.span[1]}"
+        return f"__evaporate({emit(instruction.target)}, '{loc}')"
     elif guarded and isinstance(expr, CondenseExpr):
         instruction = contract_for(expr, None, instruction_type=CondenseInstruction)
         return f"__condense({emit(instruction.target)})"

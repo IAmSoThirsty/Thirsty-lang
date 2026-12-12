@@ -146,6 +146,27 @@ class QuenchedLiteralInstruction:
 
 
 @dataclass(frozen=True, slots=True)
+class FloodInstruction:
+    target: Expr
+    target_type: Type
+    result_type: Type
+
+
+@dataclass(frozen=True, slots=True)
+class DripInstruction:
+    target: Expr
+    target_type: Type
+    result_type: Type
+
+
+@dataclass(frozen=True, slots=True)
+class EvaporateInstruction:
+    target: Expr
+    target_type: Type
+    result_type: Type
+
+
+@dataclass(frozen=True, slots=True)
 class CondenseInstruction:
     target: Expr
     target_type: Type
@@ -167,5 +188,8 @@ ExpressionInstruction = (
     | DictLiteralInstruction
     | ResultLiteralInstruction
     | QuenchedLiteralInstruction
+    | FloodInstruction
+    | DripInstruction
+    | EvaporateInstruction
     | CondenseInstruction
 )
