@@ -39,6 +39,7 @@ from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
     MAX_TEXT_BYTES,
     NORMALIZATION_FORMS,
+    SPLIT_WHITESPACE,
     TEXT_MODULE,
     WHITE_SPACE,
 )
@@ -82,6 +83,7 @@ NODE_BUILTINS = {
     "contains": "__contains",
     "get": "__builtinGet",
     "pop": "__pop",
+    "split": "__splitFields",
 }
 JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
@@ -220,6 +222,7 @@ NODE_STDLIB = (
     + f"const __keyBytesPerStep = {COLLECTION_KEY_BYTES_PER_STEP};\n"
     + f"const __keyDepth = {MAX_COLLECTION_KEY_DEPTH}, __keyNodes = {MAX_COLLECTION_KEY_NODES};\n"
     + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
+    + f"const __splitWhitespace = new Set({json.dumps(SPLIT_WHITESPACE)});\n"
     + f"const __normalizationForms = {json.dumps(NORMALIZATION_FORMS)};\n"
     + r"""
 function __member(value, name, loc) {
@@ -911,32 +914,77 @@ function __textSize(value) {
   }
   return size;
 }
-function __splitText(value, separator, count) {
+function __splitCount(value, separator, count) {
   if (separator.length === 0) throw new TypeError('Expected a nonempty text separator');
   if (typeof count !== 'bigint' || count < 0n || count > BigInt(__textMaxBytes)) {
     throw new RangeError('Expected a text count from 0 to 1048576');
   }
-  const parts = [], limit = Number(count);
-  let start = 0;
-  while (parts.length < limit) {
+  const limit = Number(count);
+  let start = 0, matches = 0;
+  while (matches < limit) {
     const next = value.indexOf(separator, start);
     if (next === -1) break;
-    if (parts.length === __textMaxParts - 1) throw new RangeError('Text exceeds the part limit');
+    if (matches === __textMaxParts - 1) throw new RangeError('Text exceeds the part limit');
     __step('text split');
+    ++matches;
+    start = next + separator.length;
+  }
+  return matches;
+}
+function __splitPieces(value, separator, matches) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < matches; ++i) {
+    const next = value.indexOf(separator, start);
     parts.push(value.slice(start, next));
     start = next + separator.length;
   }
   parts.push(value.slice(start));
   return parts;
 }
+function __splitText(value, separator, count = BigInt(__textMaxBytes)) {
+  __textSize(value);
+  __textSize(separator);
+  const matches = __splitCount(value, separator, count);
+  __reserveSequenceUnits(matches + 1 + value.length - separator.length * matches);
+  return __splitPieces(value, separator, matches);
+}
+function* __wordSpans(value) {
+  let start = -1;
+  for (let i = 0; i < value.length; ++i) {
+    // All whitespace recognized by the reference builtin is in the BMP.
+    if (__splitWhitespace.has(value[i])) {
+      if (start >= 0) yield [start, i];
+      start = -1;
+    } else if (start < 0) start = i;
+  }
+  if (start >= 0) yield [start, value.length];
+}
+const __splitFields = __stdlibFunction((value, separator = null) => {
+  if (separator !== null) return __splitText(value, separator);
+  __textSize(value);
+  let fields = 0, retained = 0;
+  for (const [start, end] of __wordSpans(value)) {
+    if (fields === __textMaxParts) throw new RangeError('Text exceeds the part limit');
+    __step('split fields');
+    ++fields;
+    retained += end - start;
+  }
+  __reserveSequenceUnits(fields + retained);
+  return Array.from(__wordSpans(value), ([start, end]) => value.slice(start, end));
+}, 1, 2);
 function __joinText(parts, separator) {
   if (!Array.isArray(parts)) throw new TypeError('Expected a list of Strings');
   if (parts.length > __textMaxParts) throw new RangeError('Text exceeds the part limit');
-  let size = __checkTextSize(__textSize(separator) * Math.max(parts.length - 1, 0));
+  const gaps = Math.max(parts.length - 1, 0);
+  let size = __checkTextSize(__textSize(separator) * gaps);
+  let units = separator.length * gaps;
   for (const part of parts) {
     __step('text join');
     size = __checkTextSize(size + __textSize(part));
+    units += part.length;
   }
+  __reserveSequenceUnits(units);
   return parts.join(separator);
 }
 function __findText(value, needle) {
@@ -962,17 +1010,14 @@ function __trimText(value) {
 }
 function __textModule() {
   return new Map([
-    ['split', __stdlibFunction((value, separator, count = BigInt(__textMaxBytes)) => {
-      __textSize(value);
-      __textSize(separator);
-      return __splitText(value, separator, count);
-    }, 2, 3)],
+    ['split', __stdlibFunction(__splitText, 2, 3)],
     ['join', __stdlibFunction(__joinText, 2)],
     ['replace', __stdlibFunction((value, needle, replacement, count = BigInt(__textMaxBytes)) => {
       const size = __textSize(value), before = __textSize(needle), after = __textSize(replacement);
-      const parts = __splitText(value, needle, count);
-      __checkTextSize(size + (parts.length - 1) * (after - before));
-      return parts.join(replacement);
+      const matches = __splitCount(value, needle, count);
+      __checkTextSize(size + matches * (after - before));
+      __reserveSequenceUnits(value.length + matches * (replacement.length - needle.length));
+      return __splitPieces(value, needle, matches).join(replacement);
     }, 3, 4)],
     ['find', __stdlibFunction(__findText, 2)],
     ['starts_with', __stdlibFunction((value, prefix) => {

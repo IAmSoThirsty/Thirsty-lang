@@ -268,6 +268,14 @@ direct calls the checker infers the index result or the element type
 joined with `Void`, respectively. When a builtin is passed through a
 dynamic binding the runtime still checks its arguments.
 
+The builtin `split(value[, separator])` returns a `Reservoir[String]`.
+Omitting the separator or passing `none` selects nonempty words separated
+by whitespace. A literal separator must be a nonempty string. Consume
+matches from left to right without overlap, preserving empty fields. Both
+modes accept at most 1 MiB of UTF-8 per argument and return at most
+65,536 fields. Invalid arguments and excess fields are recoverable errors.
+Exhausting the run's sequence allowance stops execution.
+
 The builtin `contains(value, item)` returns a boolean. For a range, a candidate
 must equal an integer term. Integral floats and booleans participate in
 numeric equality. Lists, tuples and iterable producers use element equality.

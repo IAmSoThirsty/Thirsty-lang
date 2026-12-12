@@ -3773,6 +3773,30 @@ run. An effect inside the bound must still pass the applicable TARL and
 authority checks. Build proof manifests record the declared pairs in
 `effect_bound`. Standalone JavaScript and LLVM builds reject this clause.
 
+### Splitting text into fields
+
+Use `split(value)` to separate words. Leading and trailing whitespace
+is ignored and each run of whitespace separates two words. Passing
+`none` as the separator has the same meaning. Supply a nonempty string
+to split on that exact sequence and retain empty fields.
+
+~~~thirsty
+import "thirst::text" as text
+drink words: Reservoir[String] = split("  north   west  ")
+drink fields = split("a::b::", "::")
+pour words
+pour fields
+pour text.join(fields, "/")
+pour text.replace("red red", "red", "blue", 1)
+~~~
+
+This prints `['north', 'west']`, `['a', 'b', '']`, `a/b/` and `blue red`.
+The builtin requires no import. For compatibility with the original
+builtin, its whitespace set includes Unicode White_Space and the four
+control characters U+001C through U+001F. The module's `trim` uses only
+White_Space. Use `text.split` with a literal separator and a count to
+limit how many matches are consumed.
+
 ### Literal Unicode text tools
 
 On the reference and governed Node hosts, import `"thirst::text"` for
@@ -3788,7 +3812,7 @@ glass display_row(raw: String) -> String effects [] {
     return text.join(fields, " / ")
 }
 
-pour display_row("　alpha|🙂|beta　")
+pour display_row("\talpha|café|beta\t")
 ```
 
 | Function | Behavior |
@@ -3804,8 +3828,10 @@ pour display_row("　alpha|🙂|beta　")
 A supplied count must be an Int from 0 to 1,048,576. Omit it to request all
 matches within the resource limits. Each text argument and result is limited
 to 1 MiB of UTF-8 and must consist of valid Unicode scalars. Split, join, and
-replace process at most 65,536 pieces. Node also charges text validation and
-piece processing against its execution step budget.
+replace process at most 65,536 pieces. Both hosts charge input validation
+and piece processing for these operations and apply the
+[total sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+to their results. The same limits apply to builtin `split`.
 
 Importing the namespace requires TARL admission for `import thirst::text`.
 Subsequent text operations use no ambient resources and can run inside

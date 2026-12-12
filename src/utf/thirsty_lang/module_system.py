@@ -2006,7 +2006,7 @@ def _collection_length(value: Any) -> int:
 BUILTINS: dict[str, Callable[..., Any]] = {
     "length": _collection_length,
     "contains": collection_contains,
-    "split": lambda s, sep=None: str.split(s, sep),
+    "split": text_tools.split_fields,
     "abs": abs,
     "min": lambda *args: min(args),
     "max": lambda *args: max(args),

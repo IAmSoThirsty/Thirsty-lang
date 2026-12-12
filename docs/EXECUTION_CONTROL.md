@@ -347,11 +347,22 @@ The default allowance is 16,777,216 units. The ordinary reference and Node
 hosts accept integers from zero through `2**63 - 1`. Shield modules use
 their own versioned execution controls.
 
-Repetition in either operand order, concatenation, reservoir combination
-and slicing consume the same allowance. The host checks the individual result first.
+Repetition in either operand order, concatenation, reservoir combination,
+slicing, builtin `split` and the text module's `split`, `join` and `replace`
+consume the same allowance. The host checks the individual result first.
 If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
+
+Splitting costs one slot per returned field plus the UTF-16 code units in
+the retained text. For example, `split("a,,b", ",")` costs five units,
+including one for the empty field. Splitting an empty string on whitespace
+returns no fields and costs zero. Splitting it on a comma returns one
+empty field and costs one. Joining and replacing charge the UTF-16 length
+of the final string, including any separators or replacements used.
+Each operation spends a step per started block of 256 input code points
+per text argument. It also spends one step per literal match, whitespace
+field or joined element.
 
 For example, `"ab" * 3` costs six units. Joining that result to `"!"` costs
 another seven. With a limit of twelve, the run stops before the join.

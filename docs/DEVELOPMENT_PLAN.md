@@ -458,7 +458,9 @@ now supports both hosts, including bounded searches and early producer
 disposal. [Builtin reads and removals](GENERAL_PURPOSE_LANGUAGE.md#reading-and-removing-items)
 use checked indices and typed reservoirs on both hosts. String indexing
 and length have a shared work charge and avoid a temporary array of
-characters. General allocation accounting remains open.
+characters. [Text splitting](GENERAL_PURPOSE_LANGUAGE.md#splitting-text-into-fields),
+joining and replacement now share the run's sequence allowance on both
+ordinary hosts. General allocation accounting remains open.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|

@@ -2592,15 +2592,17 @@ class Checker:
     def _check_collection_call(
         self, name: str, expr: CallExpr, argument_types: list[Type]
     ) -> Type:
-        """Reuse the index rules without visiting either argument twice."""
-        expected = 2 if name == "get" else 1
-        if len(argument_types) != expected:
+        """Check direct builtin calls without visiting arguments twice."""
+
+        minimum = 2 if name == "get" else 1
+        maximum = 1 if name == "pop" else 2
+        if not minimum <= len(argument_types) <= maximum:
             self.errors.append(
                 make_error(
                     "E030",
                     span=expr.span,
                     name=name,
-                    expected=expected,
+                    expected=minimum if minimum == maximum else "1 to 2",
                     got=len(expr.args),
                 )
             )
@@ -2608,6 +2610,17 @@ class Checker:
         if expr.arg_names:
             self._unsupported(expr, f"{name} requires positional arguments")
             return ErrorType()
+        if name == "split":
+            for position, supplied in enumerate(argument_types):
+                for item in _alternatives(supplied):
+                    if isinstance(item, (StringType, AnyType, ErrorType)):
+                        continue
+                    if position == 1 and isinstance(item, VoidType):
+                        continue
+                    expected = "String or none" if position else "String"
+                    self._unsupported(expr.args[position], f"split requires {expected}")
+            return ReservoirType(StringType())
+
         receivers = _alternatives(argument_types[0])
         if name == "pop":
             results: list[Type] = []
@@ -2639,7 +2652,7 @@ class Checker:
         if (
             isinstance(expr, CallExpr)
             and isinstance(callee, Identifier)
-            and callee.name in ("get", "pop")
+            and callee.name in ("get", "pop", "split")
             and (binding := self.scope.lookup(callee.name)) is not None
             and binding.get("kind") == "builtin"
         ):
