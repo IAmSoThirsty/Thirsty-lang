@@ -131,12 +131,21 @@ def _sequence_units(sequence: SequenceValue, limit: int) -> int:
     return units
 
 
+def _reserve_result(units: int) -> None:
+    # Execution limits use the per-operation constants defined in this module.
+    from utf.thirsty_lang.execution import charge_sequence_result
+
+    charge_sequence_result(units)
+
+
 def check_sequence_concatenation(left: SequenceValue, right: SequenceValue) -> None:
     """Check the combined result size before allocating a new native sequence."""
     limit = MAX_SEQUENCE_RESULT_UNITS
-    remaining = limit - _sequence_units(left, limit - len(right))
-    if _sequence_units(right, remaining) > remaining:
+    left_units = _sequence_units(left, limit - len(right))
+    right_units = _sequence_units(right, limit - left_units)
+    if left_units + right_units > limit:
         raise ValueError("Sequence concatenation resource limit exceeded")
+    _reserve_result(left_units + right_units)
 
 
 def repeat_sequence(value: object, count: object) -> SequenceValue:
@@ -150,6 +159,8 @@ def repeat_sequence(value: object, count: object) -> SequenceValue:
         return sequence[:0]
 
     limit = MAX_SEQUENCE_RESULT_UNITS // count
-    if _sequence_units(sequence, limit) > limit:
+    units = _sequence_units(sequence, limit)
+    if units > limit:
         raise ValueError("Sequence repeat resource limit exceeded")
+    _reserve_result(units * count)
     return sequence * count

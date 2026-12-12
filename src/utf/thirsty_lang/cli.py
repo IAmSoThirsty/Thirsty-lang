@@ -109,6 +109,7 @@ from utf.thirsty_lang.control_flow_instructions import (
 from utf.thirsty_lang.enum_values import EnumValue
 from utf.thirsty_lang.execution import (
     DEFAULT_MAX_INTEGER_BITS,
+    DEFAULT_MAX_TOTAL_SEQUENCE_UNITS,
     INTEGER_BIT_LIMIT_ERROR,
     INTEGER_BITS_ENV,
     MAX_INTEGER_BITS,
@@ -250,6 +251,11 @@ def _add_execution_limit_options(parser, *, node=False):
         type=int,
         help=f"Maximum selected rows across a run (default: {MAX_SEQUENCE_RESULT_UNITS})",
     )
+    parser.add_argument(
+        "--max-total-sequence-units",
+        type=int,
+        help=f"Maximum native sequence result units per run (default: {DEFAULT_MAX_TOTAL_SEQUENCE_UNITS})",
+    )
 
 
 def _execution_limits(args):
@@ -263,6 +269,7 @@ def _execution_limits(args):
             "max_stdin_bytes",
             "max_comprehension_entries",
             "max_total_comprehension_entries",
+            "max_total_sequence_units",
             "max_file_input_bytes",
             "max_file_output_bytes",
             "max_network_operations",
@@ -1182,6 +1189,7 @@ result
                 "max_stdin_bytes",
                 "max_comprehension_entries",
                 "max_total_comprehension_entries",
+                "max_total_sequence_units",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
                 "max_network_operations",
@@ -1261,6 +1269,7 @@ result
             "max_stdin_bytes",
             "max_comprehension_entries",
             "max_total_comprehension_entries",
+            "max_total_sequence_units",
             "max_file_input_bytes",
             "max_file_output_bytes",
             "max_network_operations",
@@ -1987,6 +1996,7 @@ def cmd_run_js(args):
                 "max_stdin_bytes",
                 "max_comprehension_entries",
                 "max_total_comprehension_entries",
+                "max_total_sequence_units",
                 "max_file_input_bytes",
                 "max_file_output_bytes",
                 "max_network_operations",
@@ -3216,7 +3226,7 @@ function __truth(v) {
       throw new RangeError('Sequence repeat resource limit exceeded');
     }
     const count = Number(b);
-    if (typeof a === 'string') return a.repeat(count);
+    /*__RESERVE_REPEAT__*/if (typeof a === 'string') return a.repeat(count);
     return Array.from({length: count * a.length}, (_, index) => a[index % a.length]);
   }
   if (op === '*' && (typeof b === 'string' || Array.isArray(b))) return __binary(op, b, a);
@@ -3359,7 +3369,7 @@ _JS_PRIMITIVES_WITH_CONCAT = (
   if (left + right > __repeatSequenceLimit) {
     throw new RangeError('Sequence concatenation resource limit exceeded');
   }
-}
+/*__RESERVE_CONCAT__*/}
 """,
     )
     .replace(
@@ -3371,7 +3381,11 @@ _JS_PRIMITIVES_WITH_CONCAT = (
     .replace("instanceof Set", "instanceof __GuestSet")
     + _JS_ORDERED_SET
 )
-_JS_PRIMITIVES = _plain_integer_arithmetic(_JS_PRIMITIVES_WITH_CONCAT)
+_JS_PRIMITIVES = _plain_integer_arithmetic(
+    _JS_PRIMITIVES_WITH_CONCAT.replace("/*__RESERVE_REPEAT__*/", "").replace(
+        "/*__RESERVE_CONCAT__*/", ""
+    )
+)
 _JS_GOVERNED_PRIMITIVES = (
     _JS_PRIMITIVES_WITH_CONCAT.replace(
         "/*__INTEGER_LIMIT_HELPERS__*/",
@@ -3380,6 +3394,10 @@ _JS_GOVERNED_PRIMITIVES = (
         .replace("/*__MAX_INTEGER_BITS__*/", str(MAX_INTEGER_BITS))
         .replace("/*__INTEGER_LIMIT_ERROR__*/", json.dumps(INTEGER_BIT_LIMIT_ERROR)),
     )
+    .replace(
+        "/*__RESERVE_REPEAT__*/", "__reserveSequenceUnits(count * a.length);\n    "
+    )
+    .replace("/*__RESERVE_CONCAT__*/", "  __reserveSequenceUnits(left + right);\n")
     .replace("quoted = false", "quoted = true")
     .replace("/*__INTEGER_LIMIT_NEGATION__*/", "  __checkIntegerWidth(v);\n")
     .replace("/*__INTEGER_LIMIT_OPERANDS__*/", _JS_INTEGER_LIMIT_OPERANDS)
@@ -3389,6 +3407,7 @@ _JS_GOVERNED_PRIMITIVES = (
 # The shield v1 compiler must reproduce its previously signed artifact bytes.
 _JS_SHIELD_PRIMITIVES = _plain_integer_arithmetic(
     _JS_PRIMITIVES_TEMPLATE.replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
+    .replace("/*__RESERVE_REPEAT__*/", "")
     .replace("/*__CONCAT_HELPER__*/", "")
     .replace("/*__CONCAT_BEFORE__*/", "")
     .replace("/*__CONCAT_AFTER__*/", "")

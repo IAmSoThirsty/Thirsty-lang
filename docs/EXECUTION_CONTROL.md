@@ -310,8 +310,30 @@ one-million-element ceiling on an existing reservoir. The capacity check and
 the typed write happen within the same mutation scope. A successful `pop`
 releases one slot for future growth.
 
-These bounds apply to the named operations. A run can retain multiple
-results, and the hosts do not use this ceiling as a process memory quota.
+### Total sequence results in one run
+
+Use `--max-total-sequence-units N` with `thirsty run` or `thirsty run-js`.
+Embedded hosts can set `ExecutionLimits(max_total_sequence_units=N)`.
+The default allowance is 16,777,216 units. The ordinary reference and Node
+hosts accept integers from zero through `2**63 - 1`. Shield modules use
+their own versioned execution controls.
+
+Repetition in either operand order, concatenation and reservoir combination
+consume the same allowance. The host checks the individual result first.
+If accepted, the entire result counts before copying, including repeated
+values and immutable results that the host can reuse. Empty results cost
+zero. Discarding a result does not restore its allowance.
+
+For example, `"ab" * 3` costs six units. Joining that result to `"!"` costs
+another seven. With a limit of twelve, the run stops before the join.
+Exhaustion halts the run outside guest error recovery and cleanup. Earlier
+effects remain visible. Calls and imported modules share the current total.
+A joined execution domain can tighten the limit and cannot reset it. A
+fresh top-level run starts with the full allowance.
+
+This counter measures work by the named operations. Other allocations,
+including literals and append operations, have separate rules. The count
+does not measure resident memory.
 Rebuild ordinary governed JavaScript artifacts with the compiler used by the
 launcher. Deliver rebuilt signed artifacts through the configured signing and
 approval workflow. The existing shield compiler output retains its versioned
@@ -428,6 +450,7 @@ Interpreter(
 | `max_stdin_bytes` | `1_048_576` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through 1,000,000 |
 | `max_total_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_total_sequence_units` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_network_operations` | `256` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_network_input_bytes` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_integer_bits` | `65_536` | Exact Python `int` from zero through 1,000,000 |
@@ -679,6 +702,7 @@ separate: retaining lexical names does not remove caller restrictions.
 `thirsty run` and `thirsty repl` accept `--max-steps`, `--timeout-seconds`,
 `--max-stdout-bytes`, `--max-stdin-bytes`, `--max-call-depth`,
 `--max-comprehension-entries`, `--max-total-comprehension-entries`,
+`--max-total-sequence-units`,
 `--max-network-operations`, and
 `--max-network-input-bytes`. Omitted values use the defaults
 above. Invalid values fail

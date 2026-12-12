@@ -32,6 +32,7 @@ from utf.thirsty_lang.execution import (
     FILE_INPUT_LIMIT_ERROR,
     FILE_OUTPUT_LIMIT_ERROR,
     INTEGER_BITS_ENV,
+    TOTAL_SEQUENCE_LIMIT_ERROR,
     ExecutionLimits,
 )
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
@@ -950,6 +951,7 @@ def launch_verified(
     env["THIRSTY_JS_MAX_TOTAL_COMPREHENSION_ENTRIES"] = str(
         limits.max_total_comprehension_entries
     )
+    env["THIRSTY_JS_MAX_TOTAL_SEQUENCE_UNITS"] = str(limits.max_total_sequence_units)
     env[NETWORK_OPERATIONS_ENV] = str(limits.max_network_operations)
     env[NETWORK_INPUT_ENV] = str(limits.max_network_input_bytes)
     env[INTEGER_BITS_ENV] = str(limits.max_integer_bits)
@@ -1571,6 +1573,7 @@ function __immutableBinary(op, a, b, left, right) {
     if (count > BigInt(__sequenceLimit) / BigInt(sequence.items.length)) {
       throw new RangeError('JS sequence resource limit exceeded');
     }
+    __reserveSequenceUnits(count * BigInt(sequence.items.length));
     const repeated = function* () {
       for (let index = 0; index < Number(count); index++) yield* sequence.items;
     };
@@ -1723,6 +1726,15 @@ function __set(value, target, index, loc) {
 const __maxSteps = BigInt(process.env.THIRSTY_JS_MAX_STEPS ?? __defaultMaxSteps);
 const __maxCallDepth = BigInt(process.env.THIRSTY_JS_MAX_CALL_DEPTH ?? __defaultMaxCallDepth);
 let __stdoutBytesLeft = BigInt(process.env.THIRSTY_JS_MAX_STDOUT_BYTES ?? __defaultMaxStdoutBytes);
+let __sequenceUnitsLeft = BigInt(process.env.THIRSTY_JS_MAX_TOTAL_SEQUENCE_UNITS ?? __defaultSequenceUnits);
+if (__sequenceUnitsLeft < 0n || __sequenceUnitsLeft > 9223372036854775807n) {
+  throw new RangeError('Invalid total sequence limit');
+}
+function __reserveSequenceUnits(size) {
+  const units = BigInt(size);
+  if (units < 0n || units > __sequenceUnitsLeft) __stop(__sequenceStopReason);
+  __sequenceUnitsLeft -= units;
+}
 let __steps = 0n, __callDepth = 0n;
 function __stop(reason, loc) {
   __failTerminal('execution stopped: ' + reason + (loc ? ' at ' + loc : ''), 1, true);
@@ -1750,6 +1762,8 @@ function* __iterate(value, loc) {
 
 _DEFAULT_LIMITS = ExecutionLimits()
 _NODE_HOST = (
+    f"const __defaultSequenceUnits = {_DEFAULT_LIMITS.max_total_sequence_units}n;\n"
+    f"const __sequenceStopReason = {json.dumps(TOTAL_SEQUENCE_LIMIT_ERROR)};\n"
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"
     f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"
