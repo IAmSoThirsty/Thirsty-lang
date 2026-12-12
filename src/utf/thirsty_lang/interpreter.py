@@ -4,6 +4,7 @@ Evaluates Thirsty-Lang AST programs with full environment scoping,
 governance enforcement, tail-call optimization, and async support.
 """
 
+import operator
 import os
 import sys
 from collections.abc import Callable, Collection
@@ -28,7 +29,6 @@ from utf.thirsty_lang import (
     https_stream,
     https_tools,
     task_operations,
-    text_tools,
 )
 from utf.thirsty_lang.ast import (
     ArmorExpr,
@@ -143,6 +143,7 @@ from utf.thirsty_lang.mutable_contracts import (
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
+from utf.thirsty_lang.sequence_comparison import compare_values
 from utf.thirsty_lang.sequences import (
     check_sequence_concatenation,
     get_slice,
@@ -184,6 +185,15 @@ from utf.thirsty_lang.typesys import (
     type_from_name,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, UnfoldValue
+
+_COMPARISONS = {
+    TokenType.EQEQ: operator.eq,
+    TokenType.NE: operator.ne,
+    TokenType.LT: operator.lt,
+    TokenType.LE: operator.le,
+    TokenType.GT: operator.gt,
+    TokenType.GE: operator.ge,
+}
 
 _OMITTED_ARGUMENT = object()
 
@@ -4069,33 +4079,9 @@ class Interpreter:
             and type(right) in (int, float)
         ):
             check_integer_arithmetic(left, right, product=op == TokenType.STAR)
-        if (
-            type(left) is str
-            and type(right) is str
-            and op
-            in (
-                TokenType.EQEQ,
-                TokenType.NE,
-                TokenType.LT,
-                TokenType.LE,
-                TokenType.GT,
-                TokenType.GE,
-            )
-        ):
-            left, right = text_tools.compare_text(left, right), 0
-        if op == TokenType.EQEQ:
-            return left == right
-        elif op == TokenType.NE:
-            return left != right
-        elif op == TokenType.LT:
-            return left < right
-        elif op == TokenType.LE:
-            return left <= right
-        elif op == TokenType.GT:
-            return left > right
-        elif op == TokenType.GE:
-            return left >= right
-        elif op == TokenType.PLUS:
+        if op in _COMPARISONS:
+            return compare_values(left, right, _COMPARISONS[op])
+        if op == TokenType.PLUS:
             kind = type(left)
             if kind is type(right) and (
                 kind is str or kind is list or kind is tuple or kind is bytes

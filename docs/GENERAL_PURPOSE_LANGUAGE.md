@@ -290,6 +290,26 @@ including those made by `min` and `max`, spend steps only on the portion
 examined. A long common prefix can exhaust the
 [execution budget](EXECUTION_CONTROL.md#sequence-result-limits).
 
+### Comparing nested sequences
+
+Compare two lists, two tuples or two byte sequences from left to right.
+The first unequal pair decides the order. When the shared portion is
+equal, the shorter sequence sorts first. Nested pairs follow the same rule.
+
+~~~thirsty
+drink early = [[1, 4], [2]]
+drink late = [[1, 4], [3]]
+pour early < late
+pour min(late, early)
+pour [1, 2] == [1, 2, 3]
+~~~
+
+This prints `True`, `[[1, 4], [2]]` and `False`. Only visited pairs consume
+comparison steps. Text within a pair also uses the string scan allowance.
+Comparing a sequence to itself succeeds without descent. Distinct cyclic
+sequences can reach the nesting limit. That error is recoverable, while
+exhausting the host step budget stops the entire run.
+
 ## Boolean and type coherence (M3.2)
 
 Scalar Boolean values no longer act as numbers in language operators.

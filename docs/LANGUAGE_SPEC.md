@@ -330,6 +330,16 @@ either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
 
+Sequence comparisons between two reservoirs, two tuples or two byte
+sequences preserve native element equality, including nested Boolean and
+integer equivalence. The six direct relations and ordered selection visit
+corresponding slots from left to right. Equal children allow comparison to
+continue at the next slot. An unequal pair decides the relation. A proper
+prefix sorts before its extension. Equality and inequality can decide from
+different lengths alone. Identical sequence objects compare equal immediately.
+The ordinary hosts allow up to 64 nested sequence pairs along a comparison
+path. Further descent raises a recoverable error.
+
 Declared enum/struct identity is preserved through nested generic arguments,
 including forward function signatures and recursive struct fields. A same-named
 declaration in another scope is a different type. Known dictionary index types

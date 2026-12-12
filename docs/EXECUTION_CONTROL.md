@@ -333,6 +333,17 @@ String selection by `min` and `max` adds this charge to each candidate's
 comparison step. No sequence result units are spent on the comparison.
 Container equality, hashing and policy expressions have separate rules.
 
+Direct list, tuple and byte comparisons charge for paired slots as they
+are examined. Each visited pair costs one step. Nested sequences charge
+their own visited pairs, and strings add their scalar scan cost. The same
+charges apply when selecting sequences with `min` and `max`. Equality can
+reject unequal lengths without visiting a slot. Ordering stops at the
+first unequal pair. Comparing identical sequence objects requires no scan.
+The nesting limit of 64 counts the outer pair. Hitting it raises a
+recoverable error. Exhausting the step budget remains terminal. These
+rules cover direct sequences and their nested sequence members. Dictionary
+and set internals retain their own equality and key budgets.
+
 For string `length` and `size`, both hosts charge one step per started
 block of 256 Unicode code points. String `get` and bracket indexing
 charge up to and including the requested character, starting at the

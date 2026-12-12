@@ -565,6 +565,12 @@ The ordinary JavaScript compiler no longer creates arrays for both inputs.
 The shield v1 emitter retains its original bytes for signed artifacts.
 See `tests/test_text_comparisons.py`.
 
+[Nested sequence comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-nested-sequences)
+charge for visited pairs and nested text in lists, tuples and bytes.
+The reference and governed Node hosts bound descent and retain existing
+element equality, prefix order and first-tie selection.
+See `tests/test_nested_comparisons.py`.
+
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix

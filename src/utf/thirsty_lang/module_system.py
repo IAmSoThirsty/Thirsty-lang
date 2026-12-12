@@ -51,6 +51,7 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_setitem,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
+from utf.thirsty_lang.sequence_comparison import compare_values
 from utf.thirsty_lang.sequences import (
     COLLECTION_KEY_BYTES_PER_STEP,
     MAX_COLLECTION_KEY_DEPTH,
@@ -2033,11 +2034,7 @@ def _extreme(values: tuple[Any, ...], *, maximum: bool) -> Any:
         candidate = values[index]
         if type(candidate) not in _ORDERED_TYPES or type(best) not in _ORDERED_TYPES:
             raise TypeError("min and max require ordered arguments")
-        if type(candidate) is str and type(best) is str:
-            wins = better(text_tools.compare_text(candidate, best), 0)
-        else:
-            wins = better(candidate, best)
-        if wins:
+        if compare_values(candidate, best, better):
             best = candidate
     return best
 

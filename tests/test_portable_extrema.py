@@ -197,7 +197,11 @@ def test_budget_identity_and_zero(tmp_path):
     try:
         for name in ("min", "max"):
             with domain.enter():
-                assert BUILTINS[name](first, second, first) is first
+                assert BUILTINS[name](first, second) is first
+                assert domain.remaining_steps() == 0
+            with domain.enter():
+                assert BUILTINS[name](first, first, first) is first
+                assert domain.remaining_steps() == 0
             with (
                 pytest.raises(ExecutionStopped, match="step limit exceeded"),
                 domain.enter(),
@@ -224,8 +228,9 @@ for (const select of [__minimum, __maximum]) {
   const before = __steps;
   assert.equal(select(first), first);
   assert.equal(__steps, before);
-  assert.equal(select(first, second, first), first);
+  assert.equal(select(first, first, first), first);
   assert.equal(__steps - before, 2n);
+  assert.equal(select(first, second, first), first);
   assert.throws(() => select(false, 1n), TypeError);
 }
 assert.equal(__absoluteValue(-0), 0);
