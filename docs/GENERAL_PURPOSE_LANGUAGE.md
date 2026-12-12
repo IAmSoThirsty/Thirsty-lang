@@ -1069,6 +1069,36 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Shared task operations
+
+Import `thirst::tasks` to join, check or cancel tasks from either the DNS or
+HTTPS adapter on the reference and governed Node hosts. `join(task)` consumes
+the task and returns its adapter result. When the checker knows the result type
+of a `Task[T]`, it infers `T` for the call, including calls through an
+inferred alias of `tasks.join`. An explicit callable can specialize both
+types, such as `Callable[Task[Tuple[String]], Tuple[String]]`. An argument of
+type `Task[Any]` yields an `Any` result.
+
+```thirsty
+import "thirst::async_dns" as dns
+import "thirst::tasks" as tasks
+
+drink pending = dns.begin("localhost", 5000)
+drink finish = tasks.join
+drink addresses: Tuple[String] = finish(pending)
+for address in addresses { pour address }
+```
+
+Grant `import` on both namespaces, `network` on
+`thirst::dns.lookup:localhost.`, and `write` on `stdout` for this example.
+`ready(task)` reports whether work has completed, with the same Boolean
+result for success and failure. The task remains available to join or
+cancel afterward. Both readiness and result delivery require the
+original target's network authority under the creator and live consumer
+restrictions. Joining checks again immediately before releasing the outcome.
+`cancel(task)` retires the task using the holder's active handle and
+requires no network grant.
+
 ## Asynchronous HTTPS tasks
 
 Use `thirst::async_https` to start a certificate-verified GET or POST against

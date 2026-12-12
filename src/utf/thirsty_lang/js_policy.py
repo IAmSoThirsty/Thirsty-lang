@@ -37,6 +37,7 @@ from utf.thirsty_lang import (
     dns_tools,
     grapheme_tools,
     https_tools,
+    task_operations,
     timezone_tools,
     url_tools,
 )
@@ -200,9 +201,13 @@ _PRIVATE_OPS = (
     dns_tools.LOOKUP_OP,
     *async_dns.OPS,
     *async_https.OPS,
+    task_operations.READY_OP,
     https_tools.GET_OP,
     https_tools.POST_OP,
 )
+
+
+_TASK_MODULES = {async_dns.TASK_TAG: async_dns, async_https.TASK_TAG: async_https}
 
 
 class _OutputDeadline(TimeoutError):
@@ -423,6 +428,8 @@ def _serve(
                 keys.update({"peer", "timeout", "limit"})
                 if op in {https_tools.POST_OP, async_https.BEGIN_POST_OP}:
                     keys.update({"hex", "media_type"})
+            elif op == task_operations.READY_OP:
+                keys.add("kind")
             elif op == "write-file":
                 keys.add("text")
             elif op == "write-bytes":
@@ -541,10 +548,19 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = dns_tools.MODULE if op == dns_tools.LOOKUP_OP else async_dns.MODULE
             action, target = "network", dns_tools.TARGET_PREFIX + dns_name
-        elif op in {async_dns.JOIN_OP, async_dns.CANCEL_OP, async_https.JOIN_OP, async_https.CANCEL_OP}:
+        elif op in {
+            async_dns.JOIN_OP, async_dns.CANCEL_OP, async_https.JOIN_OP,
+            async_https.CANCEL_OP, task_operations.READY_OP,
+        }:
             if tasks is None:
                 raise ValueError("Tasks require a verified Node session")
-            task_module = async_dns if op in async_dns.OPS else async_https
+            if op == task_operations.READY_OP:
+                kind = request["kind"]
+                if type(kind) is not str or kind not in _TASK_MODULES:
+                    raise ValueError("Invalid task kind")
+                task_module = _TASK_MODULES[kind]
+            else:
+                task_module = async_dns if op in async_dns.OPS else async_https
             ticket = request["value"]
             if type(ticket) is not str:
                 raise ValueError("Invalid task ticket")
@@ -870,6 +886,10 @@ def _serve(
             except (OSError, ValueError) as error:
                 print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
+        elif op == task_operations.READY_OP:
+            assert tasks is not None
+            ready = tasks.ready(task_module.KIND, ticket, subject=authority)
+            output = b"true" if ready else b"false"
         elif op in {async_dns.JOIN_OP, async_https.JOIN_OP}:
             assert tasks is not None
             assert operation_module is not None

@@ -6,7 +6,12 @@ from functools import partial
 
 from utf.thirsty_lang import dns_tools
 from utf.thirsty_lang.execution import active_tasks, checkpoint_execution
-from utf.thirsty_lang.task_scope import TaskKind, TaskScope
+from utf.thirsty_lang.task_scope import (
+    TaskBinder,
+    TaskKind,
+    TaskScope,
+    bind_task_access,
+)
 from utf.thirsty_lang.typesys import (
     AnyType,
     PositionalTupleType,
@@ -29,6 +34,7 @@ class DnsTask:
     _scope: TaskScope
     _ticket: str
     _redeem: Callable[[], tuple[str, ...]]
+    _ready: Callable[[], bool]
 
     def __repr__(self) -> str:
         return "Task()"
@@ -70,7 +76,7 @@ def begin(
     timeout_ms: int = dns_tools.DEFAULT_TIMEOUT_MS,
     *,
     authorize: Callable[[str], None],
-    bind: Callable[[Callable[[], tuple[str, ...]]], Callable[[], tuple[str, ...]]],
+    bind: TaskBinder,
 ) -> DnsTask:
     name = dns_tools.canonical_name(host)
     timeout = dns_tools.checked_timeout(timeout_ms)
@@ -79,15 +85,10 @@ def begin(
     scope = active_tasks()
     ticket = start(scope, name, timeout)
 
-    def redeem() -> tuple[str, ...]:
-        scope.target(KIND, ticket)
-        authorize(target)
-        return scope.join(
-            KIND, ticket, checkpoint_execution,
-            authorize_delivery=partial(authorize, target),
-        )
-
-    return DnsTask(scope, ticket, bind(redeem))
+    redeem, ready = bind_task_access(
+        scope, KIND, ticket, target, authorize, bind, checkpoint_execution,
+    )
+    return DnsTask(scope, ticket, redeem, ready)
 
 
 def _require_task(value: object) -> DnsTask:

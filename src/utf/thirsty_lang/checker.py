@@ -158,6 +158,7 @@ from utf.thirsty_lang.invocation_instructions import (
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE
 from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
+from utf.thirsty_lang.task_operations import MODULE as TASK_OPERATIONS_MODULE
 from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
 from utf.thirsty_lang.typesys import (
     MAX_POSITIONAL_TUPLE_ITEMS,
@@ -185,6 +186,7 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TaskJoinType,
     TaskType,
     TupleType,
     Type,
@@ -2226,6 +2228,16 @@ class Checker:
                     )
                 },
             )
+        elif stmt.module_path == TASK_OPERATIONS_MODULE:
+            task = TaskType(AnyType())
+            descriptor = ModuleType(
+                TASK_OPERATIONS_MODULE,
+                {
+                    "join": TaskJoinType(),
+                    "ready": FunctionType([task], BoolType()),
+                    "cancel": FunctionType([task], BoolType(), effects=frozenset()),
+                },
+            )
         elif stmt.module_path == ASYNC_DNS_MODULE:
             addresses = TupleType(StringType())
             task = TaskType(addresses)
@@ -2632,11 +2644,19 @@ class Checker:
                 make_error("E031", span=call.span, found=type_to_string(callee_type))
             )
             return ErrorType()
-        result = signatures[0].return_type
+        def return_type(signature: FunctionType) -> Type:
+            if isinstance(signature, TaskJoinType) and len(arg_types) == 1:
+                return _join_types([
+                    item.type_args[0] if isinstance(item, TaskType) else AnyType()
+                    for item in _alternatives(arg_types[0])
+                ])
+            return signature.return_type
+
+        result = return_type(signatures[0])
         names = call.arg_names if isinstance(call, (CallExpr, NewExpr)) else ()
         reported_arity = set()
         for signature in signatures:
-            result = unify(result, signature.return_type)
+            result = unify(result, return_type(signature))
             minimum, maximum = signature.minimum_arity, len(signature.param_types)
             if not minimum <= len(args) <= maximum:
                 bounds = (minimum, maximum)

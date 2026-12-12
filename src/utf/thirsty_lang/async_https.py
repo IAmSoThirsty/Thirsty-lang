@@ -2,11 +2,15 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from functools import partial
 
 from utf.thirsty_lang import https_tools
 from utf.thirsty_lang.execution import active_tasks, checkpoint_execution
-from utf.thirsty_lang.task_scope import TaskKind, TaskScope
+from utf.thirsty_lang.task_scope import (
+    TaskBinder,
+    TaskKind,
+    TaskScope,
+    bind_task_access,
+)
 from utf.thirsty_lang.typesys import AnyType, DictType, StringType, TaskType
 
 MODULE = "thirst::async_https"
@@ -20,7 +24,6 @@ OPS = (*BEGIN_OPS, JOIN_OP, CANCEL_OP)
 
 Response = dict[str, int | bytes]
 KIND = TaskKind[Response]()
-Binder = Callable[[Callable[[], Response]], Callable[[], Response]]
 
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
@@ -28,6 +31,7 @@ class HttpsTask:
     _scope: TaskScope
     _ticket: str
     _redeem: Callable[[], Response]
+    _ready: Callable[[], bool]
 
     def __repr__(self) -> str:
         return "Task()"
@@ -59,22 +63,17 @@ def start(
 def _begin(
     request: https_tools.HttpsRequest,
     authorize: Callable[[str], None],
-    bind: Binder,
+    bind: TaskBinder,
 ) -> HttpsTask:
     target = request.policy_target
     authorize(target)
     scope = active_tasks()
     ticket = start(scope, request)
 
-    def redeem() -> Response:
-        scope.target(KIND, ticket)
-        authorize(target)
-        return scope.join(
-            KIND, ticket, checkpoint_execution,
-            authorize_delivery=partial(authorize, target),
-        )
-
-    return HttpsTask(scope, ticket, bind(redeem))
+    redeem, ready = bind_task_access(
+        scope, KIND, ticket, target, authorize, bind, checkpoint_execution,
+    )
+    return HttpsTask(scope, ticket, redeem, ready)
 
 
 def begin_get(
@@ -84,7 +83,7 @@ def begin_get(
     max_bytes: int = https_tools.MAX_BODY_BYTES,
     *,
     authorize: Callable[[str], None],
-    bind: Binder,
+    bind: TaskBinder,
 ) -> HttpsTask:
     return _begin(https_tools.prepare_get(url, peer, timeout_ms, max_bytes), authorize, bind)
 
@@ -98,7 +97,7 @@ def begin_post(
     max_bytes: int = https_tools.MAX_BODY_BYTES,
     *,
     authorize: Callable[[str], None],
-    bind: Binder,
+    bind: TaskBinder,
 ) -> HttpsTask:
     return _begin(
         https_tools.prepare_post(url, peer, body, media_type, timeout_ms, max_bytes),

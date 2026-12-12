@@ -15,7 +15,14 @@ from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import __version__, async_dns, async_https, dns_tools, https_tools
+from utf.thirsty_lang import (
+    __version__,
+    async_dns,
+    async_https,
+    dns_tools,
+    https_tools,
+    task_operations,
+)
 from utf.thirsty_lang.ast import (
     ArrayLiteral,
     AssignStmt,
@@ -2404,6 +2411,7 @@ def _transpile_to_js(
             positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             task_contracts=TaskType in runtime_features,
+            task_operations=task_operations.MODULE in imported_paths,
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             file_lines=FILE_LINES_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,

@@ -31,7 +31,7 @@ __stdlib.set('{MODULE}', () => new Map([
     if (typeof timeout !== 'bigint' || timeout < 1n || timeout > {MAX_TIMEOUT_MS}n) {{
       throw new RangeError('DNS timeout must be an Int from 1 to {MAX_TIMEOUT_MS} milliseconds');
     }}
-    return __makeTask(__broker('{BEGIN_OP}', {{value: host, timeout: Number(timeout)}}), '{TASK_TAG}', '{JOIN_OP}');
+    return __makeTask(__broker('{BEGIN_OP}', {{value: host, timeout: Number(timeout)}}), '{TASK_TAG}', '{JOIN_OP}', '{CANCEL_OP}');
   }}, 1, 2)],
   ['join', __stdlibFunction(value => __call(__requireTask(value, '{TASK_TAG}').join, [], 'DNS task join'), 1)],
   ['cancel', __stdlibFunction(value => __broker('{CANCEL_OP}', {{value: __requireTask(value, '{TASK_TAG}').ticket}}), 1)],

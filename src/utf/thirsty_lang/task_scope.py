@@ -4,12 +4,19 @@ from collections.abc import Callable
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import Context
 from dataclasses import dataclass
+from functools import partial
 from secrets import token_hex
 from threading import Event
-from typing import Generic, TypeVar, cast
+from typing import Generic, Protocol, TypeVar, cast
 
 MAX_PENDING_TASKS = 4
 T = TypeVar("T")
+
+
+class TaskBinder(Protocol):
+    """Retain the creator's restrictions with a result-preserving callback."""
+
+    def __call__(self, callback: Callable[[], T], /) -> Callable[[], T]: ...
 
 
 class TaskCancelled(RuntimeError):
@@ -82,6 +89,10 @@ class TaskScope:
     def target(self, kind: object, ticket: object, *, subject: str | None = None) -> str:
         return self._get(kind, ticket, subject).target
 
+    def ready(self, kind: object, ticket: str, *, subject: str | None = None) -> bool:
+        """Observe completion without reading or consuming the worker result."""
+        return self._get(kind, ticket, subject).future.done()
+
     def join(
         self,
         kind: TaskKind[T],
@@ -123,3 +134,33 @@ class TaskScope:
             task.stopped.set()
         self._workers.shutdown(wait=True, cancel_futures=True)
         self._pending.clear()
+
+
+
+def bind_task_access(
+    scope: TaskScope,
+    kind: TaskKind[T],
+    ticket: str,
+    target: str,
+    authorize: Callable[[str], None],
+    bind: TaskBinder,
+    checkpoint: Callable[[], None],
+) -> tuple[Callable[[], T], Callable[[], bool]]:
+    """Apply creator and live consumer restrictions to both disclosure paths."""
+
+    def check_access() -> None:
+        scope.target(kind, ticket)
+        authorize(target)
+
+    def redeem() -> T:
+        check_access()
+        return scope.join(
+            kind, ticket, checkpoint, authorize_delivery=partial(authorize, target),
+        )
+
+    def ready() -> bool:
+        check_access()
+        checkpoint()
+        return scope.ready(kind, ticket)
+
+    return bind(redeem), bind(ready)

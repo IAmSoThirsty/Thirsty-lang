@@ -28,6 +28,7 @@ from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
 from utf.thirsty_lang.sequences import RESERVOIR_MODULE
 from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
+from utf.thirsty_lang.task_operations import MODULE as TASK_OPERATIONS_MODULE
 from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
     MAX_TEXT_BYTES,
@@ -49,6 +50,7 @@ NODE_MODULES = (
     DNS_MODULE,
     ASYNC_DNS_MODULE,
     ASYNC_HTTPS_MODULE,
+    TASK_OPERATIONS_MODULE,
     HTTPS_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,

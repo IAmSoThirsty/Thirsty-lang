@@ -18,7 +18,7 @@ REPLY_TYPES = ticket_types(
 ) + response_types(f"op === '{JOIN_OP}'")
 RUNTIME = f"""
 function __startHttpsTask(op, args) {{
-  return __makeTask(__broker(op, args), '{TASK_TAG}', '{JOIN_OP}');
+  return __makeTask(__broker(op, args), '{TASK_TAG}', '{JOIN_OP}', '{CANCEL_OP}');
 }}
 """ + https_runtime(
     MODULE,

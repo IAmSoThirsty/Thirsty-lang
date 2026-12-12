@@ -21,7 +21,13 @@ from typing import TYPE_CHECKING, Any, Literal
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlProof
-from utf.thirsty_lang import async_dns, async_https, dns_tools, https_tools
+from utf.thirsty_lang import (
+    async_dns,
+    async_https,
+    dns_tools,
+    https_tools,
+    task_operations,
+)
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -162,6 +168,7 @@ from utf.thirsty_lang.typesys import (
     RangeType,
     StringType,
     StructType,
+    TaskJoinType,
     Type,
     TypeAlias,
     compile_type_alias,
@@ -1772,6 +1779,8 @@ class Interpreter:
                 __is_fs=is_fs,
                 __is_chunk=is_chunk,
             ):
+                if module_path == task_operations.MODULE:
+                    return __fn(*args)
                 if module_path in {async_dns.MODULE, async_https.MODULE}:
                     if __name == "join":
                         return __fn(*args)
@@ -1944,7 +1953,10 @@ class Interpreter:
                     )
                 return __fn(*args)
 
-            wrapped[name] = self._bind_callable(guarded)
+            signature = (
+                TaskJoinType if module_path == task_operations.MODULE and name == "join" else None
+            )
+            wrapped[name] = self._bind_callable(guarded, signature=signature)
         return wrapped
 
     def _import_thirsty_file(

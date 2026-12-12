@@ -154,7 +154,7 @@ _CALLABLE_HOOKS = {
 function __assignContract(source, target, exact = false) {
   if (source === target) return true;
   if (!exact && (target === 'Any' || (source === 'Int' && target === 'Float'))) return true;
-/*__POSITIONAL_TUPLE_ASSIGN__*/  if (!Array.isArray(source) || !Array.isArray(target) ||
+/*__TASK_JOIN_ASSIGN__*//*__POSITIONAL_TUPLE_ASSIGN__*/  if (!Array.isArray(source) || !Array.isArray(target) ||
       source[0] !== target[0] || source.length !== target.length) return false;
   const kind = source[0];
   if (kind === 'Callable') {
@@ -551,6 +551,7 @@ def host_prelude(
     async_dns: bool = False,
     async_https: bool = False,
     task_contracts: bool = False,
+    task_operations: bool = False,
     https: bool = False,
     statistics: bool = False,
     callables: bool = False,
@@ -653,6 +654,8 @@ def host_prelude(
         )
         .replace("/*__TASK_CONTRACT__*/", _TASK_CONTRACT if task_contracts else "")
         .replace("/*__TASK_NAME__*/", _TASK_NAME if task_contracts else "")
+        .replace("/*__TASK_READY_REPLY__*/", js_tasks.REPLY_OPS if task_operations else "")
+        .replace("/*__TASK_READY_TYPES__*/", js_tasks.REPLY_TYPES if task_operations else "")
         .replace("/*__HTTPS_REPLY__*/", js_https.REPLY_OPS if https else "")
         .replace("/*__HTTPS_TYPES__*/", js_https.REPLY_TYPES if https else "")
         .replace(
@@ -710,6 +713,7 @@ def host_prelude(
         host = host.replace(marker, hook if generators else "")
     for marker, hook in _CALLABLE_HOOKS.items():
         host = host.replace(marker, hook if callables else "")
+    host = host.replace("/*__TASK_JOIN_ASSIGN__*/", js_tasks.JOIN_ASSIGN if task_operations else "")
     for marker, hook in _POSITIONAL_TUPLE_HOOKS.items():
         host = host.replace(marker, hook if positional_tuple_contracts else "")
     for marker, hook in _INTERFACE_HOOKS.items():
@@ -785,7 +789,8 @@ def host_prelude(
         + (js_timezone.RUNTIME if timezones else "")
         + (js_url.RUNTIME if urls else "")
         + (js_dns.RUNTIME if dns else "")
-        + (js_tasks.RUNTIME if async_dns or async_https else "")
+        + (js_tasks.task_runtime(task_operations) if async_dns or async_https or task_operations else "")
+        + (js_tasks.operations_runtime(callables) if task_operations else "")
         + (js_async_dns.RUNTIME if async_dns else "")
         + (js_async_https.RUNTIME if async_https else "")
         + (js_https.RUNTIME if https else "")
@@ -1186,7 +1191,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__TASK_READY_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1229,7 +1234,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__TASK_READY_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;

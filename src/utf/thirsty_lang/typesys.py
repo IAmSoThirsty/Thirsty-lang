@@ -254,6 +254,13 @@ class FunctionType(Type):
         return len(self.param_types) if self.required is None else self.required
 
 
+class TaskJoinType(FunctionType):
+    """Type of the trusted Task join operation, with a result tied to its input."""
+
+    def __init__(self):
+        super().__init__([TaskType(AnyType())], AnyType())
+
+
 @dataclass(eq=False)
 class ConstructorType(Type):
     """A nominal constructor value, distinct from an instance of its type.
@@ -810,6 +817,18 @@ def is_assignable(source: Type, target: Type, *, gradual: bool = True) -> bool:
         # A function may match a constructor's call signature without exposing
         # its nominal identity or (for enums) its variant members.
         return False
+    if isinstance(source, TaskJoinType) and type(target) is FunctionType:
+        if len(target.param_types) != 1:
+            return False
+        argument = target.param_types[0]
+        if not isinstance(argument, TaskType):
+            return False
+        result = argument.type_args[0]
+        if type(result) is TupleType and isinstance(result.item_type, AnyType):
+            # DNS is the only task adapter with a homogeneous tuple result.
+            result = TupleType(StringType())
+        specialized = FunctionType(source.param_types, result)
+        return is_assignable(specialized, target, gradual=False)
     if type(source) is type(target):
         if (
             isinstance(source, ModuleType)
