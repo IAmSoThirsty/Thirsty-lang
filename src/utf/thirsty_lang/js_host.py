@@ -11,7 +11,15 @@ from typing import TYPE_CHECKING, Literal, cast
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import js_casing, js_dns, js_https, js_timezone, js_url
+from utf.thirsty_lang import (
+    js_async_dns,
+    js_casing,
+    js_dns,
+    js_https,
+    js_timezone,
+    js_url,
+)
+from utf.thirsty_lang.async_dns import TASK_TAG, supports_task_type
 from utf.thirsty_lang.execution import (
     FILE_INPUT_LIMIT_ERROR,
     FILE_OUTPUT_LIMIT_ERROR,
@@ -80,6 +88,7 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TaskType,
     TupleType,
     Type,
     UnfoldType,
@@ -347,6 +356,10 @@ def collection_contract(
             )
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
+        if isinstance(descriptor, TaskType):
+            if supports_task_type(descriptor):
+                return ("Nominal", TASK_TAG)
+            raise ValueError(unsupported)
         if isinstance(descriptor, UnfoldType):
             if not isinstance(descriptor.item_type, AnyType):
                 return ("Unfold", encode(descriptor.item_type))
@@ -398,6 +411,7 @@ def collection_contract(
             "Decimal",
             ("Nominal", RANGE_TAG),
             ("Nominal", UNFOLD_TAG),
+            ("Nominal", TASK_TAG),
         )
     ):
         return contract
@@ -508,6 +522,7 @@ def host_prelude(
     timezones: bool = False,
     urls: bool = False,
     dns: bool = False,
+    async_dns: bool = False,
     https: bool = False,
     statistics: bool = False,
     callables: bool = False,
@@ -599,6 +614,10 @@ def host_prelude(
         .replace("/*__URL_TYPES__*/", js_url.REPLY_TYPES if urls else "")
         .replace("/*__DNS_REPLY__*/", js_dns.REPLY_OPS if dns else "")
         .replace("/*__DNS_TYPES__*/", js_dns.REPLY_TYPES if dns else "")
+        .replace("/*__ASYNC_DNS_REPLY__*/", js_async_dns.REPLY_OPS if async_dns else "")
+        .replace("/*__ASYNC_DNS_TYPES__*/", js_async_dns.REPLY_TYPES if async_dns else "")
+        .replace("/*__ASYNC_DNS_DISPLAY__*/",
+                 f"  if (nominal.tag === '{TASK_TAG}') return 'Task()';\n" if async_dns else "")
         .replace("/*__HTTPS_REPLY__*/", js_https.REPLY_OPS if https else "")
         .replace("/*__HTTPS_TYPES__*/", js_https.REPLY_TYPES if https else "")
         .replace(
@@ -731,6 +750,7 @@ def host_prelude(
         + (js_timezone.RUNTIME if timezones else "")
         + (js_url.RUNTIME if urls else "")
         + (js_dns.RUNTIME if dns else "")
+        + (js_async_dns.RUNTIME if async_dns else "")
         + (js_https.RUNTIME if https else "")
         + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
@@ -1129,7 +1149,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1172,7 +1192,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
@@ -1348,7 +1368,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__ASYNC_DNS_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];

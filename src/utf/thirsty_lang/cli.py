@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import __version__
+from utf.thirsty_lang import __version__, async_dns, dns_tools
 from utf.thirsty_lang.ast import (
     ArrayLiteral,
     AssignStmt,
@@ -2392,6 +2392,7 @@ def _transpile_to_js(
             timezones=TIMEZONE_MODULE in imported_paths,
             urls=URL_MODULE in imported_paths,
             dns=DNS_MODULE in imported_paths,
+            async_dns=async_dns.MODULE in imported_paths,
             https=HTTPS_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
@@ -4799,6 +4800,11 @@ def _emit_manifest(
                     if WRITE_MODULE in modules
                 ),
                 *([{"action": "read", "target": "stdin"}] if governed_stdin else []),
+                *(
+                    [{"action": "network", "target_prefix": dns_tools.TARGET_PREFIX}]
+                    if async_dns.MODULE in modules
+                    else []
+                ),
                 {"action": "write", "target": "stdout"},
             ],
             implicit_main_output=False,

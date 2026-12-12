@@ -84,6 +84,7 @@ from utf.thirsty_lang.ast import (
     YieldStmt,
     comprehension_clauses,
 )
+from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
@@ -2204,6 +2205,17 @@ class Checker:
                         effects=frozenset(),
                         required=2,
                     )
+                },
+            )
+        elif stmt.module_path == ASYNC_DNS_MODULE:
+            addresses = TupleType(StringType())
+            task = TaskType(addresses)
+            descriptor = ModuleType(
+                ASYNC_DNS_MODULE,
+                {
+                    "begin": FunctionType([StringType(), IntType()], task, required=1),
+                    "join": FunctionType([task], addresses),
+                    "cancel": FunctionType([TaskType(AnyType())], BoolType(), effects=frozenset()),
                 },
             )
         elif stmt.module_path == UNFOLD_MODULE:

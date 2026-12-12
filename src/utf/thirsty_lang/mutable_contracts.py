@@ -38,6 +38,7 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TaskType,
     TupleType,
     Type,
     UnfoldType,
@@ -156,6 +157,10 @@ def matches_runtime_type(value: Any, expected: Type) -> bool:
             isinstance(value, StructInstance)
             and value.declaration is expected.declaration_id
         )
+    if isinstance(expected, TaskType):
+        from utf.thirsty_lang.async_dns import DnsTask, supports_task_type
+
+        return type(value) is DnsTask and supports_task_type(expected)
     if isinstance(expected, GenericType):
         raise TypeError(f"no guest runtime representation for {expected}")
     return False

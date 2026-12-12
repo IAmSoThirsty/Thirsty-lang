@@ -1069,6 +1069,40 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Asynchronous DNS tasks
+
+Import `thirst::async_dns` to start bounded system-resolver work while the
+program continues. `begin(host[, timeout_ms])` returns an opaque
+`Task[Tuple[String]]`. `join(task)` waits for its immutable sequence of
+addresses and consumes the task. Output uses the same sorted, deduplicated
+address profile as `thirst::dns.lookup`.
+
+```thirsty
+import "thirst::async_dns" as dns
+
+drink pending: Task[Tuple[String]] = dns.begin("localhost", 5000)
+pour "Lookup started"
+drink addresses: Tuple[String] = dns.join(pending)
+for address in addresses { pour address }
+```
+
+Grant `import` on `thirst::async_dns`, `network` on
+`thirst::dns.lookup:localhost.`, and `write` on `stdout` for this example.
+The first network decision authorizes dispatch. Joining rechecks that
+exact network target under both the creator's and the live consumer's
+restrictions before returning any addresses. The task can be passed as
+`Task[Any]` or `Task[Tuple[String]]`. Its result is consumable once.
+An unrelated value passed through `Any` cannot impersonate a task.
+
+A run may hold four tasks at a time, including completed results waiting
+to be joined. `cancel(task)` retires a held task and waits for the resolver
+worker to be reaped. It grants no DNS access and returns no DNS data.
+A consumed task or one held across execution boundaries gives an ordinary
+error. Both hosts cancel and reap outstanding workers when the owning run
+ends. Lookup timeout and failure are ordinary errors. Policy and execution
+stops remain terminal.
+
+
 ## Lazy producers with `thirst::iter`
 
 Call `iter.unfold(initial_state, step)` to create an `Unfold` value.

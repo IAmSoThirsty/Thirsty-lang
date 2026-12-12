@@ -11,6 +11,7 @@ from time import monotonic
 
 from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS
 from utf.thirsty_lang.source_limits import SourceImportBudget, SourceImportLimitError
+from utf.thirsty_lang.task_scope import TaskCancelled, TaskScope
 
 
 class ExecutionError(RuntimeError):
@@ -113,6 +114,15 @@ class _ExecutionRun:
         self.worker = False
         self.finished = False
         self.domains: list[ExecutionDomain] = []
+        self.dns_tasks: TaskScope[tuple[str, ...]] | None = None
+
+    def check_background(self) -> None:
+        """Let a native worker observe cancellation without entering guest execution."""
+        with _STATE_LOCK:
+            if self.finished or self.reason is not None or (
+                self.deadline is not None and monotonic() >= self.deadline
+            ):
+                raise TaskCancelled("Task cancelled by execution stop")
 
     def check(self, *, step=False):
         # The lock serializes cancellation and ownership checks, not guest code.
@@ -283,6 +293,16 @@ def checkpoint_execution(*, step: bool = False) -> None:
         run.check(step=step)
 
 
+def active_dns_tasks() -> TaskScope[tuple[str, ...]]:
+    run = _CURRENT_RUN.get()
+    if run is None:
+        raise ValueError("DNS tasks require an active execution")
+    run.check()
+    if run.dns_tasks is None:
+        run.dns_tasks = TaskScope(run.check_background)
+    return run.dns_tasks
+
+
 class ExecutionDomain:
     """Owned state and scheduler for an interpreter and its file imports.
 
@@ -332,10 +352,14 @@ class ExecutionDomain:
                 run.call_depth -= 1
             _CURRENT_RUN.reset(token)
             if outer:
-                with _STATE_LOCK:
-                    run.finished = True
-                    for domain in run.domains:
-                        domain._active = None
+                try:
+                    if run.dns_tasks is not None:
+                        run.dns_tasks.close()
+                finally:
+                    with _STATE_LOCK:
+                        run.finished = True
+                        for domain in run.domains:
+                            domain._active = None
 
     def checkpoint(self, *, step=False):
         checkpoint_execution(step=step)
@@ -405,7 +429,7 @@ class ExecutionDomain:
         return max(0, run.max_steps - run.steps)
 
     def cancel(self) -> bool:
-        """Signal the active logical run. No running host operation is killed."""
+        """Signal the active logical run and its cancellable worker scopes."""
         with _STATE_LOCK:
             if self._active is None:
                 return False

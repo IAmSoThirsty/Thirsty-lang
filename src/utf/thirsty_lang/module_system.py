@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from utf.thirsty_lang import (
+    async_dns,
     binary_codec,
     casing_tools,
     crypto_tools,
@@ -85,6 +86,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
         "remove": "write",
     },
     dns_tools.MODULE: {"lookup": "network"},
+    async_dns.MODULE: {"begin": "network", "join": "network"},
     https_tools.MODULE: {"get": "network", "post": "network"},
     "thirst::http": {
         "get": "network",
@@ -206,6 +208,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     csv_codec.MODULE: frozenset({"parse", "stringify"}),
     "thirst::http": frozenset(),
     dns_tools.MODULE: frozenset(),
+    async_dns.MODULE: frozenset({"cancel"}),
     https_tools.MODULE: frozenset(),
     "thirst::env": frozenset(),
     "thirst::process": frozenset(),
@@ -1750,6 +1753,7 @@ STDLIB_MODULES = {
     timezone_tools.MODULE: timezone_tools.exports,
     url_tools.MODULE: url_tools.exports,
     dns_tools.MODULE: dns_tools.exports,
+    async_dns.MODULE: async_dns.exports,
     https_tools.MODULE: https_tools.exports,
     "thirst::crypto": _make_crypto_module,
     RESERVOIR_MODULE: _make_reservoir_module,

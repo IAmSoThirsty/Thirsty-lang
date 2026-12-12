@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlProof
-from utf.thirsty_lang import dns_tools, https_tools
+from utf.thirsty_lang import async_dns, dns_tools, https_tools
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -1772,6 +1772,14 @@ class Interpreter:
                 __is_fs=is_fs,
                 __is_chunk=is_chunk,
             ):
+                if module_path == async_dns.MODULE:
+                    if __name == "join":
+                        return __fn(*args)
+
+                    def authorize_dns(target: str) -> None:
+                        self._gate_capability(__action, target)
+
+                    return __fn(*args, authorize=authorize_dns, bind=self._bind_callable)
                 if module_path == https_tools.MODULE:
                     if __name == "post":
                         request = https_tools.prepare_post(*args)
@@ -2216,6 +2224,7 @@ class Interpreter:
             "result",
             "tuple",
             "unfold",
+            "task",
             "callable",
         )
         container = base in containers

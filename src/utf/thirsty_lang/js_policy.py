@@ -30,6 +30,7 @@ from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
 from utf.thirsty_lang import (
+    async_dns,
     casing_tools,
     csv_codec,
     dns_tools,
@@ -122,6 +123,7 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationOutcomeUnavailable,
     require_unprotected_audit_destination,
 )
+from utf.thirsty_lang.task_scope import TaskCancelled, TaskScope
 from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
@@ -195,6 +197,7 @@ _PRIVATE_OPS = (
     "governed-call",
     "validate-governed-context",
     dns_tools.LOOKUP_OP,
+    *async_dns.OPS,
     https_tools.GET_OP,
     https_tools.POST_OP,
 )
@@ -332,6 +335,7 @@ def _serve(
     *,
     private_json: bool = False,
     private_session: bool = False,
+    tasks: TaskScope[tuple[str, ...]] | None = None,
 ) -> int:
     deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
 
@@ -405,7 +409,7 @@ def _serve(
                     keys.add("offset")
             elif op == "read-env":
                 keys.add("fallback")
-            elif op == dns_tools.LOOKUP_OP:
+            elif op in {dns_tools.LOOKUP_OP, async_dns.BEGIN_OP}:
                 keys.add("timeout")
             elif op in {https_tools.GET_OP, https_tools.POST_OP}:
                 keys.update({"peer", "timeout", "limit"})
@@ -518,15 +522,30 @@ def _serve(
                 action, target = "read", path_read_target(op, pathname_args[0])
             else:
                 action, target = "import", PATH_MODULE
-        elif op == dns_tools.LOOKUP_OP:
+        elif op in {dns_tools.LOOKUP_OP, async_dns.BEGIN_OP}:
+            if op == async_dns.BEGIN_OP and tasks is None:
+                raise ValueError("DNS tasks require a verified Node session")
             try:
                 dns_name = dns_tools.canonical_name(request["value"])
                 dns_timeout = dns_tools.checked_timeout(request["timeout"])
             except ValueError as error:
                 print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
-            operation_module = dns_tools.MODULE
+            operation_module = dns_tools.MODULE if op == dns_tools.LOOKUP_OP else async_dns.MODULE
             action, target = "network", dns_tools.TARGET_PREFIX + dns_name
+        elif op in {async_dns.JOIN_OP, async_dns.CANCEL_OP}:
+            if tasks is None:
+                raise ValueError("DNS tasks require a verified Node session")
+            ticket = request["value"]
+            if type(ticket) is not str:
+                raise ValueError("Invalid DNS task ticket")
+            try:
+                target = tasks.target(ticket, subject=authority)
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = async_dns.MODULE
+            action = "network"
         elif op in {https_tools.GET_OP, https_tools.POST_OP}:
             try:
                 if op == https_tools.POST_OP:
@@ -624,6 +643,17 @@ def _serve(
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
         return 1
+
+    if op == async_dns.CANCEL_OP:
+        assert tasks is not None
+        if expired():
+            return 124
+        tasks.cancel(ticket, subject=authority)
+        if expired():
+            return 124
+        stdout.write(b"true")
+        stdout.flush()
+        return 0
 
     if (
         bound is not None
@@ -815,6 +845,22 @@ def _serve(
                 output = json.dumps(result, ensure_ascii=True).encode("ascii")
             except (TypeError, ValueError) as error:
                 print(f"Casing operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in {async_dns.BEGIN_OP, async_dns.JOIN_OP}:
+            assert tasks is not None
+            try:
+                if op == async_dns.BEGIN_OP:
+                    response = async_dns.start(tasks, dns_name, dns_timeout, subject=authority)
+                    output = json.dumps(response).encode("ascii")
+                else:
+                    output = json_value_reply(list(tasks.join(ticket, data_checkpoint, subject=authority)))
+            except (_DataDeadline, TaskCancelled):
+                return 124
+            except TimeoutError:
+                print("DNS lookup timed out", file=stderr)
+                return GUEST_OPERATION_FAILED
+            except (OSError, ValueError) as error:
+                print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op == dns_tools.LOOKUP_OP:
             try:
@@ -1046,11 +1092,21 @@ def main() -> int:
     try:
         arguments = sys.argv[1:]
         if arguments == ["--private-session"]:
-            return serve_session(
-                sys.stdin.buffer,
-                sys.stdout.buffer,
-                partial(_serve, private_json=True, private_session=True),
-            )
+            deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
+
+            def check_background() -> None:
+                if deadline and monotonic_ns() >= deadline:
+                    raise TaskCancelled("Task cancelled by Node deadline")
+
+            tasks: TaskScope[tuple[str, ...]] = TaskScope(check_background)
+            try:
+                return serve_session(
+                    sys.stdin.buffer,
+                    sys.stdout.buffer,
+                    partial(_serve, private_json=True, private_session=True, tasks=tasks),
+                )
+            finally:
+                tasks.close()
         if arguments not in ([], ["--private-json"]):
             raise ValueError("unknown Node broker mode")
         return _serve(
