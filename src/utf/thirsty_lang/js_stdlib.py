@@ -434,6 +434,23 @@ function __collections() {
       __transform(fn, values, value => result.push(value));
       return result;
     }, 2)],
+    ['filter', __stdlibFunction((fn, values) => {
+      const result = [];
+      __transform(fn, values, (keep, item) => {
+        if (__truth(keep)) result.push(item);
+      });
+      return result;
+    }, 2)],
+    ['reduce', __stdlibFunction((fn, values, ...initial) => {
+      if (typeof fn !== 'function') throw new TypeError('Expected a callable');
+      let haveValue = initial.length === 1, total = initial[0];
+      for (const item of __sequence(values)) {
+        if (haveValue) total = __call(fn, [total, item], 'collection callback');
+        else { total = item; haveValue = true; }
+      }
+      if (!haveValue) throw new TypeError('reduce() of empty iterable with no initial value');
+      return total;
+    }, 2, 3)],
     ['group_by', __stdlibFunction((fn, values) => {
       const result = new Map();
       __transform(fn, values, (key, value) => {

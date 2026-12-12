@@ -1,5 +1,7 @@
 """Exercise the portable collection library through both governed hosts."""
 
+import pytest
+
 from .test_function_effect_bounds import compile_program, run_both
 
 IMPORT = 'import "thirst::collections" as c\n'
@@ -52,4 +54,47 @@ spillage { c.unique([[1]]) } error { pour "mutable" }
             "[[3, True, 2, 4, False], [3, True], [2], [1.0, 2]]\n"
             "bool\nfloat\n[3, True, 2]\noperand\nmutable\n"
         ),
+    )
+
+
+def test_filter_and_reduce_handle_empty_input_and_explicit_none(tmp_path):
+    program = IMPORT + """glass keep(item) { return item }
+glass subtract(a, b) { return a - b }
+glass fail(a, b) { throw "unexpected callback" }
+glass replace(a, b) { return b }
+drink values = c.filter(keep, [[], [2], {}, c.set(), c.bytes(), c.tuple([4])])
+drink folded = c.reduce(subtract, c.tuple([9, 2, 1]))
+drink seeded = c.reduce(subtract, c.bytes([2, 1]), 9)
+drink results: Any = [size(values), values[0][0], values[1][0], folded, seeded]
+push(results, c.reduce(fail, c.set([12])))
+push(results, c.reduce(fail, [], none))
+push(results, c.reduce(replace, [3], none))
+spillage { c.reduce(fail, []) } error { push(results, 4) }
+spillage { c.filter(12, []) } error { push(results, 5) }
+spillage { c.reduce(12, [], 0) } error { push(results, 6) }
+pour results
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output="[2, 2, 4, 6, 6, 12, None, 3, 4, 5, 6]\n",
+    )
+
+
+@pytest.mark.parametrize(
+    "expression", ["c.filter(send, [1])", "c.reduce(send, [1], 0)"]
+)
+def test_collection_callback_cannot_widen_caller_effects(tmp_path, expression):
+    program = (
+        IMPORT + f"""glass send(value, extra = 0) {{ pour "blocked"; return true }}
+glass locked() effects [] {{ return {expression} }}
+spillage {{ locked() }} error {{ pour "caught" }}
+"""
+    )
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        code=2,
+        error="declared bound",
+        output="",
     )
