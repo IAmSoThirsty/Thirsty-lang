@@ -28,6 +28,7 @@ from utf.thirsty_lang import (
     https_stream,
     https_tools,
     task_operations,
+    text_tools,
 )
 from utf.thirsty_lang.ast import (
     ArmorExpr,
@@ -4068,6 +4069,20 @@ class Interpreter:
             and type(right) in (int, float)
         ):
             check_integer_arithmetic(left, right, product=op == TokenType.STAR)
+        if (
+            type(left) is str
+            and type(right) is str
+            and op
+            in (
+                TokenType.EQEQ,
+                TokenType.NE,
+                TokenType.LT,
+                TokenType.LE,
+                TokenType.GT,
+                TokenType.GE,
+            )
+        ):
+            left, right = text_tools.compare_text(left, right), 0
         if op == TokenType.EQEQ:
             return left == right
         elif op == TokenType.NE:

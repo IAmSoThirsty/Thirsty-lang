@@ -3204,7 +3204,7 @@ function __truth(v) {
 /*__INTEGER_LIMIT_NEGATION__*/  return -v;
 }
 /*__CONCAT_HELPER__*/function __binary(op, a, b) {
-  const boolA = typeof a === 'boolean', boolB = typeof b === 'boolean';
+/*__TEXT_COMPARE__*/  const boolA = typeof a === 'boolean', boolB = typeof b === 'boolean';
   if (op === '==' || op === '!=') {
     if (a === null || b === null) return op === '==' ? a === b : a !== b;
     if (boolA !== boolB) throw new TypeError('Scalar equality cannot mix Bool with another type');
@@ -3230,14 +3230,7 @@ function __truth(v) {
     return Array.from({length: count * a.length}, (_, index) => a[index % a.length]);
   }
   if (op === '*' && (typeof b === 'string' || Array.isArray(b))) return __binary(op, b, a);
-  if (['<','<=','>','>='].includes(op) && typeof a === 'string' && typeof b === 'string') {
-    const aa = Array.from(a, ch => ch.codePointAt(0)), bb = Array.from(b, ch => ch.codePointAt(0));
-    let comparison = 0, i = 0;
-    while (i < aa.length && i < bb.length && aa[i] === bb[i]) i++;
-    comparison = i < aa.length && i < bb.length ? Math.sign(aa[i] - bb[i]) : Math.sign(aa.length - bb.length);
-    return op === '<' ? comparison < 0 : op === '<=' ? comparison <= 0 : op === '>' ? comparison > 0 : comparison >= 0;
-  }
-  if (['<','<=','>','>='].includes(op) && Array.isArray(a) && Array.isArray(b)) {
+/*__SHIELD_TEXT_ORDER__*/  if (['<','<=','>','>='].includes(op) && Array.isArray(a) && Array.isArray(b)) {
     let i = 0;
     while (i < a.length && i < b.length && __equal(a[i], b[i])) i++;
     if (i < a.length && i < b.length) {
@@ -3359,6 +3352,22 @@ class __GuestSet {
 }
 """
 
+_JS_TEXT_COMPARISON = """  if (typeof a === 'string' && typeof b === 'string' && ['==','!=','<','<=','>','>='].includes(op)) {
+    let i = 0, order = 0, compared = 0;
+    while (i < a.length && i < b.length) {
+/*__TEXT_PAIR_STEP__*/      const x = a.codePointAt(i), y = b.codePointAt(i);
+      if (x !== y) {
+        order = x < y ? -1 : 1;
+        break;
+      }
+      i += x > 0xffff ? 2 : 1;
+    }
+    if (!order) order = i < a.length ? 1 : i < b.length ? -1 : 0;
+    if (op === '==' || op === '!=') return (order === 0) === (op === '==');
+    return op === '<' ? order < 0 : op === '<=' ? order <= 0 : op === '>' ? order > 0 : order >= 0;
+  }
+"""
+
 _JS_PRIMITIVES_WITH_CONCAT = (
     _JS_PRIMITIVES_TEMPLATE.replace(
         "/*__SEQUENCE_RESULT_LIMIT__*/", str(MAX_SEQUENCE_RESULT_UNITS)
@@ -3377,14 +3386,16 @@ _JS_PRIMITIVES_WITH_CONCAT = (
         "{\n    __checkSequenceConcatenation(a.length, b.length);\n    ",
     )
     .replace("/*__CONCAT_AFTER__*/", "\n  }")
+    .replace("/*__TEXT_COMPARE__*/", _JS_TEXT_COMPARISON)
+    .replace("/*__SHIELD_TEXT_ORDER__*/", "")
     .replace("/*__SET_EQUALITY__*/", "return __equalSets(a, b);")
     .replace("instanceof Set", "instanceof __GuestSet")
     + _JS_ORDERED_SET
 )
 _JS_PRIMITIVES = _plain_integer_arithmetic(
-    _JS_PRIMITIVES_WITH_CONCAT.replace("/*__RESERVE_REPEAT__*/", "").replace(
-        "/*__RESERVE_CONCAT__*/", ""
-    )
+    _JS_PRIMITIVES_WITH_CONCAT.replace("/*__RESERVE_REPEAT__*/", "")
+    .replace("/*__RESERVE_CONCAT__*/", "")
+    .replace("/*__TEXT_PAIR_STEP__*/", "")
 )
 _JS_GOVERNED_PRIMITIVES = (
     _JS_PRIMITIVES_WITH_CONCAT.replace(
@@ -3398,6 +3409,10 @@ _JS_GOVERNED_PRIMITIVES = (
         "/*__RESERVE_REPEAT__*/", "__reserveSequenceUnits(count * a.length);\n    "
     )
     .replace("/*__RESERVE_CONCAT__*/", "  __reserveSequenceUnits(left + right);\n")
+    .replace(
+        "/*__TEXT_PAIR_STEP__*/",
+        "      if ((compared++ & 255) === 0) __step('string comparison');\n",
+    )
     .replace("quoted = false", "quoted = true")
     .replace("/*__INTEGER_LIMIT_NEGATION__*/", "  __checkIntegerWidth(v);\n")
     .replace("/*__INTEGER_LIMIT_OPERANDS__*/", _JS_INTEGER_LIMIT_OPERANDS)
@@ -3405,9 +3420,19 @@ _JS_GOVERNED_PRIMITIVES = (
 )
 
 # The shield v1 compiler must reproduce its previously signed artifact bytes.
+_JS_SHIELD_TEXT_ORDER = """  if (['<','<=','>','>='].includes(op) && typeof a === 'string' && typeof b === 'string') {
+    const aa = Array.from(a, ch => ch.codePointAt(0)), bb = Array.from(b, ch => ch.codePointAt(0));
+    let comparison = 0, i = 0;
+    while (i < aa.length && i < bb.length && aa[i] === bb[i]) i++;
+    comparison = i < aa.length && i < bb.length ? Math.sign(aa[i] - bb[i]) : Math.sign(aa.length - bb.length);
+    return op === '<' ? comparison < 0 : op === '<=' ? comparison <= 0 : op === '>' ? comparison > 0 : comparison >= 0;
+  }
+"""
 _JS_SHIELD_PRIMITIVES = _plain_integer_arithmetic(
     _JS_PRIMITIVES_TEMPLATE.replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
     .replace("/*__RESERVE_REPEAT__*/", "")
+    .replace("/*__TEXT_COMPARE__*/", "")
+    .replace("/*__SHIELD_TEXT_ORDER__*/", _JS_SHIELD_TEXT_ORDER)
     .replace("/*__CONCAT_HELPER__*/", "")
     .replace("/*__CONCAT_BEFORE__*/", "")
     .replace("/*__CONCAT_AFTER__*/", "")

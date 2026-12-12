@@ -23,6 +23,18 @@ WHITE_SPACE = (
 SPLIT_WHITESPACE = WHITE_SPACE + "\x1c\x1d\x1e\x1f"
 
 
+def compare_text(left: str, right: str) -> int:
+    """Compare Unicode code points with a checkpoint before each bounded block."""
+    common = min(len(left), len(right))
+    for start in range(0, common, 256):
+        checkpoint_execution(step=True)
+        end = min(start + 256, common)
+        a, b = left[start:end], right[start:end]
+        if a != b:
+            return -1 if a < b else 1
+    return (len(left) > len(right)) - (len(left) < len(right))
+
+
 def _check_size(size: int) -> int:
     if size > MAX_TEXT_BYTES:
         raise ValueError("Text exceeds the UTF-8 byte limit")

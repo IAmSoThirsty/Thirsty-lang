@@ -272,6 +272,24 @@ A list passed on its own stays a list. For example, `min([4, 2])` returns
 These builtins work in functions with an empty effect bound. Printing the
 result still requires permission to write to standard output.
 
+### Comparing strings
+
+Strings compare by Unicode code point, from left to right. The first
+difference determines the order. An exact prefix sorts before a longer
+string. Comparisons preserve spelling, case and combining marks.
+
+~~~thirsty
+drink stem = "café"
+pour stem < stem + "s"
+pour stem == "cafe"
+pour min("delta", "alpha")
+~~~
+
+The program prints `True`, `False` and `alpha`. Direct string comparisons,
+including those made by `min` and `max`, spend steps only on the portion
+examined. A long common prefix can exhaust the
+[execution budget](EXECUTION_CONTROL.md#sequence-result-limits).
+
 ## Boolean and type coherence (M3.2)
 
 Scalar Boolean values no longer act as numbers in language operators.

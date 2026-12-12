@@ -323,6 +323,13 @@ are mixed `Int` and `Float`, `Decimal`, `String`, `Reservoir`, `Tuple` and
 value retains its type and identity. Direct calls preserve possible result
 types in the checker. Dynamic comparisons are validated during execution.
 
+Strings compare by Unicode code point without normalization or case
+folding. The six scalar comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`)
+inspect a common prefix and stop at the first unequal pair or the end of
+either operand. A proper prefix sorts first. Equal strings require identical
+code points in order. These rules apply to string selection by `min` and
+`max` as well.
+
 Declared enum/struct identity is preserved through nested generic arguments,
 including forward function signatures and recursive struct fields. A same-named
 declaration in another scope is a different type. Known dictionary index types

@@ -324,6 +324,15 @@ only computes three integer bounds. It allocates no element slots and
 uses no sequence result units. Iterating a view still spends steps, and
 comprehensions over a view still charge their selected rows.
 
+Scalar string comparisons charge one step per started block of 256 code point pairs,
+including the first unequal pair. The scan ends at that pair or when either
+operand ends. Empty strings require no pair comparisons. A common prefix of
+256 characters followed by a differing pair costs two scan steps. Comparing
+a 256-character string with a longer string that starts with it costs one.
+String selection by `min` and `max` adds this charge to each candidate's
+comparison step. No sequence result units are spent on the comparison.
+Container equality, hashing and policy expressions have separate rules.
+
 For string `length` and `size`, both hosts charge one step per started
 block of 256 Unicode code points. String `get` and bracket indexing
 charge up to and including the requested character, starting at the

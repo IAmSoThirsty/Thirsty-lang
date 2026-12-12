@@ -2033,7 +2033,11 @@ def _extreme(values: tuple[Any, ...], *, maximum: bool) -> Any:
         candidate = values[index]
         if type(candidate) not in _ORDERED_TYPES or type(best) not in _ORDERED_TYPES:
             raise TypeError("min and max require ordered arguments")
-        if better(candidate, best):
+        if type(candidate) is str and type(best) is str:
+            wins = better(text_tools.compare_text(candidate, best), 0)
+        else:
+            wins = better(candidate, best)
+        if wins:
             best = candidate
     return best
 

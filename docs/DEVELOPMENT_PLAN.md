@@ -559,6 +559,12 @@ operand kinds. Selection keeps the first tied argument without converting
 it. Integer magnitude checks also apply to indirect calls to `abs`.
 See `tests/test_portable_extrema.py`.
 
+[Scalar string comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-strings)
+and string selection now meter the examined prefix on both ordinary hosts.
+The ordinary JavaScript compiler no longer creates arrays for both inputs.
+The shield v1 emitter retains its original bytes for signed artifacts.
+See `tests/test_text_comparisons.py`.
+
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix
