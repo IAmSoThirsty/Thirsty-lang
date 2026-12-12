@@ -1,8 +1,14 @@
 """Exercise the portable collection library through both governed hosts."""
 
+import json
+
 import pytest
 
+from utf.thirsty_lang.module_system import STDLIB_MODULES
+
 from .test_function_effect_bounds import compile_program, run_both
+from .test_governed_js_host import run_node_probe
+from .test_js_source_modules import launch
 
 IMPORT = 'import "thirst::collections" as c\n'
 
@@ -97,4 +103,80 @@ spillage {{ locked() }} error {{ pour "caught" }}
         code=2,
         error="declared bound",
         output="",
+    )
+
+
+def test_zip_and_flatten_share_children_without_following_cycles(tmp_path):
+    program = IMPORT + """drink child = [3, 4]
+drink zipped = c.zip(c.set([8, 7, 6]), c.bytes([5, 4]), c.tuple([child, child]))
+drink flat = c.flatten(zipped)
+drink leaf = c.flatten([c.bytes([1]), c.set([2])])
+push(child, 9)
+drink cycle: Any = []
+push(cycle, c.tuple([cycle]))
+spillage { c.flatten(cycle) } error { pour "cycle" }
+spillage { c.zip([], 0) } error { pour "invalid" }
+pour [flat, size(zipped), zipped[1][2], c.zip(), c.zip([], [2]), c.zip([7])]
+pour c.kind(leaf[0])
+pour c.kind(leaf[1])
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output=(
+            "cycle\ninvalid\n[[8, 5, 3, 4, 7, 4, 3, 4], 2, [3, 4, 9], [], [], [(7,)]]\n"
+            "bytes\nset\n"
+        ),
+    )
+
+
+def test_deep_flatten_and_preflight_zip_size():
+    collections = STDLIB_MODULES["thirst::collections"]()
+    nested = [8]
+    for _ in range(4000):
+        nested = [nested]
+    assert collections["flatten"](nested) == [8]
+    values = [0] * 1001
+    with pytest.raises(ValueError, match="Zip cell limit"):
+        collections["zip"](*([values] * 1000))
+
+
+@pytest.mark.parametrize("expression", ["c.flatten([xs, xs])", "c.zip(xs, xs)"])
+def test_traversal_charges_work_before_publication(tmp_path, expression):
+    program = IMPORT + (
+        'drink xs = [0] * 120\npour "ready"\n'
+        f'spillage {{ pour {expression} }} error {{ pour "caught" }}\n'
+    )
+    source, artifact, policy = compile_program(tmp_path, program)
+    for command, entry in (("run", source), ("run-js", artifact)):
+        launch(
+            tmp_path,
+            command,
+            entry,
+            "--policy",
+            policy,
+            "--authority",
+            "tester",
+            "--max-steps",
+            "180",
+            code=1,
+            output="ready\n",
+            error="step limit exceeded",
+        )
+
+
+def test_node_export_surface_and_expansion_limits(tmp_path):
+    names = sorted(STDLIB_MODULES["thirst::collections"]())
+    run_node_probe(
+        tmp_path,
+        "const expected = " + json.dumps(names) + ";\n" + """
+const assert = require('node:assert/strict');
+const lib = __collections();
+assert.deepEqual([...lib.keys()].sort(), expected);
+const column = Array(1001).fill(1n);
+assert.throws(() => lib.get('zip')(...Array(1000).fill(column)), /Zip cell limit/);
+let nested = [8n];
+for (let depth = 0; depth < 4000; depth++) nested = [nested];
+assert.deepEqual(lib.get('flatten')(nested), [8n]);
+""",
     )

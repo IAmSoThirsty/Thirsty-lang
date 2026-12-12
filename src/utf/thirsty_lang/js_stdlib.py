@@ -357,6 +357,50 @@ function __transform(fn, values, collect) {
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
+function __flatten(values) {
+  const root = __sequence(values);
+  const active = new Set([root]);
+  const stack = [[root, root[Symbol.iterator]()]];
+  const result = [];
+  let remaining = __sequenceLimit;
+  while (stack.length) {
+    const [parent, items] = stack[stack.length - 1];
+    const {value, done} = items.next();
+    if (done) {
+      active.delete(parent);
+      stack.pop();
+      continue;
+    }
+    __step('flatten');
+    if (!remaining--) throw new RangeError('Flatten traversal limit exceeded');
+    const immutable = __immutableSequences.get(value);
+    const nested = immutable?.kind === 'tuple' ? immutable.items : value;
+    if (Array.isArray(nested)) {
+      if (active.has(nested)) throw new TypeError('Cannot flatten a cyclic sequence');
+      active.add(nested);
+      stack.push([nested, nested[Symbol.iterator]()]);
+    } else result.push(value);
+  }
+  return result;
+}
+function __zip(...values) {
+  if (!values.length) return [];
+  const inputs = values.map(__sequence);
+  let rows = Infinity;
+  for (const items of inputs) rows = Math.min(rows, items.size ?? items.length);
+  if (rows > Math.floor(__sequenceLimit / inputs.length)) throw new RangeError('Zip cell limit exceeded');
+  const cursors = inputs.map(items => items[Symbol.iterator]());
+  const result = [];
+  for (let index = 0; index < rows; index++) {
+    const row = [];
+    for (const cursor of cursors) {
+      __step('zip');
+      row.push(cursor.next().value);
+    }
+    result.push(__immutable('tuple', row));
+  }
+  return result;
+}
 function __distinct(values, loc) {
   const first = new Map();
   for (const item of values) {
@@ -425,6 +469,8 @@ function __collections() {
       return result;
     }, 0, 1)],
     ['set', __stdlibFunction((values = []) => new Set(__distinct(__sequence(values), 'set').values()), 0, 1)],
+    ['flatten', __stdlibFunction(__flatten, 1)],
+    ['zip', __stdlibFunction(__zip, 0, Infinity)],
     ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique').values()), 1)],
     ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
     ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],

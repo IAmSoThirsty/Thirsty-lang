@@ -1015,7 +1015,6 @@ def _make_collections_module() -> dict:
     Dictionary and set iteration preserves insertion order. Copy operations are
     shallow; tuples and sets prevent structural mutation of those containers.
     """
-    import builtins
     import math
     from functools import reduce as _reduce
     from itertools import chain
@@ -1065,16 +1064,48 @@ def _make_collections_module() -> dict:
         return list(_OrderedSet(sequence(values)))
 
     def flatten(values) -> list:
+        # Bound visits as well as output: shared empty lists can expand exponentially.
+        stack = [(id(values), iter(sequence(values)))]
+        active = {id(values)}
+        remaining = MAX_SEQUENCE_RESULT_UNITS
         result = []
-        for value in sequence(values):
+        while stack:
+            parent, items = stack[-1]
+            try:
+                value = next(items)
+            except StopIteration:
+                active.remove(parent)
+                stack.pop()
+                continue
+            checkpoint_execution(step=True)
+            if not remaining:
+                raise ValueError("Flatten traversal limit exceeded")
+            remaining -= 1
             if isinstance(value, (list, tuple)):
-                result.extend(flatten(value))
+                if id(value) in active:
+                    raise ValueError("Cannot flatten a cyclic sequence")
+                active.add(id(value))
+                stack.append((id(value), iter(value)))
             else:
                 result.append(value)
         return result
 
     def zip(*values) -> list:
-        return list(builtins.zip(*(sequence(value) for value in values), strict=False))
+        if not values:
+            return []
+        inputs = [sequence(value) for value in values]
+        rows = min(len(items) for items in inputs)
+        if rows > MAX_SEQUENCE_RESULT_UNITS // len(inputs):
+            raise ValueError("Zip cell limit exceeded")
+        cursors = [iter(items) for items in inputs]
+        result = []
+        for _ in range(rows):
+            row = []
+            for cursor in cursors:
+                checkpoint_execution(step=True)
+                row.append(next(cursor))
+            result.append(tuple(row))
+        return result
 
     def make_dict(pairs=()) -> dict:
         result: dict[Any, Any] = {}
