@@ -357,6 +357,20 @@ function __transform(fn, values, collect) {
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
+function __mergeMaps(source, additions, overwrite) {
+  if (typeof overwrite !== 'boolean') throw new TypeError('overwrite must be a Bool');
+  const result = new Map();
+  for (const entries of [__mapping(source), additions]) {
+    for (const [key, value] of entries) {
+      __step('dictionary copy');
+      __stringKey(key, 'dictionary copy');
+      if (!overwrite && result.has(key)) throw new TypeError('Duplicate dictionary key: ' + JSON.stringify(key));
+      __checkDictionaryEntry(result, key);
+      result.set(key, value);
+    }
+  }
+  return result;
+}
 function __collections() {
   return new Map([
     ['kind', __stdlibFunction(__kind, 1)],
@@ -365,7 +379,11 @@ function __collections() {
     ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
     ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
     ['to_list', __stdlibFunction(values => __copySequence(__sequence(values), 'to_list'), 1)],
-    ['keys', __stdlibFunction(value => Array.from(__mapping(value).keys()), 1)],
+    ['keys', __stdlibFunction(value => __copySequence(__mapping(value).keys(), 'keys'), 1)],
+    ['values', __stdlibFunction(value => __copySequence(__mapping(value).values(), 'values'), 1)],
+    ['items', __stdlibFunction(value => __copySequence(__mapping(value), 'items', pair => __immutable('tuple', pair)), 1)],
+    ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
+    ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
     ['has', __stdlibFunction((value, key) => __mapping(value).has(__stringKey(key, 'has')), 2)],
     ['dict', __stdlibFunction((pairs = []) => {
       const result = new Map();

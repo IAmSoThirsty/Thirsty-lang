@@ -1085,14 +1085,23 @@ def _make_collections_module() -> dict:
             result[key] = value
         return result
 
+    def snapshot(entries) -> list:
+        result: list[Any] = []
+        for entry in entries:
+            checkpoint_execution(step=True)
+            if len(result) >= MAX_SEQUENCE_RESULT_UNITS:
+                raise ValueError("Sequence resource limit exceeded")
+            result.append(entry)
+        return result
+
     def keys(value) -> list:
-        return list(mapping(value))
+        return snapshot(mapping(value))
 
     def values(value) -> list:
-        return list(mapping(value).values())
+        return snapshot(mapping(value).values())
 
     def items(value) -> list:
-        return list(mapping(value).items())
+        return snapshot(mapping(value).items())
 
     def has(value, key) -> bool:
         _hashable_guest(key)
@@ -1100,7 +1109,11 @@ def _make_collections_module() -> dict:
 
     def copy_dictionary(source: dict) -> dict:
         check_dictionary_size(source)
-        return dict(source)
+        result = {}
+        for key, item in source.items():
+            checkpoint_execution(step=True)
+            result[key] = item
+        return result
 
     def with_item(value, key, item) -> dict:
         _hashable_guest(key)
@@ -1115,6 +1128,7 @@ def _make_collections_module() -> dict:
             raise TypeError("overwrite must be a Bool")
         result = copy_dictionary(mapping(left))
         for key, value in mapping(right).items():
+            checkpoint_execution(step=True)
             _hashable_guest(key)
             if not overwrite and key in result:
                 raise ValueError(f"Duplicate dictionary key: {key!r}")
