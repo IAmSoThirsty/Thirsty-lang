@@ -121,7 +121,20 @@ def get_slice(
     stride = _bound(step, "step")
     if stride == 0:
         raise ValueError("slice step cannot be zero")
-    return sequence[slice(first, last, stride)]
+    selection = slice(first, last, stride)
+    positions = range(*selection.indices(len(sequence)))
+    units = len(positions)
+    limit = MAX_SEQUENCE_RESULT_UNITS
+    if units <= limit and isinstance(sequence, str) and not sequence.isascii():
+        for index in positions:
+            if ord(sequence[index]) > 0xFFFF:
+                units += 1
+                if units > limit:
+                    break
+    if units > limit:
+        raise ValueError("Sequence slice resource limit exceeded")
+    _reserve_result(units)
+    return sequence[selection]
 
 
 def _sequence_units(sequence: SequenceValue, limit: int) -> int:

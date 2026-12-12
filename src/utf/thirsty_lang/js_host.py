@@ -1666,17 +1666,18 @@ function __slice(sequence, start, stop, step, loc) {
   const stride = __sliceBound(step, 'step', loc) ?? 1n;
   if (stride === 0n) throw new RangeError(loc + ': slice step cannot be zero');
 
+  // Count code points without retaining the entire input as a second sequence.
+  let length = sequence.length;
   if (text) {
-    const points = [];
+    length = 0;
     for (const point of sequence) {
       __step(loc);
-      points.push(point);
+      length++;
     }
-    sequence = points;
   }
 
   const reverse = stride < 0n;
-  const size = BigInt(sequence.length);
+  const size = BigInt(length);
   const lower = reverse ? -1n : 0n;
   const upper = size + lower;
   const clip = (bound, fallback) => {
@@ -1689,13 +1690,54 @@ function __slice(sequence, start, stop, step, loc) {
   const first = clip(start, reverse ? upper : lower);
   const last = clip(stop, reverse ? lower : upper);
 
+  const distance = reverse ? first - last : last - first;
+  const increment = reverse ? -stride : stride;
+  const count = distance <= 0n ? 0n : 1n + (distance - 1n) / increment;
+  if (count > BigInt(__sequenceLimit)) {
+    throw new RangeError('Sequence slice resource limit exceeded');
+  }
+
+  if (text) {
+    if (count === 0n) return '';
+    // Walk the selected code points in source order. A stride larger than
+    // the source can only select one point and never needs Number conversion.
+    const begin = Number(reverse ? first + (count - 1n) * stride : first);
+    const skip = count > 1n ? Number(increment) : 1;
+    const selected = function* () {
+      let index = 0, next = begin, remaining = Number(count);
+      for (const point of sequence) {
+        if (index++ !== next) continue;
+        yield point;
+        if (--remaining === 0) return;
+        next += skip;
+      }
+    };
+    let units = Number(count);
+    if (length !== sequence.length) {
+      for (const point of selected()) {
+        units += point.length - 1;
+        if (units > __sequenceLimit) {
+          throw new RangeError('Sequence slice resource limit exceeded');
+        }
+      }
+    }
+    __reserveSequenceUnits(units);
+    const result = [];
+    for (const point of selected()) {
+      __step(loc);
+      result.push(point);
+    }
+    if (reverse) result.reverse();
+    return result.join('');
+  }
+
   // The outer list is new. Its elements retain their identities and contracts.
+  __reserveSequenceUnits(count);
   const result = [];
   for (let i = first; reverse ? i > last : i < last; i += stride) {
     __step(loc);
     result.push(sequence[Number(i)]);
   }
-  if (text) return result.join('');
   return immutable ? __immutable(immutable.kind, result) : result;
 }
 function __set(value, target, index, loc) {

@@ -3092,7 +3092,7 @@ and bytes support the same operation.
 
 Both hosts check repeat counts against the host's signed index range and
 limit the result to 1,000,000 items or UTF-16 code units before allocation.
-Repetition, concatenation and reservoir combination also share a run-wide
+Repetition, concatenation, reservoir combination and slices share a run-wide
 [sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
 Use `--max-total-sequence-units` to set it. Exhaustion stops the run before
 the next result is copied.

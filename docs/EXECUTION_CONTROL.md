@@ -293,7 +293,7 @@ re-sign them when signatures are required.
 
 ## Sequence result limits
 
-Native sequence repetition and concatenation share a ceiling of 1,000,000
+Native repetition, concatenation and slicing share a ceiling of 1,000,000
 result units per operation on the reference and Node hosts. One unit means
 one UTF-16 code unit for String, one slot for a reservoir or tuple, and
 one byte for Bytes. A supplementary Unicode character uses two UTF-16 units
@@ -304,6 +304,14 @@ The `+` operator checks the combined size before allocating a result.
 raises a recoverable error and leaves the inputs intact. An accepted result
 retains the existing shallow element identity. Numeric addition uses its
 existing arithmetic rules.
+
+Slices clip both bounds and validate the stride before measuring the result.
+Only the selected positions count. A stride of zero raises a recoverable
+error. String bounds use Unicode code points in either direction. For
+example, `"a💧b"[::2]` costs two units and `"a💧b"[::-1]` costs four.
+Node scans string input under the step budget without building a separate
+array of all input characters. A full slice consumes its result size even
+if an immutable value can be reused.
 
 Builtin `push` and the `thirst::reservoir` append operations also enforce the
 one-million-element ceiling on an existing reservoir. The capacity check and
@@ -318,8 +326,8 @@ The default allowance is 16,777,216 units. The ordinary reference and Node
 hosts accept integers from zero through `2**63 - 1`. Shield modules use
 their own versioned execution controls.
 
-Repetition in either operand order, concatenation and reservoir combination
-consume the same allowance. The host checks the individual result first.
+Repetition in either operand order, concatenation, reservoir combination
+and slicing consume the same allowance. The host checks the individual result first.
 If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
