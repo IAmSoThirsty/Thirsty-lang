@@ -891,14 +891,9 @@ for runnable commands and platform behavior.
 
 ### 8.3 Package manager scope
 
-`thirsty add`, `thirsty lock`, and `thirsty audit` manage local manifest and
-lock integrity. Lockfile version 2 binds actual project source bytes, manifest
-bytes, bundled runtime source, and Python version. It resolves local source
-paths and bundled stdlib only; it does not download packages from a live
-remote dependency registry. Do not treat a generated lockfile as supply-chain
-verification of externally fetched code.
+`thirsty add`, `thirsty lock`, and `thirsty audit` manage manifest and lock integrity. Version 2 records local source dependencies. Version 3 also records resolved catalog sources and transitive dependencies. Version 4 authenticates selected catalog releases against the publisher keys pinned in the manifest.
 
-`thirsty run --locked` requires the local lock integrity check to pass.
+Use `thirsty package-fetch ORIGIN` to download signed package sources from a selected HTTPS mirror. The command verifies publisher signatures and downloaded source hashes before publishing any source file. Lock creation and `thirsty run --locked` work offline using local source bytes. See [Offline package catalogs](GENERAL_PURPOSE_LANGUAGE.md#offline-package-catalogs) for signing, trust pins, and governed Node examples.
 
 ### Runtime error locations
 
@@ -2031,9 +2026,15 @@ Install the required `llc`, `clang`, or `lli` tools and confirm they are on
 
 ### `--locked` refuses to run
 
-Generate or update the project lockfile with `thirsty lock`, then run
-`thirsty audit`. Version 0.9.1 uses content-bound lockfile v2 for local source
-and runtime integrity. Remote package retrieval remains unavailable.
+Run `thirsty audit` first. Check the reported source, runtime, and manifest
+against the changes you intended. Restore unexpected changes. If the change
+was intentional, run `thirsty lock`, inspect the new lockfile, and audit it
+again before running with `--locked`. Locked runs use local source bytes.
+For a missing signed package, see section 8.3 for the separate fetch step.
+
+A retained reference function still belongs to the project and source
+inventory that defined it. Reload the module after an intentional change.
+See [retained functions](GENERAL_PURPOSE_LANGUAGE.md#retained-functions-from-reference-source-imports).
 
 ### Strict or pure mode rejects an otherwise valid program
 

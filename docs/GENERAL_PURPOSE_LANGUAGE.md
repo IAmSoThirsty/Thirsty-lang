@@ -4341,7 +4341,7 @@ additional behavior is safe to ignore.
 OS isolation, complete runtime resource limits, descriptor-relative file I/O,
 full static effect typing, and a constrained Python bridge remain planned.
 The reference interpreter checks the [defining lock of imported guest
-functions](#retained-functions-from-reference-source-imports). Arbitrary
+functions](GENERAL_PURPOSE_LANGUAGE.md#retained-functions-from-reference-source-imports). Arbitrary
 Python callbacks and host-supplied ASTs still depend on trusted embedding.
 Static obligation reports are syntactic and
 do not claim complete discovery through dynamic calls or imported-module bodies.
