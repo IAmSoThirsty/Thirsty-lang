@@ -73,6 +73,7 @@ from utf.thirsty_lang.ast import (
     ReservoirComprehension,
     ResultLiteral,
     ReturnStmt,
+    SetComprehension,
     SipStmt,
     SliceExpr,
     SpillageStmt,
@@ -131,6 +132,7 @@ from utf.thirsty_lang.expression_instructions import (
     ReservoirComprehensionInstruction,
     ReservoirLiteralInstruction,
     ResultLiteralInstruction,
+    SetComprehensionInstruction,
     SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
@@ -2700,6 +2702,7 @@ def _emit_js_module(
                 PourStmt,
                 QuenchedLiteral,
                 ReservoirComprehension,
+                SetComprehension,
                 ResultLiteral,
                 SipStmt,
                 SliceExpr,
@@ -3473,15 +3476,17 @@ def _js_expression_value(
             )
             elements = instruction.elements
         return "[" + ", ".join(emit(element) for element in elements) + "]"
-    elif guarded and isinstance(expr, (ReservoirComprehension, DictComprehension)):
+    elif guarded and isinstance(
+        expr, (ReservoirComprehension, SetComprehension, DictComprehension)
+    ):
         instruction = contract_for(
             expr,
             None,
-            instruction_type=(
-                ReservoirComprehensionInstruction
-                if isinstance(expr, ReservoirComprehension)
-                else DictComprehensionInstruction
-            ),
+            instruction_type={
+                ReservoirComprehension: ReservoirComprehensionInstruction,
+                SetComprehension: SetComprehensionInstruction,
+                DictComprehension: DictComprehensionInstruction,
+            }[type(expr)],
         )
         loc = f"{expr.span[0]}:{expr.span[1]}"
         base_binding = f"__comprehension_{expr.span[0]}_{expr.span[1]}"
@@ -3523,13 +3528,19 @@ def _js_expression_value(
             "if (!Number.isSafeInteger(__limit) || __limit < 0 || __limit > __repeatSequenceLimit) "
             "throw new RangeError('Invalid comprehension entry limit'); "
         )
-        dictionary = isinstance(instruction, DictComprehensionInstruction)
-        size = "__entries" if dictionary else "__items.length"
+        reservoir = isinstance(instruction, ReservoirComprehensionInstruction)
+        size = "__items.length" if reservoir else "__entries"
         guard = (
             f"if ({size} >= __limit) "
             "throw new RangeError('Comprehension result limit exceeded'); "
         )
-        if dictionary:
+        if isinstance(instruction, SetComprehensionInstruction):
+            member = emit_iteration(instruction.projection)
+            return (
+                f"__makeSet((function* () {{ {limit}let __entries = 0; {loop}{{ {guard}"
+                f"__entries++; yield {member}; }} {close}}})(), '{loc}')"
+            )
+        if isinstance(instruction, DictComprehensionInstruction):
             key = emit_iteration(instruction.key)
             value = emit_iteration(instruction.value)
             return (

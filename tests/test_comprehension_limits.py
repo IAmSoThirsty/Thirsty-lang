@@ -83,6 +83,7 @@ error (failure) { pour failure }
     "projection",
     [
         "[cell for row in rows() for cell in cells(row)]",
+        "{cell for row in rows() for cell in cells(row)}",
         '{"key": cell for row in rows() for cell in cells(row)}',
     ],
 )

@@ -352,7 +352,7 @@ The shield artifact format is unchanged.
 ## Comprehension entry limits
 
 The reference and governed Node hosts allow up to 1,000,000 entries in each
-reservoir or dictionary comprehension. Set `--max-comprehension-entries N` to
+reservoir, ordered set or dictionary comprehension. Set `--max-comprehension-entries N` to
 choose a lower ceiling for `thirsty run`, `thirsty run-js`, or `thirsty repl`.
 The value must be an integer from zero through 1,000,000. An embedded
 reference interpreter can set `ExecutionLimits(max_comprehension_entries=N)`.
@@ -361,9 +361,11 @@ Each comprehension starts with an empty result and inherits the host limit.
 In the reference runtime, joined interpreter domains can tighten the limit
 for subsequent entries. Clauses still evaluate their iterables and filters
 in order, and a skipped row uses no capacity. A qualifying row beyond the
-limit raises a recoverable error before evaluating its reservoir projection
-or either dictionary projection. Within capacity, dictionary keys are
-validated and checked for duplicates before their values are evaluated.
+limit raises a recoverable error before evaluating its projection or either
+dictionary projection. Within capacity, dictionary keys are validated and
+checked for duplicates before their values are evaluated. Ordered sets charge
+each selected row before projection, including duplicates. The hosts check
+the resulting member immediately and retain only the first equal value.
 
 A failed comprehension leaves its destination assignment unperformed.
 Iterator cleanup follows the ordinary error path. Effects that already ran

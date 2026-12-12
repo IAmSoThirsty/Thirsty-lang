@@ -61,6 +61,7 @@ from utf.thirsty_lang.ast import (
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
+    SetComprehension,
     ShadowThirstMutation,
     SipStmt,
     SliceExpr,
@@ -625,7 +626,9 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
     elif isinstance(node, ArrayLiteral):
         return "[" + ", ".join(format_expr(e, 0) for e in node.elements) + "]"
 
-    elif isinstance(node, (ReservoirComprehension, DictComprehension)):
+    elif isinstance(
+        node, (ReservoirComprehension, SetComprehension, DictComprehension)
+    ):
         parts = []
         for clause in comprehension_clauses(node):
             iterable = format_expr(clause.iterable, 0)
@@ -638,6 +641,8 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         clauses = " ".join(parts)
         if isinstance(node, ReservoirComprehension):
             return f"[{format_expr(node.projection, 0)} {clauses}]"
+        if isinstance(node, SetComprehension):
+            return f"{{{format_expr(node.projection, 0)} {clauses}}}"
         return f"{{{format_expr(node.key, 0)}: {format_expr(node.value, 0)} {clauses}}}"
 
     elif isinstance(node, DictLiteral):

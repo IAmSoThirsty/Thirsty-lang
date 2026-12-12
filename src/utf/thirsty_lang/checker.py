@@ -63,6 +63,7 @@ from utf.thirsty_lang.ast import (
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
+    SetComprehension,
     ShadowThirstMutation,
     SipStmt,
     SliceExpr,
@@ -139,6 +140,7 @@ from utf.thirsty_lang.expression_instructions import (
     ReservoirComprehensionInstruction,
     ReservoirLiteralInstruction,
     ResultLiteralInstruction,
+    SetComprehensionInstruction,
     SliceInstruction,
     TypeTestInstruction,
     UnaryInstruction,
@@ -203,6 +205,7 @@ from utf.thirsty_lang.typesys import (
     VoidType,
     compile_type_alias,
     is_assignable,
+    is_portable_key_type,
     narrow_type_test,
     type_from_name,
     type_to_string,
@@ -1806,16 +1809,26 @@ class Checker:
         return iterable_type, element_type
 
     def _check_comprehension(
-        self, expr: ReservoirComprehension | DictComprehension
-    ) -> ReservoirType | DictType:
+        self, expr: ReservoirComprehension | SetComprehension | DictComprehension
+    ) -> ReservoirType | SetType | DictType:
         clauses = comprehension_clauses(expr)
         checked_clauses: list[ComprehensionClauseInstruction] = []
         instructions = self._expression_instructions
 
-        def check_clause(index: int) -> ReservoirType | DictType:
+        def check_clause(index: int) -> ReservoirType | SetType | DictType:
             if index == len(clauses):
                 if isinstance(expr, ReservoirComprehension):
                     return ReservoirType(self._check_expr(expr.projection))
+                if isinstance(expr, SetComprehension):
+                    member = self._check_expr(expr.projection)
+                    if not isinstance(member, ErrorType) and not is_portable_key_type(
+                        member
+                    ):
+                        self._unsupported(
+                            expr.projection,
+                            "Set members must be immutable collection keys",
+                        )
+                    return SetType(member)
                 return DictType(
                     self._check_expr(expr.key), self._check_expr(expr.value)
                 )
@@ -1855,6 +1868,11 @@ class Checker:
             if isinstance(expr, ReservoirComprehension):
                 assert isinstance(result, ReservoirType)
                 instructions[id(expr)] = ReservoirComprehensionInstruction(
+                    tuple(checked_clauses), expr.projection, result
+                )
+            elif isinstance(expr, SetComprehension):
+                assert isinstance(result, SetType)
+                instructions[id(expr)] = SetComprehensionInstruction(
                     tuple(checked_clauses), expr.projection, result
                 )
             else:
@@ -3296,7 +3314,9 @@ class Checker:
                     tuple(expr.elements), tuple(element_types), reservoir_literal_type
                 )
             return reservoir_literal_type
-        elif isinstance(expr, (ReservoirComprehension, DictComprehension)):
+        elif isinstance(
+            expr, (ReservoirComprehension, SetComprehension, DictComprehension)
+        ):
             return self._check_comprehension(expr)
         elif isinstance(expr, DictLiteral):
             key_types = []

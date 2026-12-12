@@ -323,7 +323,13 @@ writable collection types inside tuples retain their invariance.
 
 ### Immutable ordered set contracts
 
-`Set[T]` describes an ordered set produced by `thirst::collections`. A bare
+`Set[T]` describes an ordered set produced by a set comprehension or
+`thirst::collections`. The form `{projection for name in source}` infers
+the member type from the projection under the selected clause bindings.
+It supports successive clauses and their optional `thirsty` filters. Each
+selected row consumes one comprehension entry before projection, including
+rows that yield an existing member. An invalid member ends construction
+before any later row runs. The result is published only on success. A bare
 `Set` means `Set[Any]`. Iteration and comprehensions yield `T` in first
 occurrence order. Set equality and dictionary key lookup use membership.
 Set members must satisfy the portable collection key rules. Duplicate removal

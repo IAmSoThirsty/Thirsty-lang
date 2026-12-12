@@ -634,7 +634,7 @@ Runtime iteration uses the host iteration protocol, preserving order, a single
 iterable evaluation, and per-iteration scopes. Host-provided iterators remain
 part of the trusted embedding boundary.
 
-A reservoir or dictionary comprehension can chain `for` clauses, each with
+A reservoir, ordered set or dictionary comprehension can chain `for` clauses, each with
 an optional `thirsty` filter. Each source can use earlier bindings and each
 filter runs before the next source. For a tested example on both hosts, see
 [chaining comprehension clauses](GENERAL_PURPOSE_LANGUAGE.md#chaining-comprehension-clauses).

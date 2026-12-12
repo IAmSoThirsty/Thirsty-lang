@@ -64,6 +64,7 @@ from utf.thirsty_lang.ast import (
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
+    SetComprehension,
     ShadowThirstMutation,
     SipStmt,
     SliceExpr,
@@ -1629,11 +1630,26 @@ class Parser:
                 return clauses
 
     def _parse_dictionary_literal(self) -> Expr:
-        """Parse dictionary construction in expression position."""
+        """Parse a dictionary or an ordered set comprehension."""
         start = self._advance()
         entries: list[tuple[Expr, Expr]] = []
         while not self._check(TokenType.RBRACE) and not self._is_at_end():
             key = self._parse_expr()
+            if not entries and self._match(TokenType.FOR):
+                first_clause, *following = self._parse_comprehension_clauses()
+                self._expect(
+                    TokenType.RBRACE,
+                    "E901",
+                    detail="Expected '}' after set comprehension",
+                )
+                return SetComprehension(
+                    projection=key,
+                    variable=first_clause.variable,
+                    iterable=first_clause.iterable,
+                    condition=first_clause.condition,
+                    following=tuple(following),
+                    span=self._span(start),
+                )
             self._expect(
                 TokenType.COLON, "E901", detail="Expected ':' after dictionary key"
             )

@@ -1014,14 +1014,27 @@ class _OrderedSet:
 
     __slots__ = ("__values", "__members")
 
-    def __init__(self, values):
+    def __init__(
+        self,
+        values=(),
+        *,
+        populate: Callable[[Callable[[Any], None]], None] | None = None,
+    ):
         ordered: dict[Any, None] = {}
-        for value in values:
+
+        def add(value: Any) -> None:
             checkpoint_execution(step=True)
             _hashable_guest(value)
             if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS and value not in ordered:
                 raise ValueError("Sequence resource limit exceeded")
             ordered[value] = None
+
+        for value in values:
+            add(value)
+        # Validate each projected value while its iteration scope is active.
+        # Never evaluate later guest effects after an invalid member.
+        if populate is not None:
+            populate(add)
         self.__values = tuple(ordered)
         self.__members = frozenset(ordered)
 

@@ -1141,7 +1141,7 @@ On the reference and governed Node hosts, a comprehension builds a fresh
 reservoir from an iterable. The optional `thirsty` clause filters entries.
 The hosts can limit the number of produced entries with
 [`--max-comprehension-entries`](EXECUTION_CONTROL.md#comprehension-entry-limits).
-The same limit applies to dictionary comprehensions.
+The same limit applies to dictionary and ordered set comprehensions.
 
 ```thirsty
 drink values = [1, 4, 6]
@@ -1190,9 +1190,32 @@ between `1` and `true`. Both accept plain and payload enum keys. Filters,
 binding scope, effect admission and execution budgets work as in reservoir
 comprehensions.
 
+## Ordered set comprehensions
+
+Use braces with a single projection to keep the first occurrence of each
+selected value. A colon between two projections builds a dictionary instead.
+An empty pair of braces still creates an empty dictionary.
+
+~~~thirsty
+drink teams = [["read", "write"], ["read", "retired"]]
+drink active: Set[String] = {role for team in teams for role in team thirsty role != "retired"}
+for role in active { pour role }
+~~~
+
+The program prints `read` and then `write`. Comparing names never grants
+authority to read or write anything. This syntax builds a set directly.
+Calling collection library functions still requires an admitted import.
+
+The checker rejects projections known to produce mutable members. When
+the type is dynamic, each selected member is checked before the next
+iteration. A bad member stops construction and closes active iterators.
+Every selected row counts toward the host limit, even when its value
+duplicates an earlier one. A filter that rejects a row skips the projection.
+Repeated members keep their first representation and position.
+
 ## Chaining comprehension clauses
 
-Both reservoir and dictionary comprehensions accept successive `for`
+Reservoir, ordered set and dictionary comprehensions accept successive `for`
 clauses. Start each later source in the scope of the earlier bindings. A
 `thirsty` filter applies to the immediately preceding binding and runs
 before the next source or the final projection.

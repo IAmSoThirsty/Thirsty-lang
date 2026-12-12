@@ -6,7 +6,11 @@ from dataclasses import fields, is_dataclass
 from pathlib import Path
 from typing import BinaryIO
 
-from utf.thirsty_lang.ast import DictComprehension, ReservoirComprehension
+from utf.thirsty_lang.ast import (
+    DictComprehension,
+    ReservoirComprehension,
+    SetComprehension,
+)
 from utf.thirsty_lang.diagnostics import Diagnostic
 
 MAX_SOURCE_BYTES = 1_048_576
@@ -177,7 +181,9 @@ def walk_ast(
             # flat representation on the comprehension node.
             extra_depth = (
                 len(node.following)
-                if isinstance(node, (DictComprehension, ReservoirComprehension))
+                if isinstance(
+                    node, (DictComprehension, ReservoirComprehension, SetComprehension)
+                )
                 else 0
             )
             pending.append((iter(members), depth + 1 + extra_depth))

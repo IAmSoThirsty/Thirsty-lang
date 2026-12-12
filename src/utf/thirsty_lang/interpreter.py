@@ -83,6 +83,7 @@ from utf.thirsty_lang.ast import (
     ReturnStmt,
     SanitizeExpr,
     SecurityBlock,
+    SetComprehension,
     ShadowThirstMutation,
     SipStmt,
     SliceExpr,
@@ -125,6 +126,7 @@ from utf.thirsty_lang.module_system import (
     BUILTINS,
     SENSITIVE_STDLIB_CAPABILITIES,
     LockedImports,
+    _OrderedSet,
     check_native_dictionary_key,
     resolve_import,
     validate_stdlib_exports,
@@ -1412,7 +1414,7 @@ class Interpreter:
 
     def _evaluate_comprehension(
         self,
-        expr: ReservoirComprehension | DictComprehension,
+        expr: ReservoirComprehension | SetComprehension | DictComprehension,
         collect: Callable[[], None],
     ) -> None:
         clauses = comprehension_clauses(expr)
@@ -3971,6 +3973,12 @@ class Interpreter:
                 expr, lambda: reservoir_result.append(self._evaluate(expr.projection))
             )
             return reservoir_result
+        elif isinstance(expr, SetComprehension):
+            return _OrderedSet(
+                populate=lambda add: self._evaluate_comprehension(
+                    expr, lambda: add(self._evaluate(expr.projection))
+                )
+            )
         elif isinstance(expr, DictComprehension):
             dictionary_result: dict[Any, Any] = {}
             self._evaluate_comprehension(

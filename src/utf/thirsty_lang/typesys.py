@@ -447,6 +447,11 @@ def _generic_type(base: str, arguments: list[Type]) -> GenericType:
 
 def is_portable_key_type(descriptor: Type, *, template: bool = False) -> bool:
     """Use resolved types while enums are still distinct from mutable nominals."""
+    if isinstance(descriptor, ValueChoiceType):
+        return all(
+            is_portable_key_type(item, template=template)
+            for item in descriptor.alternatives
+        )
     if isinstance(descriptor, (SetType, TupleType)):
         return all(
             is_portable_key_type(item, template=template)
