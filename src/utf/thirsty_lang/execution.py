@@ -114,7 +114,7 @@ class _ExecutionRun:
         self.worker = False
         self.finished = False
         self.domains: list[ExecutionDomain] = []
-        self.dns_tasks: TaskScope[tuple[str, ...]] | None = None
+        self.tasks: TaskScope | None = None
 
     def check_background(self) -> None:
         """Let a native worker observe cancellation without entering guest execution."""
@@ -293,14 +293,14 @@ def checkpoint_execution(*, step: bool = False) -> None:
         run.check(step=step)
 
 
-def active_dns_tasks() -> TaskScope[tuple[str, ...]]:
+def active_tasks() -> TaskScope:
     run = _CURRENT_RUN.get()
     if run is None:
-        raise ValueError("DNS tasks require an active execution")
+        raise ValueError("Tasks require an active execution")
     run.check()
-    if run.dns_tasks is None:
-        run.dns_tasks = TaskScope(run.check_background)
-    return run.dns_tasks
+    if run.tasks is None:
+        run.tasks = TaskScope(run.check_background)
+    return run.tasks
 
 
 class ExecutionDomain:
@@ -353,8 +353,8 @@ class ExecutionDomain:
             _CURRENT_RUN.reset(token)
             if outer:
                 try:
-                    if run.dns_tasks is not None:
-                        run.dns_tasks.close()
+                    if run.tasks is not None:
+                        run.tasks.close()
                 finally:
                     with _STATE_LOCK:
                         run.finished = True

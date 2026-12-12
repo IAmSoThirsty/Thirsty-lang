@@ -14,6 +14,7 @@ from typing import Any
 
 from utf.thirsty_lang import (
     async_dns,
+    async_https,
     binary_codec,
     casing_tools,
     crypto_tools,
@@ -87,6 +88,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
     },
     dns_tools.MODULE: {"lookup": "network"},
     async_dns.MODULE: {"begin": "network", "join": "network"},
+    async_https.MODULE: {"begin_get": "network", "begin_post": "network", "join": "network"},
     https_tools.MODULE: {"get": "network", "post": "network"},
     "thirst::http": {
         "get": "network",
@@ -209,6 +211,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::http": frozenset(),
     dns_tools.MODULE: frozenset(),
     async_dns.MODULE: frozenset({"cancel"}),
+    async_https.MODULE: frozenset({"cancel"}),
     https_tools.MODULE: frozenset(),
     "thirst::env": frozenset(),
     "thirst::process": frozenset(),
@@ -1754,6 +1757,7 @@ STDLIB_MODULES = {
     url_tools.MODULE: url_tools.exports,
     dns_tools.MODULE: dns_tools.exports,
     async_dns.MODULE: async_dns.exports,
+    async_https.MODULE: async_https.exports,
     https_tools.MODULE: https_tools.exports,
     "thirst::crypto": _make_crypto_module,
     RESERVOIR_MODULE: _make_reservoir_module,

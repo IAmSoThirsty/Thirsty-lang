@@ -66,7 +66,7 @@ def test_reviewed_inventory_covers_the_shipped_registry():
         "stddev",
         "sample_stddev",
     }
-    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 108
+    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 109
     file_effects = SENSITIVE_STDLIB_CAPABILITIES["thirst::fs"]
     assert file_effects["read_bytes"] == "read"
     assert file_effects["write_bytes_atomic"] == "write"
@@ -82,9 +82,15 @@ def test_reviewed_inventory_covers_the_shipped_registry():
         "get": "network", "post": "network",
     }
     assert not NO_AMBIENT_STDLIB_EXPORTS["thirst::https"]
+    assert NO_AMBIENT_STDLIB_EXPORTS["thirst::async_https"] == {"cancel"}
+    assert SENSITIVE_STDLIB_CAPABILITIES["thirst::async_https"] == {
+        "begin_get": "network",
+        "begin_post": "network",
+        "join": "network",
+    }
     assert SENSITIVE_STDLIB_CAPABILITIES["thirst::file_lines"] == {"read": "read"}
     assert not NO_AMBIENT_STDLIB_EXPORTS["thirst::file_lines"]
-    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 53
+    assert sum(map(len, SENSITIVE_STDLIB_CAPABILITIES.values())) == 56
     assert all(
         isinstance(names, frozenset) for names in NO_AMBIENT_STDLIB_EXPORTS.values()
     )

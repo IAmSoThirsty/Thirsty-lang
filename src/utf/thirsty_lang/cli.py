@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import __version__, async_dns, dns_tools
+from utf.thirsty_lang import __version__, async_dns, async_https, dns_tools, https_tools
 from utf.thirsty_lang.ast import (
     ArrayLiteral,
     AssignStmt,
@@ -2241,6 +2241,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.typesys import (
         BytesType,
         PositionalTupleType,
+        TaskType,
         TupleType,
         UnfoldType,
     )
@@ -2393,6 +2394,7 @@ def _transpile_to_js(
             urls=URL_MODULE in imported_paths,
             dns=DNS_MODULE in imported_paths,
             async_dns=async_dns.MODULE in imported_paths,
+            async_https=async_https.MODULE in imported_paths,
             https=HTTPS_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
@@ -2401,6 +2403,7 @@ def _transpile_to_js(
             tuple_contracts=TupleType in runtime_features,
             positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
+            task_contracts=TaskType in runtime_features,
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
             file_lines=FILE_LINES_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
@@ -2538,6 +2541,7 @@ def _emit_js_module(
         BytesType,
         FountainType,
         PositionalTupleType,
+        TaskType,
         TupleType,
         Type,
         UnfoldType,
@@ -2812,6 +2816,8 @@ def _emit_js_module(
                     runtime_features.add(TupleType)
                 elif part[0] == "TupleShape":
                     runtime_features.add(PositionalTupleType)
+                elif part[0] == "Task":
+                    runtime_features.add(TaskType)
                 pending.extend(part[1:])
         if isinstance(stmt, TypeTestInstruction):
             readiness = None
@@ -4803,6 +4809,14 @@ def _emit_manifest(
                 *(
                     [{"action": "network", "target_prefix": dns_tools.TARGET_PREFIX}]
                     if async_dns.MODULE in modules
+                    else []
+                ),
+                *(
+                    [
+                        {"action": "network", "target_prefix": https_tools.TARGET_PREFIX},
+                        {"action": "network", "target_prefix": https_tools.POST_TARGET_PREFIX},
+                    ]
+                    if async_https.MODULE in modules
                     else []
                 ),
                 {"action": "write", "target": "stdout"},

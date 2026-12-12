@@ -6,7 +6,7 @@ from contextvars import Context
 from dataclasses import dataclass
 from secrets import token_hex
 from threading import Event
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, cast
 
 MAX_PENDING_TASKS = 4
 T = TypeVar("T")
@@ -16,25 +16,31 @@ class TaskCancelled(RuntimeError):
     """Stop work in an adapter worker and let that worker reap its resources."""
 
 
+class TaskKind(Generic[T]):
+    """Distinguish adapters even when their workers return the same Python type."""
+
+
 @dataclass(frozen=True, slots=True)
-class _Pending(Generic[T]):
+class _Pending:
+    kind: object
     target: str
     subject: str | None
-    future: Future[T]
+    future: Future[object]
     stopped: Event
 
 
-class TaskScope(Generic[T]):
+class TaskScope:
     """Own tasks from a single run. Only the owner calls registry methods."""
 
     def __init__(self, check_owner: Callable[[], None]):
         self._check_owner = check_owner
-        self._pending: dict[str, _Pending[T]] = {}
+        self._pending: dict[str, _Pending] = {}
         self._workers = ThreadPoolExecutor(max_workers=MAX_PENDING_TASKS)
         self._closed = False
 
     def start(
         self,
+        kind: TaskKind[T],
         target: str,
         work: Callable[[Callable[[], None]], T],
         *,
@@ -55,49 +61,55 @@ class TaskScope(Generic[T]):
                 raise TaskCancelled("Task cancelled")
             self._check_owner()
 
-        def run() -> T:
+        def run() -> object:
             checkpoint()
             return work(checkpoint)
 
         future = self._workers.submit(Context().run, run)
-        self._pending[ticket] = _Pending(target, subject, future, stopped)
+        self._pending[ticket] = _Pending(kind, target, subject, future, stopped)
         return ticket
 
-    def _get(self, ticket: object, subject: str | None) -> _Pending[T]:
+    def _get(self, kind: object, ticket: object, subject: str | None) -> _Pending:
         task = (
             self._pending.get(ticket)
             if type(ticket) is str and len(ticket) == 32
             else None
         )
-        if task is None or task.subject != subject:
+        if task is None or task.kind is not kind or task.subject != subject:
             raise ValueError("Task is not active in this run")
         return task
 
-    def target(self, ticket: object, *, subject: str | None = None) -> str:
-        return self._get(ticket, subject).target
+    def target(self, kind: object, ticket: object, *, subject: str | None = None) -> str:
+        return self._get(kind, ticket, subject).target
 
     def join(
         self,
+        kind: TaskKind[T],
         ticket: str,
         checkpoint: Callable[[], None],
         *,
         subject: str | None = None,
+        authorize_delivery: Callable[[], None] | None = None,
     ) -> T:
-        task = self._get(ticket, subject)
+        task = self._get(kind, ticket, subject)
         try:
             while not task.future.done():
                 checkpoint()
                 wait((task.future,), timeout=0.05)
             checkpoint()
-            return task.future.result()
+            if authorize_delivery is not None:
+                authorize_delivery()
+                checkpoint()
+            # Ticket ownership and kind were checked before accessing the worker.
+            return cast(T, task.future.result())
         finally:
             self._retire(ticket, task)
 
-    def cancel(self, ticket: str, *, subject: str | None = None) -> bool:
-        self._retire(ticket, self._get(ticket, subject))
+    def cancel(self, kind: object, ticket: str, *, subject: str | None = None) -> bool:
+        self._retire(ticket, self._get(kind, ticket, subject))
         return True
 
-    def _retire(self, ticket: str, task: _Pending[T]) -> None:
+    def _retire(self, ticket: str, task: _Pending) -> None:
         task.stopped.set()
         if not task.future.cancel():
             wait((task.future,))

@@ -1069,6 +1069,45 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Asynchronous HTTPS tasks
+
+Use `thirst::async_https` to start a certificate-verified GET or POST against
+a pinned numeric peer while the program continues. `begin_get(url, peer[,
+timeout_ms, max_bytes])` and `begin_post(url, peer, body[, media_type,
+timeout_ms, max_bytes])` return opaque `Task[Dict[String, Any]]` handles.
+`join(task)` consumes the handle and returns a dictionary with `status`
+as an `Int` and `body` as immutable `Bytes`.
+
+```thirsty
+import "thirst::async_https" as https
+
+drink request: Task[Dict[String, Any]] = https.begin_get(
+    "https://app.example/report", "192.0.2.10", 5000, 1024
+)
+pour "Request started"
+drink response = https.join(request)
+pour response["status"]
+```
+
+This example uses documentation addresses. A deployment selects its own
+certificate name, network peer, and policy. Grant `import` on
+`thirst::async_https` and `network` on the exact
+`thirst::https.get:https://app.example/report via 192.0.2.10` target for this
+example. The POST target also includes the normalized media type and the
+SHA-256 digest of the original upload bytes. The TLS worker honors the
+existing request validation, reply limits, and redirect behavior. Use a
+separate `write` grant for stdout.
+
+The network grant is checked at dispatch. Joining checks it under the
+creator's and live consumer's restrictions, then checks again immediately
+before delivering the result. `cancel(task)` retires the work without a
+network grant or response disclosure. Exiting the run reaps pending workers.
+A peer may already have acted on a POST before cancellation succeeds.
+
+DNS and HTTPS share a four-task limit per run, including completed tasks
+whose results are unclaimed. `Task[Any]` can hold either kind. Each adapter
+accepts only its own tasks for join and cancellation.
+
 ## Asynchronous DNS tasks
 
 Import `thirst::async_dns` to start bounded system-resolver work while the
@@ -1088,8 +1127,9 @@ for address in addresses { pour address }
 
 Grant `import` on `thirst::async_dns`, `network` on
 `thirst::dns.lookup:localhost.`, and `write` on `stdout` for this example.
-The first network decision authorizes dispatch. Joining rechecks that
-exact network target under both the creator's and the live consumer's
+The first network decision authorizes dispatch. Before waiting and again
+just before delivery, joining rechecks that exact network target under
+both the creator's and the live consumer's
 restrictions before returning any addresses. The task can be passed as
 `Task[Any]` or `Task[Tuple[String]]`. Its result is consumable once.
 An unrelated value passed through `Any` cannot impersonate a task.

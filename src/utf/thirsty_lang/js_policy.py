@@ -31,6 +31,7 @@ from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
 from utf.thirsty_lang import (
     async_dns,
+    async_https,
     casing_tools,
     csv_codec,
     dns_tools,
@@ -198,6 +199,7 @@ _PRIVATE_OPS = (
     "validate-governed-context",
     dns_tools.LOOKUP_OP,
     *async_dns.OPS,
+    *async_https.OPS,
     https_tools.GET_OP,
     https_tools.POST_OP,
 )
@@ -328,6 +330,12 @@ def validate_js_policy(
     parse_js_policy(policy_text, call_fields=call_fields, context_schema=context_schema)
 
 
+def _https_reply(response: dict[str, int | bytes]) -> bytes:
+    status, body = response["status"], response["body"]
+    assert isinstance(status, int) and isinstance(body, bytes)
+    return json.dumps([status, body.hex()]).encode("ascii")
+
+
 def _serve(
     stdin: BinaryIO,
     stdout: BinaryIO,
@@ -335,7 +343,7 @@ def _serve(
     *,
     private_json: bool = False,
     private_session: bool = False,
-    tasks: TaskScope[tuple[str, ...]] | None = None,
+    tasks: TaskScope | None = None,
 ) -> int:
     deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
 
@@ -411,9 +419,9 @@ def _serve(
                 keys.add("fallback")
             elif op in {dns_tools.LOOKUP_OP, async_dns.BEGIN_OP}:
                 keys.add("timeout")
-            elif op in {https_tools.GET_OP, https_tools.POST_OP}:
+            elif op in {https_tools.GET_OP, https_tools.POST_OP, *async_https.BEGIN_OPS}:
                 keys.update({"peer", "timeout", "limit"})
-                if op == https_tools.POST_OP:
+                if op in {https_tools.POST_OP, async_https.BEGIN_POST_OP}:
                     keys.update({"hex", "media_type"})
             elif op == "write-file":
                 keys.add("text")
@@ -533,22 +541,25 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = dns_tools.MODULE if op == dns_tools.LOOKUP_OP else async_dns.MODULE
             action, target = "network", dns_tools.TARGET_PREFIX + dns_name
-        elif op in {async_dns.JOIN_OP, async_dns.CANCEL_OP}:
+        elif op in {async_dns.JOIN_OP, async_dns.CANCEL_OP, async_https.JOIN_OP, async_https.CANCEL_OP}:
             if tasks is None:
-                raise ValueError("DNS tasks require a verified Node session")
+                raise ValueError("Tasks require a verified Node session")
+            task_module = async_dns if op in async_dns.OPS else async_https
             ticket = request["value"]
             if type(ticket) is not str:
-                raise ValueError("Invalid DNS task ticket")
+                raise ValueError("Invalid task ticket")
             try:
-                target = tasks.target(ticket, subject=authority)
+                target = tasks.target(task_module.KIND, ticket, subject=authority)
             except ValueError as error:
                 print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
-            operation_module = async_dns.MODULE
+            operation_module = task_module.MODULE
             action = "network"
-        elif op in {https_tools.GET_OP, https_tools.POST_OP}:
+        elif op in {https_tools.GET_OP, https_tools.POST_OP, *async_https.BEGIN_OPS}:
+            if op in async_https.BEGIN_OPS and tasks is None:
+                raise ValueError("HTTPS tasks require a verified Node session")
             try:
-                if op == https_tools.POST_OP:
+                if op in {https_tools.POST_OP, async_https.BEGIN_POST_OP}:
                     https_request = https_tools.prepare_post(
                         request["value"], request["peer"], https_tools.decode_upload(request["hex"]),
                         request["media_type"], request["timeout"], request["limit"],
@@ -560,7 +571,7 @@ def _serve(
             except ValueError as error:
                 print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
-            operation_module = https_tools.MODULE
+            operation_module = async_https.MODULE if op in async_https.BEGIN_OPS else https_tools.MODULE
             action, target = "network", https_request.policy_target
         elif op in _DATA_IMPORTS:
             action, target = "import", _DATA_IMPORTS[op]
@@ -644,11 +655,11 @@ def _serve(
         print("Invalid governed Node broker setup", file=stderr)
         return 1
 
-    if op == async_dns.CANCEL_OP:
+    if op in {async_dns.CANCEL_OP, async_https.CANCEL_OP}:
         assert tasks is not None
         if expired():
             return 124
-        tasks.cancel(ticket, subject=authority)
+        tasks.cancel(task_module.KIND, ticket, subject=authority)
         if expired():
             return 124
         stdout.write(b"true")
@@ -846,18 +857,50 @@ def _serve(
             except (TypeError, ValueError) as error:
                 print(f"Casing operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
-        elif op in {async_dns.BEGIN_OP, async_dns.JOIN_OP}:
+        elif op in {async_dns.BEGIN_OP, *async_https.BEGIN_OPS}:
             assert tasks is not None
             try:
                 if op == async_dns.BEGIN_OP:
-                    response = async_dns.start(tasks, dns_name, dns_timeout, subject=authority)
-                    output = json.dumps(response).encode("ascii")
+                    task_ticket = async_dns.start(tasks, dns_name, dns_timeout, subject=authority)
                 else:
-                    output = json_value_reply(list(tasks.join(ticket, data_checkpoint, subject=authority)))
+                    task_ticket = async_https.start(tasks, https_request, subject=authority)
+                output = json.dumps(task_ticket).encode("ascii")
+            except TaskCancelled:
+                return 124
+            except (OSError, ValueError) as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in {async_dns.JOIN_OP, async_https.JOIN_OP}:
+            assert tasks is not None
+            assert operation_module is not None
+
+            def authorize_delivery() -> None:
+                broker.require("import", operation_module)
+                broker.require(action, target)
+
+            try:
+                if op == async_dns.JOIN_OP:
+                    addresses = tasks.join(
+                        async_dns.KIND, ticket, data_checkpoint, subject=authority,
+                        authorize_delivery=authorize_delivery,
+                    )
+                    output = json_value_reply(list(addresses))
+                else:
+                    https_response = tasks.join(
+                        async_https.KIND, ticket, data_checkpoint, subject=authority,
+                        authorize_delivery=authorize_delivery,
+                    )
+                    output = _https_reply(https_response)
             except (_DataDeadline, TaskCancelled):
                 return 124
-            except TimeoutError:
-                print("DNS lookup timed out", file=stderr)
+            except CapabilityDenied as denial:
+                print(
+                    f"Governance denied: {denial.action} {denial.target} ({denial.decision.verdict.value})",
+                    file=stderr,
+                )
+                return 2
+            except TimeoutError as error:
+                print("DNS lookup timed out" if op == async_dns.JOIN_OP else str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
             except (OSError, ValueError) as error:
                 print(str(error), file=stderr)
@@ -878,9 +921,7 @@ def _serve(
         elif op in {https_tools.GET_OP, https_tools.POST_OP}:
             try:
                 reply = https_tools.dispatch_prepared(https_request, checkpoint=data_checkpoint)
-                status, body = reply["status"], reply["body"]
-                assert isinstance(status, int) and isinstance(body, bytes)
-                output = json.dumps([status, body.hex()]).encode("ascii")
+                output = _https_reply(reply)
             except _DataDeadline:
                 return 124
             except (OSError, ValueError) as error:
@@ -1098,7 +1139,7 @@ def main() -> int:
                 if deadline and monotonic_ns() >= deadline:
                     raise TaskCancelled("Task cancelled by Node deadline")
 
-            tasks: TaskScope[tuple[str, ...]] = TaskScope(check_background)
+            tasks = TaskScope(check_background)
             try:
                 return serve_session(
                     sys.stdin.buffer,

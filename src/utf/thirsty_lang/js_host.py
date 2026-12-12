@@ -12,14 +12,21 @@ from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
 from utf.thirsty_lang import (
+    async_dns as dns_tasks,
+)
+from utf.thirsty_lang import (
+    async_https as https_tasks,
+)
+from utf.thirsty_lang import (
     js_async_dns,
+    js_async_https,
     js_casing,
     js_dns,
     js_https,
+    js_tasks,
     js_timezone,
     js_url,
 )
-from utf.thirsty_lang.async_dns import TASK_TAG, supports_task_type
 from utf.thirsty_lang.execution import (
     FILE_INPUT_LIMIT_ERROR,
     FILE_OUTPUT_LIMIT_ERROR,
@@ -313,6 +320,22 @@ function __matchPayloadEnum(value, constructor, patterns, loc) {
 """
 _PAYLOAD_ENUM_EQUALITY = "  if (left.kind === 'enum_payload' || right.kind === 'enum_payload') return false;\n"
 
+_TASK_CONTRACT = f"""    if (expected[0] === 'Task') {{
+      const tag = __nominalValues.get(value)?.tag;
+      if ((tag !== '{dns_tasks.TASK_TAG}' && tag !== '{https_tasks.TASK_TAG}') ||
+          (expected[1] !== 'Any' && tag !== expected[1])) {{
+        throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
+      }}
+      return;
+    }}
+"""
+_TASK_NAME = f"""  if (kind === 'Task') {{
+    if (member === '{dns_tasks.TASK_TAG}') return 'Task[Tuple[String]]';
+    if (member === '{https_tasks.TASK_TAG}') return 'Task[Dict[String, Any]]';
+  }}
+"""
+
+
 _SCALARS = {"Any", "Int", "Float", "Decimal", "Bool", "String", "Bytes", "Void"}
 _CollectionContract = (
     tuple[str, "str | _CollectionContract"]
@@ -357,8 +380,12 @@ def collection_contract(
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
         if isinstance(descriptor, TaskType):
-            if supports_task_type(descriptor):
-                return ("Nominal", TASK_TAG)
+            if isinstance(descriptor.type_args[0], AnyType):
+                return ("Task", "Any")
+            if dns_tasks.supports_task_type(descriptor):
+                return ("Task", dns_tasks.TASK_TAG)
+            if https_tasks.supports_task_type(descriptor):
+                return ("Task", https_tasks.TASK_TAG)
             raise ValueError(unsupported)
         if isinstance(descriptor, UnfoldType):
             if not isinstance(descriptor.item_type, AnyType):
@@ -411,7 +438,6 @@ def collection_contract(
             "Decimal",
             ("Nominal", RANGE_TAG),
             ("Nominal", UNFOLD_TAG),
-            ("Nominal", TASK_TAG),
         )
     ):
         return contract
@@ -523,6 +549,8 @@ def host_prelude(
     urls: bool = False,
     dns: bool = False,
     async_dns: bool = False,
+    async_https: bool = False,
+    task_contracts: bool = False,
     https: bool = False,
     statistics: bool = False,
     callables: bool = False,
@@ -616,8 +644,15 @@ def host_prelude(
         .replace("/*__DNS_TYPES__*/", js_dns.REPLY_TYPES if dns else "")
         .replace("/*__ASYNC_DNS_REPLY__*/", js_async_dns.REPLY_OPS if async_dns else "")
         .replace("/*__ASYNC_DNS_TYPES__*/", js_async_dns.REPLY_TYPES if async_dns else "")
-        .replace("/*__ASYNC_DNS_DISPLAY__*/",
-                 f"  if (nominal.tag === '{TASK_TAG}') return 'Task()';\n" if async_dns else "")
+        .replace("/*__ASYNC_HTTPS_REPLY__*/", js_async_https.REPLY_OPS if async_https else "")
+        .replace("/*__ASYNC_HTTPS_TYPES__*/", js_async_https.REPLY_TYPES if async_https else "")
+        .replace(
+            "/*__TASK_DISPLAY__*/",
+            f"  if (nominal.tag === '{dns_tasks.TASK_TAG}' || nominal.tag === '{https_tasks.TASK_TAG}') return 'Task()';\n"
+            if async_dns or async_https else "",
+        )
+        .replace("/*__TASK_CONTRACT__*/", _TASK_CONTRACT if task_contracts else "")
+        .replace("/*__TASK_NAME__*/", _TASK_NAME if task_contracts else "")
         .replace("/*__HTTPS_REPLY__*/", js_https.REPLY_OPS if https else "")
         .replace("/*__HTTPS_TYPES__*/", js_https.REPLY_TYPES if https else "")
         .replace(
@@ -750,7 +785,9 @@ def host_prelude(
         + (js_timezone.RUNTIME if timezones else "")
         + (js_url.RUNTIME if urls else "")
         + (js_dns.RUNTIME if dns else "")
+        + (js_tasks.RUNTIME if async_dns or async_https else "")
         + (js_async_dns.RUNTIME if async_dns else "")
+        + (js_async_https.RUNTIME if async_https else "")
         + (js_https.RUNTIME if https else "")
         + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
@@ -1149,7 +1186,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1192,7 +1229,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
@@ -1260,7 +1297,7 @@ function __matches(value, type) {
 /*__TYPE_TEST_RUNTIME__*//*__CALLABLE_RUNTIME__*/function __contractName(contract) {
   if (!Array.isArray(contract)) return contract;
   const [kind, member] = contract;
-/*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
+/*__CALLABLE_NAME__*//*__POSITIONAL_TUPLE_NAME__*//*__TASK_NAME__*/  if (kind === 'Nominal') return member.split('@', 1)[0];
   if (kind === 'Result') return 'Result[' + __contractName(member) + ', ' + __contractName(contract[2]) + ']';
   const prefix = kind === 'Dict' ? 'Dict[String, ' : kind + '[';
   return prefix + __contractName(member) + ']';
@@ -1299,7 +1336,7 @@ function __bindValues(bindings, loc, mutate) {
       visit(result.payload, expected[result.ok ? 1 : 2], depth + 1);
       return;
     }
-/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*/    const list = expected[0] === 'Reservoir';
+/*__TUPLE_CONTRACT__*//*__POSITIONAL_TUPLE_BIND__*//*__UNFOLD_CONTRACT__*//*__CALLABLE_BIND__*//*__TASK_CONTRACT__*/    const list = expected[0] === 'Reservoir';
     if (list ? !Array.isArray(value) : !(value instanceof Map)) {
       throw new TypeError(loc + ': typed value requires ' + __contractName(expected));
     }
@@ -1368,7 +1405,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__ASYNC_DNS_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__TASK_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];

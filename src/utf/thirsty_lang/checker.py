@@ -85,6 +85,7 @@ from utf.thirsty_lang.ast import (
     comprehension_clauses,
 )
 from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
+from utf.thirsty_lang.async_https import MODULE as ASYNC_HTTPS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
@@ -2095,6 +2096,24 @@ class Checker:
                         DictType(StringType(), AnyType()),
                         required=3,
                     ),
+                },
+            )
+        elif stmt.module_path == ASYNC_HTTPS_MODULE:
+            response = DictType(StringType(), AnyType())
+            https_task = TaskType(response)
+            descriptor = ModuleType(
+                ASYNC_HTTPS_MODULE,
+                {
+                    "begin_get": FunctionType(
+                        [StringType(), StringType(), IntType(), IntType()], https_task, required=2
+                    ),
+                    "begin_post": FunctionType(
+                        [StringType(), StringType(), BytesType(), StringType(), IntType(), IntType()],
+                        https_task,
+                        required=3,
+                    ),
+                    "join": FunctionType([https_task], response),
+                    "cancel": FunctionType([https_task], BoolType(), effects=frozenset()),
                 },
             )
         elif stmt.module_path == DNS_MODULE:

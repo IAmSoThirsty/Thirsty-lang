@@ -5,6 +5,7 @@ import math
 import re
 
 from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
+from utf.thirsty_lang.async_https import MODULE as ASYNC_HTTPS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
@@ -47,6 +48,7 @@ NODE_MODULES = (
     URL_MODULE,
     DNS_MODULE,
     ASYNC_DNS_MODULE,
+    ASYNC_HTTPS_MODULE,
     HTTPS_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,

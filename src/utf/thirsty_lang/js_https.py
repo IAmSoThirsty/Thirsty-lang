@@ -12,7 +12,8 @@ from utf.thirsty_lang.https_tools import (
 )
 
 REPLY_OPS = f"op === '{GET_OP}' || op === '{POST_OP}' || "
-REPLY_TYPES = f"""      if (op === '{GET_OP}' || op === '{POST_OP}') {{
+def response_types(condition: str) -> str:
+    return f"""      if ({condition}) {{
         if (!Array.isArray(value) || value.length !== 2 || !Number.isInteger(value[0]) ||
             value[0] < 200 || value[0] > 599 || typeof value[1] !== 'string' ||
             value[1].length % 2 !== 0 || value[1].length > 2 * {MAX_BODY_BYTES} ||
@@ -23,17 +24,29 @@ REPLY_TYPES = f"""      if (op === '{GET_OP}' || op === '{POST_OP}') {{
         ]);
       }}
 """
-RUNTIME = f"""__stdlib.set('{MODULE}', () => new Map([
-  ['get', __stdlibFunction((url, peer, timeout = {DEFAULT_TIMEOUT_MS}n, limit = {MAX_BODY_BYTES}n) => {{
+REPLY_TYPES = response_types(f"op === '{GET_OP}' || op === '{POST_OP}'")
+
+
+def https_runtime(
+    module: str,
+    get: str,
+    post: str,
+    get_op: str,
+    post_op: str,
+    send: str = "__broker",
+    additional_exports: str = "",
+) -> str:
+    return f"""__stdlib.set('{module}', () => new Map([
+  ['{get}', __stdlibFunction((url, peer, timeout = {DEFAULT_TIMEOUT_MS}n, limit = {MAX_BODY_BYTES}n) => {{
     if (__pure) throw new Error('HTTPS requests are not allowed in a pure module');
     if (typeof url !== 'string' || typeof peer !== 'string' ||
         typeof timeout !== 'bigint' || timeout < 1n || timeout > {MAX_TIMEOUT_MS}n ||
         typeof limit !== 'bigint' || limit < 0n || limit > {MAX_BODY_BYTES}n) {{
       throw new TypeError('Expected an HTTPS URL, numeric peer and bounded Int limits');
     }}
-    return __broker('{GET_OP}', {{value: url, peer, timeout: Number(timeout), limit: Number(limit)}});
+    return {send}('{get_op}', {{value: url, peer, timeout: Number(timeout), limit: Number(limit)}});
   }}, 2, 4)],
-  ['post', __stdlibFunction((url, peer, body, media = '{DEFAULT_MEDIA_TYPE}', timeout = {DEFAULT_TIMEOUT_MS}n, limit = {MAX_BODY_BYTES}n) => {{
+  ['{post}', __stdlibFunction((url, peer, body, media = '{DEFAULT_MEDIA_TYPE}', timeout = {DEFAULT_TIMEOUT_MS}n, limit = {MAX_BODY_BYTES}n) => {{
     if (__pure) throw new Error('HTTPS requests are not allowed in a pure module');
     const record = __immutableSequences.get(body);
     if (record?.kind !== 'bytes' || record.items.length > {MAX_UPLOAD_BYTES}) {{
@@ -50,10 +63,13 @@ RUNTIME = f"""__stdlib.set('{MODULE}', () => new Map([
       if ((index & 255) === 0) __step('HTTPS POST body');
       buffer[index] = Number(record.items[index]);
     }}
-    return __broker('{POST_OP}', {{
+    return {send}('{post_op}', {{
       value: url, peer, hex: buffer.toString('hex'), media_type: media,
       timeout: Number(timeout), limit: Number(limit),
     }});
   }}, 3, 6)],
-]));
+{additional_exports}]));
 """
+
+
+RUNTIME = https_runtime(MODULE, "get", "post", GET_OP, POST_OP)

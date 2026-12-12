@@ -20,6 +20,7 @@ MODULE = "thirst::https"
 GET_OP = "https-get"
 POST_OP = "https-post"
 TARGET_PREFIX = f"{MODULE}.get:"
+POST_TARGET_PREFIX = f"{MODULE}.post:"
 DEFAULT_TIMEOUT_MS = 5000
 MAX_TIMEOUT_MS = 15000
 MAX_BODY_BYTES = 1024 * 1024

@@ -5,8 +5,8 @@ from dataclasses import dataclass
 from functools import partial
 
 from utf.thirsty_lang import dns_tools
-from utf.thirsty_lang.execution import active_dns_tasks, checkpoint_execution
-from utf.thirsty_lang.task_scope import TaskScope
+from utf.thirsty_lang.execution import active_tasks, checkpoint_execution
+from utf.thirsty_lang.task_scope import TaskKind, TaskScope
 from utf.thirsty_lang.typesys import (
     AnyType,
     PositionalTupleType,
@@ -17,6 +17,7 @@ from utf.thirsty_lang.typesys import (
 
 MODULE = "thirst::async_dns"
 TASK_TAG = "AsyncDnsTask@stdlib"
+KIND = TaskKind[tuple[str, ...]]()
 BEGIN_OP = "async-dns-begin"
 JOIN_OP = "async-dns-join"
 CANCEL_OP = "async-dns-cancel"
@@ -25,7 +26,7 @@ OPS = (BEGIN_OP, JOIN_OP, CANCEL_OP)
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
 class DnsTask:
-    _scope: TaskScope[tuple[str, ...]]
+    _scope: TaskScope
     _ticket: str
     _redeem: Callable[[], tuple[str, ...]]
 
@@ -49,7 +50,7 @@ def _resolve(
 
 
 def start(
-    scope: TaskScope[tuple[str, ...]],
+    scope: TaskScope,
     name: str,
     timeout: int,
     *,
@@ -57,6 +58,7 @@ def start(
 ) -> str:
     """Start work after the host has admitted the absolute DNS target."""
     return scope.start(
+        KIND,
         dns_tools.TARGET_PREFIX + name,
         partial(_resolve, name, timeout),
         subject=subject,
@@ -74,13 +76,16 @@ def begin(
     timeout = dns_tools.checked_timeout(timeout_ms)
     target = dns_tools.TARGET_PREFIX + name
     authorize(target)
-    scope = active_dns_tasks()
+    scope = active_tasks()
     ticket = start(scope, name, timeout)
 
     def redeem() -> tuple[str, ...]:
-        scope.target(ticket)
+        scope.target(KIND, ticket)
         authorize(target)
-        return scope.join(ticket, checkpoint_execution)
+        return scope.join(
+            KIND, ticket, checkpoint_execution,
+            authorize_delivery=partial(authorize, target),
+        )
 
     return DnsTask(scope, ticket, bind(redeem))
 
@@ -88,7 +93,7 @@ def begin(
 def _require_task(value: object) -> DnsTask:
     if type(value) is not DnsTask:
         raise TypeError("Expected an asynchronous DNS Task")
-    if value._scope is not active_dns_tasks():
+    if value._scope is not active_tasks():
         raise ValueError("Task is not active in this run")
     return value
 
@@ -99,7 +104,7 @@ def join(value: object) -> tuple[str, ...]:
 
 def cancel(value: object) -> bool:
     task = _require_task(value)
-    return task._scope.cancel(task._ticket)
+    return task._scope.cancel(KIND, task._ticket)
 
 
 def exports() -> dict:
