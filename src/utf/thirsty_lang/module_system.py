@@ -34,6 +34,7 @@ from utf.thirsty_lang import (
 )
 from utf.thirsty_lang.execution import charge_network, checkpoint_execution
 from utf.thirsty_lang.file_lines import read_lines
+from utf.thirsty_lang.governed_values import is_registered_enum_member
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
@@ -1003,7 +1004,7 @@ def _visit_collection_key(
                 child, depth + 1, remaining, native=native
             )
         return remaining
-    if native:
+    if native or is_registered_enum_member(value):
         return remaining
     raise TypeError("Collection keys and set members must be immutable guest values")
 

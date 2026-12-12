@@ -141,6 +141,20 @@ keys and values together, then enforces both constraints on later writes
 through every alias. A Boolean cannot replace an integer key in a
 `Dict[Int, T]`, even where the two keys would compare equal.
 
+```thirsty
+import "thirst::collections" as c
+enum State { Idle, Busy }
+drink work: Dict[State, Int] = {State.Idle: 1, State.Busy: 2}
+pour work[State("Idle")]
+pour c.unique([State.Busy, State.Idle, State.Busy])
+```
+
+This prints `1` and `[State.Busy, State.Idle]`. Both `State("Idle")` and
+`State.Idle` select the same member. A different declaration named `State`
+has its own members, even if they print the same way. A string such as
+`"State.Idle"` is a separate key. Both hosts print nested enum values as
+`State.Idle`.
+
 JSON objects, including `json.get` and `json.set` key arguments, require
 strings. A dictionary with non-string keys cannot enter the current
 governed call context. Convert keys explicitly and handle collisions before
@@ -964,14 +978,16 @@ children of a shallow copy retain any writable type restrictions.
 
 Portable dictionary keys, `group_by` results used as keys, `set` members and
 `unique` inputs accept `none`, booleans, integers, finite floats, strings,
-bytes, and tuples or ordered sets of these values. Tuples compare by position,
-bytes by content, and sets by membership regardless of insertion order.
+bytes, enum values, and tuples or ordered sets of these values. Tuples
+compare by position, bytes by content, enums by identity and sets by
+membership regardless of insertion order.
 For example, `c.unique([c.tuple([true]), c.tuple([1])])` keeps the first
 tuple. A tuple containing a list or dictionary is invalid as a member.
 
 Each key or member can contain up to 100,000 values including the root at depth
 zero. Nesting can reach depth 64. A shared child counts each time it occurs.
-Bytes and strings each count as a single value. Checking a bytes key charges
+Bytes, strings and enum members each count as a single value. Collection
+lookups never traverse an enum payload. Checking a bytes key charges
 one execution step per started block of 256 bytes. These limits also apply to
 keys validated by the reference collection library. Exceeding either limit
 raises a recoverable error. Exhausting the host step budget stops execution.
@@ -1118,9 +1134,8 @@ The completed dictionary preserves insertion order. It becomes available
 to the caller when construction succeeds.
 
 Both hosts use the ordinary dictionary key rules, including the collision
-between `1` and `true`. The reference host additionally supports native
-hashable keys such as enum values. Filters, binding
-scope, effect admission and execution budgets work as in reservoir
+between `1` and `true`. Both accept plain and payload enum keys. Filters,
+binding scope, effect admission and execution budgets work as in reservoir
 comprehensions.
 
 ## Chaining comprehension clauses
@@ -1662,6 +1677,12 @@ checks every explicit binding list before running the selected case. Payload
 slots are immutable, while nested collections retain their declared write
 contracts. Values have identity equality. Compare their destructured fields to
 compare their contents.
+
+Keep the original value or an alias when you use a payload as a key.
+Two calls to `Outcome.Ready(4, "packed")` create distinct keys even though
+both display as `Outcome.Ready`. Mutating a list held in a payload preserves
+the key. A variant without fields, such as `Outcome.Waiting`, always
+selects the same member of its declaration.
 
 The governed context records the variant, ordered field names, and named
 `fields` values, with the enum's nominal declaration identity. A policy can

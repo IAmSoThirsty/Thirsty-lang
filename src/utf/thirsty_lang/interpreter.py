@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, cast
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
@@ -108,7 +108,7 @@ from utf.thirsty_lang.effect_bounds import (
     checked_effects,
     intersect_effects,
 )
-from utf.thirsty_lang.enum_values import EnumLayout, EnumValue
+from utf.thirsty_lang.enum_values import EnumLayout, EnumValue, GuestEnum
 from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
@@ -1163,7 +1163,11 @@ class Interpreter:
                 raise TypeError(f"duplicate variant in enum '{stmt.name}'")
             if stmt.payloads:
                 return self._execute_payload_enum(stmt)
-            enum_type = Enum(stmt.name, {variant: variant for variant in stmt.variants})  # type: ignore[misc]
+            # Here Enum's functional API creates a class, not a member lookup.
+            declare = cast(Callable[[str, dict[str, str]], type[GuestEnum]], GuestEnum)
+            enum_type = declare(
+                stmt.name, {variant: variant for variant in stmt.variants}
+            )
             native_identity = self._restrictions.native_values.register(
                 enum_type, "enum", stmt.name
             )

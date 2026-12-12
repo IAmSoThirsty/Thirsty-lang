@@ -436,9 +436,10 @@ updates and a policy restricted to two imports and console I/O. The reference
 and governed Node hosts expose the same 26 collection functions. Both support
 structural set membership for bytes, tuples and nested ordered sets with
 bounded traversal. Dictionary literals, comprehensions, updates and grouping
-now support the same portable immutable keys. Both hosts enforce key and
-value annotations through aliases. JSON and governed call projections
-continue to require string keys.
+now support the same portable immutable keys. Plain and payload enum
+values retain identity in dictionaries, tuples, sets and duplicate removal.
+Both hosts enforce key and value annotations through aliases. JSON and
+governed call projections continue to require string keys.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|

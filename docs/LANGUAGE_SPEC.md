@@ -279,7 +279,12 @@ Declared enum/struct identity is preserved through nested generic arguments,
 including forward function signatures and recursive struct fields. A same-named
 declaration in another scope is a different type. Known dictionary index types
 must match their key annotation for reads and writes, with existing Int-to-Float
-widening. Dynamic `Any` retains runtime/native-key behavior. An annotation is
+widening. A `Dict` key may be an enum or a tuple containing enum members.
+A fieldless variant is a singleton within its declaration. Each construction
+of a variant with fields produces a distinct key. Payload field contents
+do not participate in key comparison. JSON and governed call dictionaries
+still require string keys.
+Dynamic `Any` retains runtime/native-key behavior. An annotation is
 retained for later assignment checks even without an initializer. A delayed
 typed binding begins as `none` in the Core runtime. The checker requires a
 definite assignment before a typed read.

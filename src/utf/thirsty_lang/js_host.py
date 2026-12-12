@@ -86,11 +86,15 @@ from utf.thirsty_lang.package_manager import content_integrity, runtime_integrit
 from utf.thirsty_lang.source_diagnostics import DebugSite
 from utf.thirsty_lang.typesys import (
     AnyType,
+    BoolType,
+    BytesType,
     DictType,
     EnumType,
+    FloatType,
     FountainType,
     FunctionType,
     InterfaceType,
+    IntType,
     PositionalTupleType,
     QuenchedType,
     RangeType,
@@ -103,6 +107,7 @@ from utf.thirsty_lang.typesys import (
     Type,
     UnfoldType,
     UnknownTypeName,
+    VoidType,
     type_from_name,
 )
 
@@ -370,19 +375,20 @@ def collection_contract(
             return type_from_name(canonical)
         return None
 
-    def portable_key(contract: _CollectionContract | str) -> bool:
-        if isinstance(contract, str):
-            return contract in {
-                "Any",
-                "Bool",
-                "Int",
-                "Float",
-                "String",
-                "Bytes",
-                "Void",
-            }
-        return contract[0] in {"Tuple", "TupleShape"} and all(
-            portable_key(element) for element in contract[1:]
+    def portable_key(descriptor: Type) -> bool:
+        # Check before lowering. A nominal tag alone cannot distinguish an
+        # enum from a mutable struct, interface or fountain.
+        if isinstance(descriptor, TupleType):
+            return all(portable_key(item) for item in descriptor.type_args)
+        return type(descriptor) in (
+            AnyType,
+            BoolType,
+            BytesType,
+            EnumType,
+            FloatType,
+            IntType,
+            StringType,
+            VoidType,
         )
 
     def encode(descriptor: Type) -> _CollectionContract | str:
@@ -430,10 +436,9 @@ def collection_contract(
             value = encode(descriptor.value_type)
             if isinstance(descriptor.key_type, StringType):
                 return ("Dict", value)
-            key = encode(descriptor.key_type)
-            if not portable_key(key):
+            if not portable_key(descriptor.key_type):
                 raise ValueError(unsupported)
-            return ("Dict", value, key)
+            return ("Dict", value, encode(descriptor.key_type))
         name = str(descriptor)
         if name in _SCALARS:
             return name

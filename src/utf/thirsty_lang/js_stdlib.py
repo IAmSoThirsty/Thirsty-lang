@@ -343,6 +343,10 @@ function __collectionKeys() {
     if (typeof value === 'number' && Number.isFinite(value)) {
       return intern(atoms, Number.isInteger(value) ? BigInt(value) : value);
     }
+    // Plain variants are singletons. Each payload construction has its own
+    // identity, even when its fields alias the same mutable guest values.
+    const nominal = __nominalValues.get(value);
+    if (nominal?.kind === 'enum' || nominal?.kind === 'enum_payload') return intern(atoms, value);
     const sequence = __immutableSequences.get(value);
     if (sequence?.kind === 'bytes') {
       const bytes = Buffer.alloc(sequence.items.length);
