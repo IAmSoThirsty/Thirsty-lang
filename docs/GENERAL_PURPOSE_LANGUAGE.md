@@ -1099,6 +1099,36 @@ restrictions. Joining checks again immediately before releasing the outcome.
 `cancel(task)` retires the task using the holder's active handle and
 requires no network grant.
 
+### Waiting on a group
+
+`wait_any(timeout_ms, first[, second, third, fourth])` returns the
+zero-based index of a completed task. It accepts one to four distinct,
+active tasks and a timeout from 0 to 15000 milliseconds. A timeout of 0
+checks the current group once. A return value of `-1` means the wait
+expired. If several tasks are already complete in a check, the first one
+in the argument order wins. Failed tasks count as complete, and joining
+the selected task is where the result or error is delivered.
+
+```thirsty
+import "thirst::async_dns" as dns
+import "thirst::tasks" as tasks
+
+drink pending = [dns.begin("localhost"), dns.begin("localhost")]
+drink selected = tasks.wait_any(5000, pending[0], pending[1])
+thirsty (selected >= 0) {
+    drink addresses = tasks.join(pending[selected])
+    pour length(addresses) > 0
+    tasks.cancel(pending[1 - selected])
+}
+```
+
+The same grants as the preceding example apply. A group may mix DNS and
+HTTPS tasks. Before the wait and again before revealing the index or
+timeout, the host checks each candidate's original network target under
+its creator's restrictions and the current caller's restrictions. The
+wait leaves all tasks available for later joins or cancellation and
+honors the run's execution limits.
+
 ## Asynchronous HTTPS tasks
 
 Use `thirst::async_https` to start a certificate-verified GET or POST against

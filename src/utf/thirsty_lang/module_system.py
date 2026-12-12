@@ -91,7 +91,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
     async_dns.MODULE: {"begin": "network", "join": "network"},
     async_https.MODULE: {"begin_get": "network", "begin_post": "network", "join": "network"},
     https_tools.MODULE: {"get": "network", "post": "network"},
-    task_operations.MODULE: {"join": "network", "ready": "network"},
+    task_operations.MODULE: {"join": "network", "ready": "network", "wait_any": "network"},
     "thirst::http": {
         "get": "network",
         "post": "network",

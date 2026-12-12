@@ -2,7 +2,8 @@
 
 from utf.thirsty_lang.async_dns import TASK_TAG as DNS_TAG
 from utf.thirsty_lang.async_https import TASK_TAG as HTTPS_TAG
-from utf.thirsty_lang.task_operations import MODULE, READY_OP
+from utf.thirsty_lang.task_operations import MODULE, READY_OP, WAIT_ANY_OP
+from utf.thirsty_lang.task_scope import MAX_PENDING_TASKS, MAX_WAIT_MS
 
 
 def ticket_types(begin: str, cancel: str) -> str:
@@ -26,7 +27,7 @@ function __makeTask(ticket, tag, joinOp, cancelOp) {
     if (__pure) throw new Error('Network tasks are not allowed in a pure module');
     return __broker(joinOp, {value: ticket});
   });
-/*__TASK_READY_CAPTURE__*/  __taskHandles.set(handle, {ticket, tag, join, cancelOp/*__TASK_READY_MEMBER__*/});
+/*__TASK_READY_CAPTURE__*/  __taskHandles.set(handle, {ticket, tag, join, cancelOp/*__TASK_OBSERVATION_MEMBERS__*/});
   __nominalValues.set(handle, {name: 'Task', tag});
   return handle;
 }
@@ -40,23 +41,34 @@ function __requireTask(value, tag) {
 
 
 
-_READY_CAPTURE = f"""  const ready = __captureMode(() => {{
+_OBSERVATION_CAPTURE = f"""  const ready = __captureMode(() => {{
     if (__pure) throw new Error('Network tasks are not allowed in a pure module');
     return __broker('{READY_OP}', {{value: ticket, kind: tag}});
+  }});
+  const waitEntry = __captureMode(() => {{
+    if (__pure) throw new Error('Network tasks are not allowed in a pure module');
+    const effects = __effectBound === null ? null : Array.from(__effectBound, effect => JSON.parse(effect));
+    return {{ticket, kind: tag, effects}};
   }});
 """
 
 
 def task_runtime(operations: bool) -> str:
-    return RUNTIME.replace("/*__TASK_READY_CAPTURE__*/", _READY_CAPTURE if operations else "").replace(
-        "/*__TASK_READY_MEMBER__*/", ", ready" if operations else "",
+    return RUNTIME.replace("/*__TASK_READY_CAPTURE__*/", _OBSERVATION_CAPTURE if operations else "").replace(
+        "/*__TASK_OBSERVATION_MEMBERS__*/", ", ready, waitEntry" if operations else "",
     )
 
 
-REPLY_OPS = f"op === '{READY_OP}' || "
+REPLY_OPS = f"op === '{READY_OP}' || op === '{WAIT_ANY_OP}' || "
 REPLY_TYPES = f"""      if (op === '{READY_OP}') {{
         if (typeof value !== 'boolean') throw new Error('Invalid task readiness reply');
         return value;
+      }}
+      if (op === '{WAIT_ANY_OP}') {{
+        if (!Number.isInteger(value) || value < -1 || value >= {MAX_PENDING_TASKS}) {{
+          throw new Error('Invalid task wait reply');
+        }}
+        return BigInt(value);
       }}
 """
 _JOIN_SIGNATURE = "@stdlib/task-join"
@@ -81,6 +93,17 @@ const __taskJoin = __stdlibFunction(value => __call(__requireTask(value).join, [
 {signature}__stdlib.set('{MODULE}', () => new Map([
   ['join', __taskJoin],
   ['ready', __stdlibFunction(value => __call(__requireTask(value).ready, [], 'Task readiness'), 1)],
+  ['wait_any', __stdlibFunction((timeout, ...values) => {{
+    if (typeof timeout !== 'bigint' || timeout < 0n || timeout > {MAX_WAIT_MS}n) {{
+      throw new RangeError('Task wait timeout must be an Int from 0 to {MAX_WAIT_MS} milliseconds');
+    }}
+    const handles = values.map(value => __requireTask(value));
+    if (new Set(handles).size !== handles.length) throw new Error('Task wait requires distinct handles');
+    const entries = handles.map(task => __call(task.waitEntry, [], 'Task wait restrictions'));
+    const selected = __broker('{WAIT_ANY_OP}', {{value: entries, timeout_ms: Number(timeout)}});
+    if (selected >= BigInt(entries.length)) __failTerminal('Invalid task wait reply');
+    return selected;
+  }}, 2, {MAX_PENDING_TASKS + 1})],
   ['cancel', __stdlibFunction(value => {{
     const task = __requireTask(value);
     return __broker(task.cancelOp, {{value: task.ticket}});

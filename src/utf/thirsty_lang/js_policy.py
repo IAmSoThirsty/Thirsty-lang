@@ -15,6 +15,7 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 from time import monotonic_ns
@@ -50,7 +51,7 @@ from utf.thirsty_lang.crypto_tools import (
     UUID_TARGET,
     checked_random_size,
 )
-from utf.thirsty_lang.effect_bounds import checked_effects
+from utf.thirsty_lang.effect_bounds import EffectBound, checked_effects
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
     REMOVE_TARGET_PREFIX,
@@ -125,7 +126,12 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationOutcomeUnavailable,
     require_unprotected_audit_destination,
 )
-from utf.thirsty_lang.task_scope import TaskCancelled, TaskScope
+from utf.thirsty_lang.task_scope import (
+    MAX_PENDING_TASKS,
+    TaskCancelled,
+    TaskScope,
+    checked_wait_ms,
+)
 from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
@@ -202,12 +208,45 @@ _PRIVATE_OPS = (
     *async_dns.OPS,
     *async_https.OPS,
     task_operations.READY_OP,
+    task_operations.WAIT_ANY_OP,
     https_tools.GET_OP,
     https_tools.POST_OP,
 )
 
 
 _TASK_MODULES = {async_dns.TASK_TAG: async_dns, async_https.TASK_TAG: async_https}
+
+
+@dataclass(frozen=True, slots=True)
+class _TaskObservation:
+    handle: tuple[object, str]
+    module: str
+    target: str
+    effects: EffectBound | None
+
+
+def _task_observations(
+    scope: TaskScope, value: object, authority: str,
+) -> tuple[_TaskObservation, ...]:
+    if type(value) is not list or not 1 <= len(value) <= MAX_PENDING_TASKS:
+        raise ValueError(f"Expected one to {MAX_PENDING_TASKS} Tasks")
+    observations: list[_TaskObservation] = []
+    seen: set[str] = set()
+    for entry in value:
+        if type(entry) is not dict or set(entry) != {"ticket", "kind", "effects"}:
+            raise ValueError("Invalid task wait entry")
+        kind, ticket = entry["kind"], entry["ticket"]
+        if type(kind) is not str or kind not in _TASK_MODULES or type(ticket) is not str:
+            raise ValueError("Invalid task wait handle")
+        if ticket in seen:
+            raise ValueError("Task wait requires distinct handles")
+        seen.add(ticket)
+        task_module = _TASK_MODULES[kind]
+        target = scope.target(task_module.KIND, ticket, subject=authority)
+        observations.append(_TaskObservation(
+            (task_module.KIND, ticket), task_module.MODULE, target, checked_effects(entry["effects"]),
+        ))
+    return tuple(observations)
 
 
 class _OutputDeadline(TimeoutError):
@@ -430,6 +469,8 @@ def _serve(
                     keys.update({"hex", "media_type"})
             elif op == task_operations.READY_OP:
                 keys.add("kind")
+            elif op == task_operations.WAIT_ANY_OP:
+                keys.add("timeout_ms")
             elif op == "write-file":
                 keys.add("text")
             elif op == "write-bytes":
@@ -571,6 +612,16 @@ def _serve(
                 return GUEST_OPERATION_FAILED
             operation_module = task_module.MODULE
             action = "network"
+        elif op == task_operations.WAIT_ANY_OP:
+            if not private_session or tasks is None:
+                raise ValueError("Task wait requires a verified Node session")
+            try:
+                wait_ms = checked_wait_ms(request["timeout_ms"])
+                observations = _task_observations(tasks, request["value"], authority)
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            action = "network"
         elif op in {https_tools.GET_OP, https_tools.POST_OP, *async_https.BEGIN_OPS}:
             if op in async_https.BEGIN_OPS and tasks is None:
                 raise ValueError("HTTPS tasks require a verified Node session")
@@ -682,9 +733,21 @@ def _serve(
         stdout.flush()
         return 0
 
+    if op == task_operations.WAIT_ANY_OP:
+        for observation in observations:
+            effect = ("network", observation.target)
+            if (bound is not None and effect not in bound) or (
+                observation.effects is not None and effect not in observation.effects
+            ):
+                print(
+                    f"Governance denied: network {observation.target} (effect outside declared bound)",
+                    file=stderr,
+                )
+                return 2
+
     if (
         bound is not None
-        and op not in {"bind", "governed-call"}
+        and op not in {"bind", "governed-call", task_operations.WAIT_ANY_OP}
         and op not in _DATA_IMPORTS
         and (action, target) not in bound
     ):
@@ -778,6 +841,36 @@ def _serve(
             stdout.write(b"true")
             return 0
         try:
+            if op == task_operations.WAIT_ANY_OP:
+                assert tasks is not None
+                policy_binding = runtime.policy
+                policy_revision = runtime.policy_revision
+                audit_revision = runtime._audit_configuration_revision
+
+                def authorize_observation() -> None:
+                    for watched in observations:
+                        data_checkpoint()
+                        broker.require("import", watched.module)
+                        broker.require("network", watched.target)
+                    if (
+                        runtime.policy is not policy_binding
+                        or runtime.policy_revision != policy_revision
+                        or runtime._audit_configuration_revision != audit_revision
+                    ):
+                        raise PublicationIntentDenied(
+                            "task wait policy or audit configuration changed during authorization"
+                        )
+
+                try:
+                    selected = tasks.wait_any(
+                        tuple(item.handle for item in observations), wait_ms,
+                        data_checkpoint, authorize_observation, subject=authority,
+                    )
+                except (_DataDeadline, TaskCancelled):
+                    return 124
+                stdout.write(str(selected).encode("ascii"))
+                stdout.flush()
+                return 0
             if operation_module is not None:
                 broker.require("import", operation_module)
             if op == "remove-entry":

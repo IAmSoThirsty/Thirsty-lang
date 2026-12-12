@@ -1,22 +1,38 @@
 """Ownership and cooperative cancellation for bounded native-worker tasks."""
 
 from collections.abc import Callable
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from contextvars import Context
 from dataclasses import dataclass
 from functools import partial
 from secrets import token_hex
 from threading import Event
+from time import monotonic
 from typing import Generic, Protocol, TypeVar, cast
 
 MAX_PENDING_TASKS = 4
+MAX_WAIT_MS = 15_000
 T = TypeVar("T")
+
+
+def checked_wait_ms(value: object) -> int:
+    if type(value) is not int or not 0 <= value <= MAX_WAIT_MS:
+        raise ValueError(f"Task wait timeout must be an Int from 0 to {MAX_WAIT_MS} milliseconds")
+    return value
 
 
 class TaskBinder(Protocol):
     """Retain the creator's restrictions with a result-preserving callback."""
 
     def __call__(self, callback: Callable[[], T], /) -> Callable[[], T]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class TaskAuthorization:
+    """Checks retained from a successful task observation authorization."""
+
+    check_live: Callable[[], None]
+    check_bindings: Callable[[], None]
 
 
 class TaskCancelled(RuntimeError):
@@ -93,6 +109,46 @@ class TaskScope:
         """Observe completion without reading or consuming the worker result."""
         return self._get(kind, ticket, subject).future.done()
 
+    def wait_any(
+        self,
+        handles: tuple[tuple[object, str], ...],
+        timeout_ms: int,
+        checkpoint: Callable[[], None],
+        authorize_observation: Callable[[], None],
+        *,
+        subject: str | None = None,
+    ) -> int:
+        """Wait for an authorized completion and leave every task in the scope."""
+        timeout_ms = checked_wait_ms(timeout_ms)
+        if not 1 <= len(handles) <= MAX_PENDING_TASKS:
+            raise ValueError(f"Expected one to {MAX_PENDING_TASKS} Tasks")
+        if len({ticket for _, ticket in handles}) != len(handles):
+            raise ValueError("Task wait requires distinct handles")
+        futures = tuple(
+            self._get(kind, ticket, subject).future for kind, ticket in handles
+        )
+        checkpoint()
+        authorize_observation()
+        checkpoint()
+        end = monotonic() + timeout_ms / 1000
+        while True:
+            selected = next((i for i, future in enumerate(futures) if future.done()), -1)
+            remaining = end - monotonic()
+            if selected >= 0 or remaining <= 0:
+                break
+            done, _ = wait(
+                futures, timeout=min(0.05, remaining), return_when=FIRST_COMPLETED,
+            )
+            checkpoint()
+            if done:
+                selected = next(i for i, future in enumerate(futures) if future in done)
+                break
+            if monotonic() >= end:
+                break
+        authorize_observation()
+        checkpoint()
+        return selected
+
     def join(
         self,
         kind: TaskKind[T],
@@ -145,8 +201,9 @@ def bind_task_access(
     authorize: Callable[[str], None],
     bind: TaskBinder,
     checkpoint: Callable[[], None],
-) -> tuple[Callable[[], T], Callable[[], bool]]:
-    """Apply creator and live consumer restrictions to both disclosure paths."""
+    authorize_observation: Callable[[str], TaskAuthorization] | None = None,
+) -> tuple[Callable[[], T], Callable[[], bool], Callable[[], TaskAuthorization]]:
+    """Apply creator and live consumer restrictions to task observations."""
 
     def check_access() -> None:
         scope.target(kind, ticket)
@@ -163,4 +220,10 @@ def bind_task_access(
         checkpoint()
         return scope.ready(kind, ticket)
 
-    return bind(redeem), bind(ready)
+    def observe() -> TaskAuthorization:
+        scope.target(kind, ticket)
+        if authorize_observation is None:
+            raise ValueError("Task wait requires live authorization checks")
+        return authorize_observation(target)
+
+    return bind(redeem), bind(ready), bind(observe)

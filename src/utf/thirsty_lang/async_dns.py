@@ -7,6 +7,7 @@ from functools import partial
 from utf.thirsty_lang import dns_tools
 from utf.thirsty_lang.execution import active_tasks, checkpoint_execution
 from utf.thirsty_lang.task_scope import (
+    TaskAuthorization,
     TaskBinder,
     TaskKind,
     TaskScope,
@@ -35,6 +36,7 @@ class DnsTask:
     _ticket: str
     _redeem: Callable[[], tuple[str, ...]]
     _ready: Callable[[], bool]
+    _observe: Callable[[], TaskAuthorization]
 
     def __repr__(self) -> str:
         return "Task()"
@@ -77,6 +79,7 @@ def begin(
     *,
     authorize: Callable[[str], None],
     bind: TaskBinder,
+    authorize_observation: Callable[[str], TaskAuthorization] | None = None,
 ) -> DnsTask:
     name = dns_tools.canonical_name(host)
     timeout = dns_tools.checked_timeout(timeout_ms)
@@ -85,10 +88,11 @@ def begin(
     scope = active_tasks()
     ticket = start(scope, name, timeout)
 
-    redeem, ready = bind_task_access(
+    redeem, ready, observe = bind_task_access(
         scope, KIND, ticket, target, authorize, bind, checkpoint_execution,
+        authorize_observation,
     )
-    return DnsTask(scope, ticket, redeem, ready)
+    return DnsTask(scope, ticket, redeem, ready, observe)
 
 
 def _require_task(value: object) -> DnsTask:

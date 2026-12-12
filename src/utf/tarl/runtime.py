@@ -120,6 +120,7 @@ class TarlRuntime:
         launch_binding: LaunchBinding | None = None,
     ):
         self.policy = policy or TarlPolicy()
+        self._policy_revision = 0
         self.cache = LRUCache(maxsize=128)
         self.executor = ThreadPoolExecutor(max_workers=max_workers)
         self._hit_counts: dict = {}
@@ -550,9 +551,14 @@ class TarlRuntime:
         """
         return dict(self._throw_counts)
 
+    @property
+    def policy_revision(self) -> int:
+        return self._policy_revision
+
     def set_policy(self, new_policy: TarlPolicy):
         """Replace the active policy and reset the cache and hit counts."""
         self.policy = new_policy
+        self._policy_revision += 1
         if self._context_schema_origin == "derived":
             self._context_schema = None
             self._context_schema_origin = "none"

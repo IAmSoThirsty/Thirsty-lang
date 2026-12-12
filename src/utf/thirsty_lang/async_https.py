@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from utf.thirsty_lang import https_tools
 from utf.thirsty_lang.execution import active_tasks, checkpoint_execution
 from utf.thirsty_lang.task_scope import (
+    TaskAuthorization,
     TaskBinder,
     TaskKind,
     TaskScope,
@@ -32,6 +33,7 @@ class HttpsTask:
     _ticket: str
     _redeem: Callable[[], Response]
     _ready: Callable[[], bool]
+    _observe: Callable[[], TaskAuthorization]
 
     def __repr__(self) -> str:
         return "Task()"
@@ -64,16 +66,18 @@ def _begin(
     request: https_tools.HttpsRequest,
     authorize: Callable[[str], None],
     bind: TaskBinder,
+    authorize_observation: Callable[[str], TaskAuthorization] | None = None,
 ) -> HttpsTask:
     target = request.policy_target
     authorize(target)
     scope = active_tasks()
     ticket = start(scope, request)
 
-    redeem, ready = bind_task_access(
+    redeem, ready, observe = bind_task_access(
         scope, KIND, ticket, target, authorize, bind, checkpoint_execution,
+        authorize_observation,
     )
-    return HttpsTask(scope, ticket, redeem, ready)
+    return HttpsTask(scope, ticket, redeem, ready, observe)
 
 
 def begin_get(
@@ -84,8 +88,12 @@ def begin_get(
     *,
     authorize: Callable[[str], None],
     bind: TaskBinder,
+    authorize_observation: Callable[[str], TaskAuthorization] | None = None,
 ) -> HttpsTask:
-    return _begin(https_tools.prepare_get(url, peer, timeout_ms, max_bytes), authorize, bind)
+    return _begin(
+        https_tools.prepare_get(url, peer, timeout_ms, max_bytes),
+        authorize, bind, authorize_observation,
+    )
 
 
 def begin_post(
@@ -98,11 +106,13 @@ def begin_post(
     *,
     authorize: Callable[[str], None],
     bind: TaskBinder,
+    authorize_observation: Callable[[str], TaskAuthorization] | None = None,
 ) -> HttpsTask:
     return _begin(
         https_tools.prepare_post(url, peer, body, media_type, timeout_ms, max_bytes),
         authorize,
         bind,
+        authorize_observation,
     )
 
 

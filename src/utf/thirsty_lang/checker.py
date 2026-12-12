@@ -159,6 +159,7 @@ from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE
 from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.task_operations import MODULE as TASK_OPERATIONS_MODULE
+from utf.thirsty_lang.task_scope import MAX_PENDING_TASKS
 from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
 from utf.thirsty_lang.typesys import (
     MAX_POSITIONAL_TUPLE_ITEMS,
@@ -2234,6 +2235,9 @@ class Checker:
                 TASK_OPERATIONS_MODULE,
                 {
                     "join": TaskJoinType(),
+                    "wait_any": FunctionType(
+                        [IntType(), *[task] * MAX_PENDING_TASKS], IntType(), required=2,
+                    ),
                     "ready": FunctionType([task], BoolType()),
                     "cancel": FunctionType([task], BoolType(), effects=frozenset()),
                 },

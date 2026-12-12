@@ -153,6 +153,7 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationIntentDenied,
     require_unprotected_audit_destination,
 )
+from utf.thirsty_lang.task_scope import TaskAuthorization
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
     TYPE_NAME_MAP,
@@ -1469,6 +1470,7 @@ class Interpreter:
         source_integrity: str | None = None,
         publication_dispatch: PublicationDispatch | None = None,
         removal_audit: ExitStack | None = None,
+        authorization_checks: list[TaskAuthorization] | None = None,
     ) -> str | None:
         """Require all defining and calling policies before a mediated effect.
 
@@ -1525,6 +1527,34 @@ class Interpreter:
             (owner, owner._authorization_snapshot())
             for owner in (*owners, *(alias for alias, _ in aliases))
         ]
+        policy_bindings = (
+            tuple(
+                (runtime, runtime.policy, runtime.policy_revision, runtime._audit_configuration_revision)
+                for owner, _ in snapshots if isinstance(runtime := owner.tarl_runtime, TarlRuntime)
+            ) if authorization_checks is not None else ()
+        )
+
+        def check_live_controls() -> None:
+            for owner, snapshot in snapshots:
+                changed = owner._changed_authorization(snapshot, action, target)
+                violation = changed or owner._hardened_precheck(action, target)
+                if violation is not None:
+                    raise violation
+
+        def check_bindings() -> None:
+            for owner, snapshot in snapshots:
+                violation = owner._changed_authorization(snapshot, action, target)
+                if violation is not None:
+                    raise violation
+            for runtime, policy, revision, audit_revision in policy_bindings:
+                if (
+                    runtime.policy is not policy or runtime.policy_revision != revision
+                    or runtime._audit_configuration_revision != audit_revision
+                ):
+                    raise GovernanceViolation(
+                        f"{action} {target}", "policy or audit configuration changed during authorization",
+                    )
+
         guarded_path = (freeze_path or expected_canonical is not None) and any(
             owner.path_guard is not None for owner, _ in snapshots
         )
@@ -1580,21 +1610,11 @@ class Interpreter:
                 and prepare_guarded_path is not None
             ):
                 self._invoke(prepare_guarded_path, selected_path)
-            # Policy and preparation callbacks cannot revoke or replace an
-            # earlier binding and still release this authorization.
-            for owner, snapshot in snapshots:
-                changed = owner._changed_authorization(snapshot, action, target)
-                violation = changed or owner._hardened_precheck(action, target)
-                if violation is not None:
-                    raise violation
+            # Credential and clock checks may call trusted host code.
+            check_live_controls()
             if publication_dispatch is not None:
                 publication_dispatch.check_authorization_windows()
-            # Credential and clock checks may call trusted host code. Check
-            # every original binding after all such callbacks have returned.
-            for owner, snapshot in snapshots:
-                violation = owner._changed_authorization(snapshot, action, target)
-                if violation is not None:
-                    raise violation
+            check_bindings()
             if removal_audit is not None and selected_path is not None:
                 # Acquire shared runtime locks in a consistent order, after
                 # callback-capable authorization has finished.
@@ -1622,6 +1642,8 @@ class Interpreter:
             self._last_proof = denied.proof
             raise
         self._execution_domain.checkpoint()
+        if authorization_checks is not None:
+            authorization_checks.append(TaskAuthorization(check_live_controls, check_bindings))
         return selected_path if guarded_path or audited_removal else None
 
     def _gate_capability_local(
@@ -1788,7 +1810,15 @@ class Interpreter:
                     def authorize_request(target: str) -> None:
                         self._gate_capability(__action, target)
 
-                    return __fn(*args, authorize=authorize_request, bind=self._bind_callable)
+                    def authorize_observation(target: str) -> TaskAuthorization:
+                        checks: list[TaskAuthorization] = []
+                        self._gate_capability(__action, target, authorization_checks=checks)
+                        return checks[0]
+
+                    return __fn(
+                        *args, authorize=authorize_request, bind=self._bind_callable,
+                        authorize_observation=authorize_observation,
+                    )
                 if module_path == https_tools.MODULE:
                     if __name == "post":
                         request = https_tools.prepare_post(*args)
