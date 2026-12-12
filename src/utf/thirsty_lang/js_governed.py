@@ -256,6 +256,8 @@ const __governedScope = require('node:crypto').randomUUID().replace(/-/g, '');
 function __governedProjection(values) {
   let nodes = 0, utf8Bytes = 0, dotted = false;
   const active = new Set();
+  // Keep this local. The broker still receives only the sorted JSON value.
+  const seen = new Map(), layout = [];
 /*__GOVERNED_BINARY_STATE__*/  function node(depth) {
     if (++nodes > __governedMaxNodes || depth > __governedMaxDepth) {
       throw new RangeError('Governed projection exceeds depth or node budget');
@@ -284,14 +286,24 @@ function __governedProjection(values) {
     dotted ||= parts.length > 1;
     return encoded;
   }
-  function object(item, depth, generated = false) {
+  function object(item, depth, nativeKind = null, synthetic = false) {
+    const generated = nativeKind !== null;
     if (2 * item.size > __governedMaxNodes - nodes) {
       throw new RangeError('Governed object exceeds node budget');
     }
     const keys = [];
-    for (const key of item.keys()) keys.push([key, entryKey(key, depth, generated)]);
+    for (const key of item.keys()) {
+      keys.push([key, entryKey(key, depth, generated)]);
+      if (!generated && !synthetic) layout.push(key);
+    }
     keys.sort(([first], [second]) => first < second ? -1 : first > second ? 1 : 0);
-    return '{' + keys.map(([key, encoded]) => encoded + ':' + visit(item.get(key), depth + 1)).join(',') + '}';
+    return '{' + keys.map(([key, encoded]) => {
+      // Projection-only envelopes and tuple/enum backing stores are not
+      // guest collections. Their contents can still contain live aliases.
+      const wrapper = key === __governedMarker || nativeKind === 'tuple' ||
+        nativeKind === 'enum_payload';
+      return encoded + ':' + visit(item.get(key), depth + 1, wrapper);
+    }).join(',') + '}';
   }
   function native(kind, name, subject, depth, tag = null) {
     const metadata = new Map([['profile', __governedProfile], ['kind', kind], ['name', name]]);
@@ -299,9 +311,9 @@ function __governedProjection(values) {
       metadata.set('scope_id', __governedScope);
       metadata.set('declaration_id', tag);
     }
-    return object(new Map([[__governedMarker, metadata], ...subject]), depth, true);
+    return object(new Map([[__governedMarker, metadata], ...subject]), depth, kind);
   }
-  function visit(item, depth) {
+  function visit(item, depth, synthetic = false) {
     node(depth);
     if (item === null) return 'null';
     if (typeof item === 'boolean') return item ? 'true' : 'false';
@@ -321,13 +333,17 @@ function __governedProjection(values) {
     if (active.has(item)) throw new TypeError('Cyclic governed value');
     active.add(item);
     try {
+      if (!synthetic && (Array.isArray(item) || item instanceof Map)) {
+        if (!seen.has(item)) seen.set(item, seen.size);
+        layout.push(seen.get(item));
+      }
       if (Array.isArray(item)) {
         if (item.length > __governedMaxNodes - nodes) {
           throw new RangeError('Governed list exceeds node budget');
         }
         return '[' + item.map(value => visit(value, depth + 1)).join(',') + ']';
       }
-      if (item instanceof Map) return object(item, depth);
+      if (item instanceof Map) return object(item, depth, null, synthetic);
 /*__GOVERNED_BINARY_VALUE__*//*__GOVERNED_TUPLE_VALUE__*/      const result = __resultValues.get(item);
       if (result) {
         return native('result', 'Result', [
@@ -350,7 +366,7 @@ function __governedProjection(values) {
     }
   }
   const value = visit(values, 0);
-  return {value, dotted};
+  return {value, dotted, layout};
 }
 
 function __governedSnapshot(values, phase) {
@@ -363,7 +379,7 @@ function __governedSnapshot(values, phase) {
 }
 
 function __governedChecks(values, phase, checks) {
-  const {value, dotted} = __governedSnapshot(values, phase);
+  const {value, dotted, layout} = __governedSnapshot(values, phase);
   // Only this case needs TARL's equivalence/contradiction algorithm before
   // executing guest code. Simple projections have already checked key shape.
   if (dotted) __broker('validate-governed-context', {value});
@@ -376,7 +392,9 @@ function __governedChecks(values, phase, checks) {
       __failTerminal('Governance denied: ' + label + ' evaluation failed', 2);
     }
     if (!passed) __failTerminal('Governance denied: ' + label + ' failed', 2);
-    if (__governedSnapshot(values, phase).value !== value) {
+    const observed = __governedSnapshot(values, phase);
+    if (observed.value !== value || observed.layout.length !== layout.length ||
+        layout.some((entry, index) => observed.layout[index] !== entry)) {
       __failTerminal('Governance denied: governed ' + phase + ' context changed', 2);
     }
   }

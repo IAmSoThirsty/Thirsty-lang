@@ -422,8 +422,11 @@ evaluated-context checks. Projection and contracts at exit do not add a TARL
 exit-policy decision. An intermediate ALLOW does not certify final handoff.
 
 The [governed value context contract](GOVERNED_VALUE_CONTEXT.md) defines exact
-layouts and limitations. Checkpoints do not ensure atomicity, capture mutations
-restored between checks, or bind dictionary insertion order and alias identity.
+layouts and limitations. At each recheck, dictionary insertion order and
+the sharing pattern of reservoirs and dictionaries in the current phase
+must match its initial snapshot. Replacing a collection with an equal one
+that preserves these properties is allowed. This rule provides no guarantee
+of atomicity or detection of mutations restored between checks.
 Native identities are runtime-local; external native handoff verification,
 portable code/closure provenance, composite receipts, and a full argument/result
 namespace remain separate work. Prior body effects cannot be rolled back by

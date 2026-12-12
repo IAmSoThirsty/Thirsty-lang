@@ -555,8 +555,11 @@ and 4,096-bit integer magnitude.
 Generated metadata and repeated alias expansions count toward the budgets;
 the byte limit is not a complete encoded-JSON or whole-runtime memory limit.
 
-Snapshot checks do not establish atomic traversal, detect mutations restored
-between checkpoints, or bind dictionary insertion order and alias identity.
+On both hosts, a governed predicate that reorders dictionary keys or splits
+one shared reservoir into two equal copies prevents the handoff. A fresh
+equal collection may replace another if the key order and sharing pattern
+within the snapshot stay the same. These checks cannot detect changes
+restored between checkpoints or guarantee atomic traversal.
 Native tokens are local identity, not portable source provenance. External
 native adapters, composite call receipts, closure provenance, a full policy
 namespace, ownership controls, and global execution budgets remain open. Exit

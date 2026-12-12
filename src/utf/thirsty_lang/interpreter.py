@@ -543,6 +543,7 @@ class FountainInstance:
 
 
 if TYPE_CHECKING:
+    from utf.thirsty_lang.governed_values import GovernedCheckpoint
     from utf.thirsty_lang.source_debugger import SourceDebugger
 
 
@@ -3429,36 +3430,37 @@ class Interpreter:
         return False, reason, proof
 
     def _check_governed_context(
-        self, context, decl, phase, expected_hash, prior_proof=None
+        self, context, decl, phase, expected: "GovernedCheckpoint", prior_proof=None
     ):
-        """Recheck exact admitted JSON data after callback-capable checks."""
-        from utf.tarl.context import ContextResolutionError, prepare_context
+        """Check the admitted values, dictionary order and container sharing."""
+        from utf.tarl.context import ContextResolutionError
         from utf.thirsty_lang.governed_values import (
             GovernedValueError,
-            project_governed_context,
+            governed_checkpoint,
         )
 
         try:
-            observed_hash = prepare_context(
-                project_governed_context(context)
-            ).original_context_hash
+            observed = governed_checkpoint(context)
         except (ContextResolutionError, GovernedValueError) as exc:
             return self._governed_context_denial(
                 context,
                 decl,
                 phase,
                 str(exc),
-                expected_hash=expected_hash,
+                expected_hash=expected.context_hash,
                 prior_proof=prior_proof,
             )
-        if observed_hash != expected_hash:
+        if observed != expected:
+            reason = f"governed {phase} context changed during authorization"
+            if observed.context_hash == expected.context_hash:
+                reason += " (dictionary order or container sharing changed)"
             return self._governed_context_denial(
                 context,
                 decl,
                 phase,
-                f"governed {phase} context changed during authorization",
-                expected_hash=expected_hash,
-                observed_hash=observed_hash,
+                reason,
+                expected_hash=expected.context_hash,
+                observed_hash=observed.context_hash,
                 prior_proof=prior_proof,
             )
         return None
@@ -3486,10 +3488,10 @@ class Interpreter:
         ]
         name = decl.name if decl is not None else "<call>"
         try:
-            from utf.tarl.context import ContextResolutionError, prepare_context
+            from utf.tarl.context import ContextResolutionError
             from utf.thirsty_lang.governed_values import (
                 GovernedValueError,
-                project_governed_context,
+                governed_checkpoint,
             )
 
             if phase == "entry" and decl is not None and "result" in context:
@@ -3500,9 +3502,7 @@ class Interpreter:
                     "reserved governed parameter name 'result' conflicts with the exit result binding",
                 )
             try:
-                context_hash = prepare_context(
-                    project_governed_context(context)
-                ).original_context_hash
+                checkpoint = governed_checkpoint(context)
             except (ContextResolutionError, GovernedValueError) as exc:
                 return self._governed_context_denial(context, decl, phase, str(exc))
             allowed, reason, proof = self._enforce_governance_local(
@@ -3510,12 +3510,12 @@ class Interpreter:
                 decl,
                 phase,
                 enforce_mode_guard,
-                expected_context_hash=context_hash,
+                expected_checkpoint=checkpoint,
             )
             if not allowed:
                 return allowed, reason, proof
             context_denial = self._check_governed_context(
-                context, decl, phase, context_hash, proof
+                context, decl, phase, checkpoint, proof
             )
             if context_denial is not None:
                 return context_denial
@@ -3528,7 +3528,7 @@ class Interpreter:
                     "entry",
                     False,
                     check_contracts=False,
-                    expected_context_hash=context_hash,
+                    expected_checkpoint=checkpoint,
                 )
                 owner._last_proof = caller_proof
                 if caller_proof is not None:
@@ -3536,7 +3536,7 @@ class Interpreter:
                 if not allowed:
                     return False, reason, proof
                 context_denial = self._check_governed_context(
-                    context, decl, phase, context_hash, proof
+                    context, decl, phase, checkpoint, proof
                 )
                 if context_denial is not None:
                     return context_denial
@@ -3550,7 +3550,7 @@ class Interpreter:
                 if violation is not None:
                     return False, violation.reason, violation.proof
             context_denial = self._check_governed_context(
-                context, decl, phase, context_hash, proof
+                context, decl, phase, checkpoint, proof
             )
             if context_denial is not None:
                 return context_denial
@@ -3580,7 +3580,7 @@ class Interpreter:
         enforce_mode_guard=True,
         *,
         check_contracts=True,
-        expected_context_hash: str,
+        expected_checkpoint: "GovernedCheckpoint",
     ):
         """Decide whether a governed call boundary is allowed.
 
@@ -3624,7 +3624,7 @@ class Interpreter:
                 self._last_proof = deny
                 return (False, reason, deny)
             context_denial = self._check_governed_context(
-                context, decl, phase, expected_context_hash, proof
+                context, decl, phase, expected_checkpoint, proof
             )
             if context_denial is not None:
                 return context_denial
@@ -3669,7 +3669,7 @@ class Interpreter:
                 if hardened_violation is not None:
                     return (False, hardened_violation.reason, hardened_violation.proof)
                 context_denial = self._check_governed_context(
-                    context, decl, phase, expected_context_hash, proof
+                    context, decl, phase, expected_checkpoint, proof
                 )
                 if context_denial is not None:
                     return context_denial
@@ -3704,14 +3704,14 @@ class Interpreter:
                 if callable(ensure_schema):
                     ensure_schema()
                 context_denial = self._check_governed_context(
-                    context, decl, phase, expected_context_hash, proof
+                    context, decl, phase, expected_checkpoint, proof
                 )
                 if context_denial is not None:
                     return context_denial
                 policy_context_hash = prepare_context(policy_ctx).original_context_hash
                 decision, proof = self.tarl_runtime.evaluate_with_proof(policy_ctx)
                 context_denial = self._check_governed_context(
-                    context, decl, phase, expected_context_hash, proof
+                    context, decl, phase, expected_checkpoint, proof
                 )
                 if context_denial is not None:
                     return context_denial

@@ -6,7 +6,7 @@ it is not a portable code signature or an operating-system security boundary.
 
 import math
 import weakref
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from hashlib import sha256
 from threading import RLock
 from typing import Any, cast
@@ -144,8 +144,32 @@ class NativeValueRegistry:
             )
 
 
+@dataclass(frozen=True)
+class GovernedCheckpoint:
+    """Local comparison data only. Keep keys and alias positions out of proofs."""
+
+    context_hash: str
+    layout: tuple[int | str, ...] = field(repr=False)
+
+
+def governed_checkpoint(context: dict[str, Any]) -> GovernedCheckpoint:
+    """Bind value, insertion order and sharing in the same bounded traversal."""
+    layout: list[int | str] = []
+    projected = _project_governed_context(context, layout)
+    return GovernedCheckpoint(
+        prepare_context(projected).original_context_hash, tuple(layout)
+    )
+
+
 def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
-    """Copy exact JSON values and runtime native values, without host hooks.
+    """Copy exact JSON values and runtime native values, without host hooks."""
+    return _project_governed_context(context, None)
+
+
+def _project_governed_context(
+    context: dict[str, Any], layout: list[int | str] | None
+) -> dict[str, Any]:
+    """Project a call and optionally record container structure for rechecks.
 
     Object keys count as nodes. The UTF-8 budget counts strings and keys,
     including generated metadata, rather than JSON punctuation. Depth starts
@@ -162,6 +186,9 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
     has_exact_native_fields = False
     has_dotted_key = False
     active: set[int] = set()
+    # Keep references alive only for this traversal so addresses cannot be
+    # recycled. Only the first-visit numbers survive in the checkpoint.
+    seen: dict[int, tuple[int, Any]] = {}
 
     def node() -> None:
         nonlocal nodes
@@ -193,7 +220,7 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
         has_dotted_key |= "." in value
         return value
 
-    def walk(value: Any, depth: int) -> Any:
+    def walk(value: Any, depth: int, *, synthetic: bool = False) -> Any:
         nonlocal binary_bytes_left, has_exact_native_fields
         if depth > MAX_DEPTH:
             raise GovernedValueError("governed value exceeds depth budget")
@@ -221,6 +248,7 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 object_key(NATIVE_MARKER, generated=True): walk(
                     {"profile": NATIVE_PROFILE, "kind": "bytes", "name": "Bytes"},
                     depth + 1,
+                    synthetic=True,
                 ),
                 object_key("byte_length"): walk(size, depth + 1),
                 object_key("sha256"): walk(sha256(value).hexdigest(), depth + 1),
@@ -230,6 +258,13 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
             raise GovernedValueError("cyclic governed value")
         active.add(address)
         try:
+            if (
+                layout is not None
+                and not synthetic
+                and (value_type is list or value_type is dict)
+            ):
+                ordinal, _ = seen.setdefault(address, (len(seen), value))
+                layout.append(ordinal)
             if value_type is list:
                 if len(value) > MAX_NODES - nodes:
                     raise GovernedValueError("governed value exceeds node budget")
@@ -242,22 +277,27 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                     object_key(NATIVE_MARKER, generated=True): walk(
                         {"profile": NATIVE_PROFILE, "kind": "tuple", "name": "Tuple"},
                         depth + 1,
+                        synthetic=True,
                     ),
-                    object_key("items"): walk(list(value), depth + 1),
+                    object_key("items"): walk(list(value), depth + 1, synthetic=True),
                 }
             if value_type is dict:
                 if len(value) * 2 > MAX_NODES - nodes:
                     raise GovernedValueError("governed value exceeds node budget")
-                return {
-                    object_key(key): walk(item, depth + 1)
-                    for key, item in value.items()
-                }
+                projected_dict = {}
+                for key, item in value.items():
+                    key = object_key(key)
+                    if layout is not None and not synthetic:
+                        layout.append(key)
+                    projected_dict[key] = walk(item, depth + 1)
+                return projected_dict
             if value_type is RangeValue:
                 marker = object_key(NATIVE_MARKER, generated=True)
                 return {
                     marker: walk(
                         {"profile": NATIVE_PROFILE, "kind": "range", "name": "Range"},
                         depth + 1,
+                        synthetic=True,
                     ),
                     object_key("start"): walk(value.start, depth + 1),
                     object_key("stop"): walk(value.stop, depth + 1),
@@ -271,6 +311,7 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                     marker: walk(
                         {"profile": NATIVE_PROFILE, "kind": "result", "name": "Result"},
                         depth + 1,
+                        synthetic=True,
                     ),
                     object_key("variant"): walk(value.variant, depth + 1),
                     object_key("payload"): walk(value.payload, depth + 1),
@@ -307,7 +348,9 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 "name": identity.name,
             }
             result = {
-                object_key(NATIVE_MARKER, generated=True): walk(metadata, depth + 1)
+                object_key(NATIVE_MARKER, generated=True): walk(
+                    metadata, depth + 1, synthetic=True
+                )
             }
             if expected_kind == "enum":
                 variant = object.__getattribute__(value, "_name_")
@@ -326,9 +369,13 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
                 ):
                     raise GovernedValueError("invalid native enum payload")
                 result[object_key("variant")] = walk(variant, depth + 1)
-                result[object_key("field_names")] = walk(list(names), depth + 1)
+                result[object_key("field_names")] = walk(
+                    list(names), depth + 1, synthetic=True
+                )
                 result[object_key("fields")] = walk(
-                    dict(zip(names, value.items, strict=True)), depth + 1
+                    dict(zip(names, value.items, strict=True)),
+                    depth + 1,
+                    synthetic=True,
                 )
             else:
                 fields = object.__getattribute__(value, "fields")
@@ -349,7 +396,10 @@ def project_governed_context(context: dict[str, Any]) -> dict[str, Any]:
         finally:
             active.remove(address)
 
-    projected = cast(dict[str, Any], walk(context, 0))
+    try:
+        projected = cast(dict[str, Any], walk(context, 0))
+    finally:
+        seen.clear()
     if has_exact_native_fields and has_dotted_key:
         try:
             canonical = prepare_context(projected).canonical

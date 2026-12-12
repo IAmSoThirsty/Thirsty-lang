@@ -583,9 +583,11 @@ and 4,096-bit integer magnitude. Generated metadata and repeated aliases count
 toward the relevant limits. These limits do not bound complete encoded JSON,
 registered providers, body execution, or arbitrary host allocation.
 
-Snapshot checks cannot establish atomicity against concurrent host mutation,
-detect a mutation restored between checks, or bind dictionary insertion order
-and alias identity. Native tokens identify declarations locally; they do not
+A governed call also checks dictionary order and shared collections. If a
+predicate replaces one of two references to the same reservoir with a copy,
+the handoff fails even if every value compares equal. The check covers only
+the current snapshot. It cannot ensure atomicity or detect changes restored
+between checks. Native tokens identify declarations locally. They do not
 prove portable source provenance. External native handoff validation, composite
 call receipts, closure provenance, a full policy namespace, global resource
 limits, and rollback remain separate work. An exit denial cannot undo effects
