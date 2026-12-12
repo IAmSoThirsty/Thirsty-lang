@@ -244,10 +244,10 @@ pour typed_outer()
 
 def test_shadow_initializer_reads_the_existing_binding():
     assert not check(
-        'drink value = "outer"\n' "thirsty (true) { drink value: String = value }\n"
+        'drink value = "outer"\nthirsty (true) { drink value: String = value }\n'
     )
     errors = check(
-        'drink value = "outer"\n' "thirsty (true) { drink value: Int = value }\n"
+        'drink value = "outer"\nthirsty (true) { drink value: Int = value }\n'
     )
     assert [item.code for item in errors] == ["E021"], errors
 
@@ -276,3 +276,168 @@ def test_standalone_refuses_anonymous_functions_before_emitting(tmp_path):
         error="LambdaExpr",
     )
     assert not source.with_suffix(".js").exists()
+
+
+@pytest.mark.parametrize(
+    ("body", "expected", "found"),
+    [
+        ("return n", "String", "Int"),
+        ("n + 2", "String", "Int"),
+        ("drink local = n", "Int", "Void"),
+        ("return;", "Int", "Void"),
+        ('thirsty (yes) { return n }\n"fallback"', "Int", "String"),
+        ("thirsty (yes) { return n }", "Int", "Void"),
+        ('spillage { return n } error { "recovered" }', "Int", "String"),
+        ('cleanup { return n } finally { return "done" }', "Int", "String"),
+        ('times 0 { return "unreachable" }\nn', "String", "Int"),
+        ('refill (true) { return n }\n"unreachable"', "String", "Int"),
+    ],
+)
+def test_lambda_result_inference_rejects_incompatible_uses(body, expected, found):
+    source = f"drink method = glass(n: Int, yes: Bool) {{ {body} }}\n"
+    source += f"drink result: {expected} = method(5, true)"
+    diagnostics = check(source)
+    assert [item.code for item in diagnostics] == ["E021"], diagnostics
+    assert found in diagnostics[0].message
+
+
+def test_inferred_lambda_results_preserve_portable_completion(tmp_path):
+    source = """drink convert = glass(number: Int) { number + 1 }
+drink explicit = glass(number: Int) {
+    return number
+    "unreachable"
+}
+drink select = glass(flag: Bool) {
+    thirsty (flag) { return 2 }
+    7
+}
+drink static_branch = glass() {
+    thirsty (true) { "chosen" } hydrated { 3 }
+}
+drink fallback = glass() {
+    spillage { throw "ordinary" } error { 9 }
+}
+drink cleanup_return = glass() {
+    cleanup { return "old" } finally { return 12 }
+}
+drink cleanup_implicit = glass() {
+    cleanup { 11 } finally { "ignored" }
+}
+drink loop = glass() {
+    refill (true) { return 8 }
+}
+drink repeat = glass() { times 2 { 6 } }
+drink nested = glass() {
+    glass local() -> String { return "inner" }
+    drink make = glass() { return local() }
+    make()
+}
+drink no_value = glass() { return; }
+drink no_result: Void = no_value()
+drink first: Int = convert(3)
+drink second: Int = explicit(5)
+drink chosen: Int = select(false)
+drink static_value: String = static_branch()
+drink recovery: Int = fallback()
+drink after_cleanup: Int = cleanup_return()
+drink implicit_cleanup: Int = cleanup_implicit()
+drink loop_value: Int = loop()
+drink repeated: Int = repeat()
+drink inner_value: String = nested()
+pour first
+pour second
+pour chosen
+pour static_value
+pour recovery
+pour after_cleanup
+pour implicit_cleanup
+pour loop_value
+pour repeated
+pour inner_value
+pour no_result == none
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source),
+        output="4\n5\n7\nchosen\n9\n12\n11\n8\n6\ninner\nTrue\n",
+    )
+
+
+def test_inferred_result_does_not_supply_a_declared_callable_contract(tmp_path):
+    source = """drink number = glass(value: Int) { return value + 1 }
+drink passthrough: Any = number
+spillage {
+    drink witnessed: Callable[Int, Int] = passthrough
+    pour "unexpected witness"
+}
+error { pour "declared result required" }
+pour number(4)
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source),
+        output="declared result required\n5\n",
+    )
+
+
+def test_self_return_uses_the_provisional_signature_without_a_recursive_type(tmp_path):
+    source = """drink bounce = glass(done: Bool) {
+    thirsty (done) { return 7 }
+    return bounce
+}
+drink again: Any = bounce(false)
+pour again(true)
+"""
+    run_both(tmp_path, *compile_program(tmp_path, source), output="7\n")
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        "(glass(amount) { return amount })(42)",
+        "(glass(left, right = left) { return right })(left: 42)",
+        '(glass(label, amount) { return amount })(amount: 42, label: "x")',
+        "42 |> (glass(amount) { return amount })",
+        "cascade (glass(amount) { return amount })(42)",
+        "(glass(amount = 42) { return amount })()",
+    ],
+)
+def test_direct_lambda_arguments_determine_the_checked_result(call):
+    assert check(f"drink result: Int = {call}") == []
+    diagnostics = check(f"drink result: String = {call}")
+    assert [item.code for item in diagnostics] == ["E021"]
+
+
+def test_direct_lambda_keeps_explicit_types_and_dynamic_arguments():
+    assert [
+        item.code
+        for item in check(
+            'drink result = (glass(amount: Int) { return amount })("wrong")'
+        )
+    ] == ["E021"]
+    assert (
+        check(
+            "drink arg: Any = 42\n"
+            "drink result: String = (glass(amount) { return amount })(arg)"
+        )
+        == []
+    )
+    assert (
+        check('drink result: Int = (glass(amount = "default") { return amount })(2)')
+        == []
+    )
+
+
+def test_inferred_direct_lambda_runs_on_both_hosts(tmp_path):
+    source = """drink ordered: String = (glass(amount, label) {
+    return label
+})(label: "water", amount: 7)
+drink copied: Int = (glass(left, right = left) { return right })(left: 7)
+drink piped: Int = 2 |> (glass(value) { return value + 1 })
+drink awaited: Int = cascade (glass(amount) { return amount })(4)
+pour ordered
+pour copied
+pour piped
+pour awaited
+"""
+    run_both(tmp_path, *compile_program(tmp_path, source), output="water\n7\n3\n4\n")

@@ -11,7 +11,8 @@ from typing import TYPE_CHECKING, Literal, cast
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang.execution import ExecutionLimits
+from utf.thirsty_lang import js_casing, js_timezone
+from utf.thirsty_lang.execution import FILE_OUTPUT_LIMIT_ERROR, ExecutionLimits
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
 from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
 from utf.thirsty_lang.js_csv import CSV_RUNTIME
@@ -51,7 +52,13 @@ from utf.thirsty_lang.js_unfold import (
     UNFOLD_TAG,
 )
 from utf.thirsty_lang.mutable_contracts import MAX_DICTIONARY_ENTRIES
+from utf.thirsty_lang.node_file_output import (
+    BUDGET_ENV,
+    FILE_OUTPUT_STOP_STATUS,
+    file_output_budget,
+)
 from utf.thirsty_lang.package_manager import content_integrity, runtime_integrity
+from utf.thirsty_lang.source_diagnostics import DebugSite
 from utf.thirsty_lang.typesys import (
     AnyType,
     DictType,
@@ -490,6 +497,8 @@ def host_prelude(
     csv: bool = False,
     crypto: bool = False,
     graphemes: bool = False,
+    casing: bool = False,
+    timezones: bool = False,
     statistics: bool = False,
     callables: bool = False,
     interfaces: bool = False,
@@ -564,6 +573,10 @@ def host_prelude(
         )
         .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
         .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
+        .replace("/*__CASING_REPLY__*/", js_casing.REPLY_OPS if casing else "")
+        .replace("/*__CASING_TYPES__*/", js_casing.REPLY_TYPES if casing else "")
+        .replace("/*__TIMEZONE_REPLY__*/", js_timezone.REPLY_OPS if timezones else "")
+        .replace("/*__TIMEZONE_TYPES__*/", js_timezone.REPLY_TYPES if timezones else "")
         .replace(
             "/*__CSV_REPLY__*/",
             "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
@@ -689,6 +702,8 @@ def host_prelude(
         + (FILE_CHUNK_RUNTIME if file_chunks else "")
         + (CSV_RUNTIME if csv else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
+        + (js_casing.RUNTIME if casing else "")
+        + (js_timezone.RUNTIME if timezones else "")
         + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
@@ -727,6 +742,8 @@ def launch_verified(
     context_schema: ContextSchema | None = None,
     artifact_key_file: Path | None = None,
     release: "ReleaseChannel | None" = None,
+    debug_sites: list[DebugSite] | None = None,
+    debug_commands: Path | None = None,
 ) -> int:
     """Execute the compared bytes. Node never reopens a replaceable script path."""
     if not authority.strip():
@@ -736,7 +753,7 @@ def launch_verified(
     node, code, env = _verified_node(
         artifact,
         expected,
-        previous_projection=True,
+        previous_projection=debug_sites is None,
         artifact_key_file=artifact_key_file,
         release=release,
     )
@@ -770,6 +787,7 @@ def launch_verified(
     env.update(
         THIRSTY_JS_PYTHON=sys.executable,
         THIRSTY_JS_AUTHORITY=authority,
+        THIRSTY_JS_ENTRY_NAME=json.dumps(artifact.with_suffix(".thirsty").name),
         THIRSTY_JS_MAX_STEPS=str(limits.max_steps),
         THIRSTY_JS_MAX_CALL_DEPTH=str(limits.max_call_depth),
         THIRSTY_JS_MAX_STDOUT_BYTES=str(limits.max_stdout_bytes),
@@ -779,17 +797,34 @@ def launch_verified(
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
     if context_schema is not None:
         env["THIRSTY_JS_CONTEXT_SCHEMA_HASH"] = context_schema.fingerprint()
-    if uses_stdin(expected):
-        return launch_with_stdin(
-            node,
-            code,
-            env,
-            limits.timeout_seconds,
-            max_stdin_bytes=limits.max_stdin_bytes,
-        )
-    return run_with_deadline(
-        [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
-    )
+    try:
+        with file_output_budget(limits.max_file_output_bytes) as budget:
+            env[BUDGET_ENV] = str(budget)
+            if debug_sites is not None:
+                from utf.thirsty_lang.node_debugger import launch_debugged_node
+
+                return launch_debugged_node(
+                    node,
+                    code,
+                    env,
+                    limits.timeout_seconds,
+                    max_stdin_bytes=limits.max_stdin_bytes,
+                    sites=debug_sites,
+                    commands=debug_commands,
+                )
+            if uses_stdin(expected):
+                return launch_with_stdin(
+                    node,
+                    code,
+                    env,
+                    limits.timeout_seconds,
+                    max_stdin_bytes=limits.max_stdin_bytes,
+                )
+            return run_with_deadline(
+                [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
+            )
+    except sqlite3.Error as error:
+        raise ValueError("Node file output budget unavailable") from error
 
 
 def _verified_node(
@@ -817,10 +852,17 @@ def _verified_node(
         actual = read_signed_artifact(artifact)
     if actual != code:
         from utf.thirsty_lang.js_governed import previous_governed_projections
+        from utf.thirsty_lang.source_diagnostics import previous_location_projection
 
+        preceding = expected.replace(_FILE_OUTPUT_STOP_BRANCH, "", 1)
+        projections: list[str] = []
+        for rendered in (expected, preceding):
+            untraced = previous_location_projection(rendered)
+            projections.extend(
+                (rendered, untraced, *previous_governed_projections(untraced))
+            )
         if not previous_projection or not any(
-            actual == previous.encode("utf-8")
-            for previous in previous_governed_projections(expected)
+            actual == previous.encode("utf-8") for previous in projections
         ):
             raise ValueError(
                 "JS artifact does not match its source, host-selected policy, context schema, or lock selection"
@@ -853,6 +895,7 @@ def _verified_node(
         "THIRSTY_JS_MAX_STDOUT_BYTES",
         "THIRSTY_JS_MAX_COMPREHENSION_ENTRIES",
         "THIRSTY_JS_LAUNCH_BINDING",
+        BUDGET_ENV,
     }
     env = {
         key: value for key, value in os.environ.items() if key.upper() not in selected
@@ -973,6 +1016,12 @@ def _launch_shield(
         runtime.shutdown()
 
 
+# Share an existing generated line so preceding source-location maps still match.
+_FILE_OUTPUT_STOP_BRANCH = (
+    f" if (result.status === {FILE_OUTPUT_STOP_STATUS}) "
+    f"__stop({json.dumps(FILE_OUTPUT_LIMIT_ERROR)});"
+)
+
 _NODE_HOST = r"""
 const {spawnSync: __invoke} = require('node:child_process');
 const __python = process.env.THIRSTY_JS_PYTHON;
@@ -1041,7 +1090,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1066,7 +1115,7 @@ function __broker(op, fields = {}) {
 }
 function __brokerResult(op, reply, result) {
   if (result.error) __failTerminal('Governance broker unavailable');
-  if (result.status === 124) __stop('Node deadline exceeded');
+  if (result.status === 124) __stop('Node deadline exceeded');/*__FILE_OUTPUT_STOP__*/
   const message = result.stderr?.toString('utf8').trim();
   if (result.status === 2) __failTerminal(message || 'Governance denied', 2);
   if (result.status === __guestOperationFailed && reply && result.stdout?.length === 0) {
@@ -1084,7 +1133,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
@@ -1523,5 +1572,6 @@ _NODE_HOST = (
     f"const __defaultMaxStdoutBytes = {_DEFAULT_LIMITS.max_stdout_bytes}n;\n"
     f"const __dictionaryEntryLimit = {MAX_DICTIONARY_ENTRIES};\n"
     f"const __sequenceIndexMax = {sys.maxsize}n;\n"
-    f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n" + _NODE_HOST
+    f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n"
+    + _NODE_HOST.replace("/*__FILE_OUTPUT_STOP__*/", _FILE_OUTPUT_STOP_BRANCH)
 )

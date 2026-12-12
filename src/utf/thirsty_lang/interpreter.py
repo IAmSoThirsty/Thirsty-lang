@@ -16,7 +16,7 @@ from pathlib import Path
 from threading import RLock
 from types import FunctionType as PythonFunction
 from types import MappingProxyType
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
@@ -105,6 +105,7 @@ from utf.thirsty_lang.execution import (
     ExecutionDomain,
     ExecutionError,
     ExecutionLimits,
+    execution_diagnostic_token,
     resolve_execution_mode,
 )
 from utf.thirsty_lang.generator_cursor import GeneratorCursor, managed_iteration
@@ -133,6 +134,7 @@ from utf.thirsty_lang.sequences import (
     repeat_sequence,
     set_index,
 )
+from utf.thirsty_lang.source_diagnostics import guest_source_name, record_location
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
     check_source_text,
@@ -456,6 +458,10 @@ class FountainInstance:
             raise NameError(f"Undefined field: '{name}'")
 
 
+if TYPE_CHECKING:
+    from utf.thirsty_lang.source_debugger import SourceDebugger
+
+
 class Interpreter:
     """Tree-walking interpreter with TCO, governance, and async support."""
 
@@ -466,6 +472,7 @@ class Interpreter:
         *,
         allow_ungoverned: bool = False,
         execution_limits: ExecutionLimits | None = None,
+        debugger: "SourceDebugger | None" = None,
     ):
         semantic, governed = resolve_execution_mode(allow_ungoverned=allow_ungoverned)
         self._allow_ungoverned = allow_ungoverned
@@ -473,13 +480,14 @@ class Interpreter:
         self._restrictions = _ExecutionRestrictions()
         self.source_directory = Path.cwd()
         self._import_stack: tuple[Path, ...] = ()
+        self._diagnostic_paths: tuple[Path, ...] = ()
         self.env = Environment()
         self.opt_level = opt_level
         self.debug_mode = debug_mode
+        self._debugger = debugger
         self.tco_enabled = opt_level >= 1
         self.mode = semantic
         self._execution_domain = ExecutionDomain(execution_limits)
-        self._last_span = None
         # Governance wiring (Part A): optional policy engine + authority context.
         self.tarl_runtime = None
         self.authority = None
@@ -799,6 +807,8 @@ class Interpreter:
 
     def interpret_shield(self, source: str, run, *, mode: str | None = None):
         """Run the exact source/site bound to a host-owned ShieldRun."""
+        if self._debugger is not None:
+            raise ValueError("The source debugger requires a non-shield module")
         from utf.thirsty_lang.lexer import Lexer
         from utf.thirsty_lang.parser import Parser
         from utf.thirsty_lang.shield import ShieldDenied
@@ -917,7 +927,7 @@ class Interpreter:
         try:
             for stmt in statements:
                 if isinstance(stmt, TypeAliasDecl):
-                    self._execution_domain.checkpoint(step=True)
+                    self._checkpoint_statement(stmt)
                     try:
                         alias = compile_type_alias(
                             stmt.name,
@@ -948,30 +958,23 @@ class Interpreter:
                     environment.type_aliases.pop(name)
         return result
 
-    def _with_debug(self, stmt_or_expr, context: str = ""):
-        """Wrapper that adds source-location tracking in debug mode."""
-        if not self.debug_mode:
-            return None  # No wrapping needed
-        span = getattr(stmt_or_expr, "span", None)
-        if span:
-            self._last_span = span
-        return f"at line {span[0]}, column {span[1]}" if span else None
+    def _record_error_location(self, error: Exception, node: Stmt | Expr) -> None:
+        token = execution_diagnostic_token()
+        if token is not None and not isinstance(
+            error, (ExecutionError, GovernanceViolation, ReturnException, _LoopTransfer)
+        ):
+            record_location(
+                error, token, self._diagnostic_paths, node.span, debug=self.debug_mode
+            )
 
     def _execute(self, stmt: Stmt) -> object:
         """Execute a statement. Returns a value for expressions or None."""
         pure_token = _PURE_EXECUTION.set(_PURE_EXECUTION.get() or self.mode == "pure")
         try:
-            if self.debug_mode:
-                try:
-                    return self._execute_impl(stmt)
-                except Exception as e:
-                    loc = self._with_debug(stmt)
-                    loc_msg = f" at {loc}" if loc else ""
-                    if loc_msg:
-                        e.add_note(loc_msg)
-                    raise
-            else:
-                return self._execute_impl(stmt)
+            return self._execute_impl(stmt)
+        except Exception as error:
+            self._record_error_location(error, stmt)
+            raise
         finally:
             _PURE_EXECUTION.reset(pure_token)
 
@@ -979,23 +982,26 @@ class Interpreter:
         """Evaluate an expression and return its value."""
         pure_token = _PURE_EXECUTION.set(_PURE_EXECUTION.get() or self.mode == "pure")
         try:
-            if self.debug_mode:
-                try:
-                    return self._evaluate_impl(expr)
-                except Exception as e:
-                    loc = self._with_debug(expr)
-                    loc_msg = f" at {loc}" if loc else ""
-                    if loc_msg:
-                        e.add_note(loc_msg)
-                    raise
-            else:
-                return self._evaluate_impl(expr)
+            return self._evaluate_impl(expr)
+        except Exception as error:
+            self._record_error_location(error, expr)
+            raise
         finally:
             _PURE_EXECUTION.reset(pure_token)
 
+    def _checkpoint_statement(self, stmt: Stmt) -> None:
+        """Charge a guest statement and honor a host debugger before its effect."""
+        self._execution_domain.checkpoint(step=True)
+        debugger = self._debugger
+        if debugger is not None and not isinstance(stmt, BlockStmt) and stmt.span:
+            source = guest_source_name(self._diagnostic_paths)
+            if not debugger.before_statement(source, stmt.span[0], stmt.span[1]):
+                self._execution_domain.cancel()
+            self._execution_domain.checkpoint()
+
     def _execute_impl(self, stmt: Stmt) -> object:
         """Execute a statement. Returns a value for expressions or None."""
-        self._execution_domain.checkpoint(step=True)
+        self._checkpoint_statement(stmt)
         try:
             return self._execute_node(stmt)
         finally:
@@ -1784,14 +1790,15 @@ class Interpreter:
                     selected = self._gate_capability(
                         __action, target, path=path, freeze_path=True
                     )
-                    if selected is None:
-                        return __fn(*args)
                     if __name == "write_file":
                         return __fn(
                             *args,
                             confined_path=selected,
                             before_write=self._execution_domain.checkpoint,
+                            reserve_bytes=self._execution_domain.reserve_file_output,
                         )
+                    if selected is None:
+                        return __fn(*args)
                     return __fn(*args, confined_path=selected)
 
                 if __is_chunk or (__is_fs and __name == "read_bytes"):
@@ -1837,6 +1844,7 @@ class Interpreter:
                         *args,
                         authorize_path=authorize_output,
                         publication=publish_output,
+                        reserve_bytes=self._execution_domain.reserve_file_output,
                     )
                 if __is_fs and __name == "mkdir":
                     from utf.thirsty_lang.file_output import missing_directories
@@ -2031,13 +2039,17 @@ class Interpreter:
             )
 
         child = Interpreter(
-            self.opt_level, self.debug_mode, allow_ungoverned=self._allow_ungoverned
+            self.opt_level,
+            self.debug_mode,
+            allow_ungoverned=self._allow_ungoverned,
+            debugger=self._debugger,
         )
         child._execution_domain.close()
         child._execution_domain = self._execution_domain
         child._restrictions = self._restrictions
         child.source_directory = source_path.parent
         child._import_stack = (*self._import_stack, source_path)
+        child._diagnostic_paths = (*self._diagnostic_paths, source_path)
         baseline = set(child.env.vars)  # builtins to exclude from the module
         # The active caller frame retains its restrictions while the child's
         # declared pure/strict semantics can strengthen them.

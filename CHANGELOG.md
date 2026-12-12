@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.17] - 2026-12-11
+
+Development commits 151–160 after 0.9.1, ending at `b2f281c70582472035b6da8037e823e98bc4c9b3`. Local release tag `pypi-v0.9.17`.
+
+- Infer lambda results from checked completion paths (`cc8f293a8a61`)
+- Infer parameters at direct anonymous function calls (`ab51ba8a7e1c`)
+- Report guest source locations for runtime errors (`fc1e1dcf2155`)
+- Budget JavaScript analysis by syntax nodes and traversal work (`831d8f93e747`)
+- Enforce a cumulative guest file output budget (`6ed174b24404`)
+- Preserve comments and scope when formatting source (`ebd87162f181`)
+- Add source breakpoints and stepping to the reference debugger (`d70eab7febba`)
+- Add source debugging to governed Node execution (`bcf38e70ec31`)
+- Add portable Unicode casing profiles (`f0ef4e619e11`)
+- Add portable IANA time zone conversion (`b2f281c70582`)
+
 ## [0.9.16] - 2026-12-11
 
 Development commits 141–150 after 0.9.1, ending at `b190184f0ba0d381c715176690cd581372453a92`. Local release tag `pypi-v0.9.16`.

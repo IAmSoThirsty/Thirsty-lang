@@ -433,7 +433,7 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 |---|---|---|
 | M1: trustworthy existing behavior | C01-C15, C17, C19-C27, authority lifetime, all newly revealed regressions | Full test suite with optional analysis/docs enabled, coverage floor, Ruff/Black/mypy, no unexplained failures, artifact verification |
 | M2: usable data/application foundation | M1; collections, dictionary literals, enums/structs, binary/text conversion, real bounded network, practical application example | End-to-end .thirsty programs, malformed data controls, capability denial before effect, cleanup on failures |
-| M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, diagnostics and debugger | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
+| M3: language semantics and tooling | M2; separate M3.1-M3.4 integration records and M3.5 value-identity implementation; remaining numeric domains, broader Unicode/text tooling, default/named args, optional/result values, guest iterators/generators, additional comprehension forms, protocols/generics, and broader diagnostics | Executable language conformance corpus; formatter/parser round trips; error-span tests; supported-feature matrix |
 | M4: one complete portable execution target | M3; governed Node lowers runtime contracts, declared effect bounds, and typed instructions for console I/O, imports, calls, constructors, pipelines, branches, enum matches, loops, returns, yields, throws, recovery, variable declarations, writes, unary and binary operators, eager combinations, guarded expressions, type tests, member access, indexing, slicing, comprehension clauses and projections, reservoir and dictionary literals, Result and quenched construction, and condense expressions from checked module facts. Named fountain annotations enforce declaration identity on both hosts. Broader instruction-level typed/effect-aware IR, resource accounting, cancellation, scheduler ownership and deterministic teardown remain open. Ordinary governed Node runs have host-selected step, call-depth and elapsed-time limits. | Interpreter/backend differential corpus; fuzzing and adversarial resource tests; documented architecture/OS matrix |
 | M5: practical standard library and interoperability | M3-M4; paths and atomic I/O, decimal/statistics/date/time, async streams, TLS/DNS, serialization schemas, constrained Python/FFI adapter | Real integration fixtures; permission and error tests; defined ownership/encoding/cancellation across every foreign boundary |
 | M6: distribution and ecosystem | M4-M5; package identity, artifact signatures, resolver constraints, transitive lock graph, isolated dependency builds, language server and documentation tooling | Reproducible clean installation, offline locked operation, malicious package tests, upgrade/rollback compatibility corpus |
@@ -496,7 +496,11 @@ use the checked call path on both hosts, including exported morphs, nested
 captures, typed arguments, and inherited effect restrictions.
 [Anonymous functions](GENERAL_PURPOSE_LANGUAGE.md#anonymous-functions)
 share the portable calling path and check their declared scalar and
-collection types on entry and return.
+collection types on entry and return. The checker infers unannotated lambda
+results from reachable explicit returns and implicit completion, including
+branch, recovery, and cleanup outcomes. A direct call to a lambda expression
+also infers parameters from its checked positional and named arguments and
+omitted defaults. This applies to direct pipeline stages and cascaded calls.
 
 [Optional values](GENERAL_PURPOSE_LANGUAGE.md#optional-values) are portable
 through Quenched[T] and condense. Reference and governed Node enforce the same
@@ -527,7 +531,9 @@ Unicode database on both hosts. The separate
 [grapheme namespace](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
 splits and counts Unicode 17.0 extended grapheme clusters on both hosts,
 with bounded scans, import authorization, and the full Unicode
-conformance corpus. Locale-aware transforms remain open.
+conformance corpus. The [casing namespace](GENERAL_PURPOSE_LANGUAGE.md#locale-aware-unicode-casing)
+now applies bounded Unicode 17 lower and upper casing on both hosts, with
+explicit default, Turkish, Azerbaijani, and Lithuanian profiles.
 
 The local governed Node target supports string-keyed nested dictionaries and
 recursive collection contracts. The portable collection corpus exercises valid
@@ -620,8 +626,9 @@ separately authorized file target.
 Both hosts support proleptic Gregorian dates and exact Unix-microsecond
 conversion for explicit UTC and fixed-offset timestamps. Pure calendar
 calculations require import permission. Live clock adapters use distinct
-TARL read targets for UTC text and epoch milliseconds. Time zone database
-support and deterministic replay of live inputs remain separate work.
+TARL read targets for UTC text and epoch milliseconds. [Named IANA zones](GENERAL_PURPOSE_LANGUAGE.md#named-iana-time-zones) now use an offline 2026f
+snapshot on both hosts with explicit repeated-time selection and rejection
+of skipped times. Deterministic replay of live inputs remains open.
 
 [Lazy integer ranges](GENERAL_PURPOSE_LANGUAGE.md#lazy-integer-ranges) add
 a replayable iterator source for loops and both comprehension forms on the
@@ -771,6 +778,14 @@ the caller's control.
 
 ## Remaining issues and repair paths
 
+[Runtime error locations](GENERAL_PURPOSE_LANGUAGE.md#guest-source-locations-for-runtime-errors)
+report the failing guest line and column on both ordinary hosts, including
+calls into local dependencies. This covers fault localization in M3.
+The [reference source debugger](GENERAL_PURPOSE_LANGUAGE.md#reference-source-debugger)
+can set breakpoints in the entry module or local dependencies, step between
+guest statements, and cancel a paused run. The [governed Node debugger](GENERAL_PURPOSE_LANGUAGE.md#governed-node-source-debugger)
+uses the same commands at the compiler's guest statement locations.
+
 | Issue | Classification | Next concrete work |
 |---|---|---|
 | Authorized guest stdout could accumulate across a run without an output cap | Fixed in local development | Both ordinary hosts have a host-selected canonical UTF-8 stdout budget. Oversize records stop execution before publication. Reference calls and cascades share the budget. See `test_stdout_budget.py`. |
@@ -801,7 +816,7 @@ the caller's control.
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
 | Filtering and projection required temporary loops or standard-library callbacks | Reservoir and dictionary comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
-| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda inference, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
+| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Inference for stored callables, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |

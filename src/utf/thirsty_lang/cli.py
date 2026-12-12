@@ -125,9 +125,15 @@ from utf.thirsty_lang.shield_profile import (
     module_shield,
     public_record,
 )
-from utf.thirsty_lang.source_limits import (
-    read_source_text,
+from utf.thirsty_lang.source_diagnostics import (
+    JS_LOCATION_REPORT,
+    DebugSite,
+    emit_js_locations,
+    mark_js_expression,
+    mark_js_lines,
+    runtime_location,
 )
+from utf.thirsty_lang.source_limits import SourceLimitError, read_source_text, walk_ast
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
@@ -184,6 +190,11 @@ def _add_execution_limit_options(parser, *, node=False):
         help="Maximum bytes of guest stdin per run (default: 1048576)",
     )
     parser.add_argument(
+        "--max-file-output-bytes",
+        type=int,
+        help="Maximum guest file payload bytes per run (default: 16777216)",
+    )
+    parser.add_argument(
         "--max-comprehension-entries",
         type=int,
         help=f"Maximum entries per comprehension (default: {MAX_SEQUENCE_RESULT_UNITS})",
@@ -200,6 +211,7 @@ def _execution_limits(args):
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_file_output_bytes",
         )
         if (value := getattr(args, name, None)) is not None
     }
@@ -232,6 +244,17 @@ def main():
     run_parser.add_argument("file", nargs="?", help="Path to .thirsty file")
     run_parser.add_argument(
         "--trace", action="store_true", help="Enable execution tracing"
+    )
+    run_parser.add_argument(
+        "--debug",
+        action="store_true",
+        help="Pause at guest statements in the operator console",
+    )
+    run_parser.add_argument(
+        "--debug-commands",
+        type=Path,
+        metavar="FILE",
+        help="Run the source debugger with commands from a UTF-8 file",
     )
     run_parser.add_argument(
         "--release",
@@ -485,6 +508,15 @@ def main():
     js_runner = subparsers.add_parser("run-js", help="Run a policy-bound Node.js build")
     js_runner.add_argument(
         "file", help="Compiled .js artifact with its adjacent .thirsty source"
+    )
+    js_runner.add_argument(
+        "--debug", action="store_true", help="Pause at guest statements"
+    )
+    js_runner.add_argument(
+        "--debug-commands",
+        type=Path,
+        metavar="FILE",
+        help="Read debugger commands from a separate UTF-8 file",
     )
     js_runner.add_argument(
         "--policy", required=True, help="Host-selected policy used for this build"
@@ -982,6 +1014,8 @@ def _cmd_run(args, resources):
         )
         sys.exit(2)
     report_supervisor = _shield_report_supervisor(args, generation)
+    debug_commands = getattr(args, "debug_commands", None)
+    debug_requested = bool(getattr(args, "debug", False) or debug_commands)
     execution_limits = _execution_limits(args)
     security_options = (
         "locked",
@@ -1055,6 +1089,7 @@ result
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_file_output_bytes",
                 "policy",
                 "context_schema",
                 "authority",
@@ -1079,6 +1114,7 @@ result
                 )
                 or args.thirst_level is not None
                 or unsafe_core
+                or debug_requested
             ):
                 print(
                     "Error: restricted runs of .thirstofgods must use the Thirsty-Lang entry point after explicit conversion",
@@ -1121,10 +1157,13 @@ result
 
     shield = module_shield(ast)
     if shield is not None:
+        if debug_requested:
+            raise ValueError("The source debugger requires a non-shield module")
         for name in (
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_file_output_bytes",
         ):
             if getattr(args, name, None) is not None:
                 option = name.replace("_", "-")
@@ -1136,11 +1175,28 @@ result
         )
         sys.exit(2)
 
+    debugger = None
+    if debug_requested:
+        from utf.thirsty_lang.source_debugger import (
+            SourceDebugger,
+            open_console,
+            read_commands,
+        )
+
+        commands = resources.enter_context(
+            read_commands(debug_commands)
+            if debug_commands is not None
+            else open_console()
+        )
+        debugger = SourceDebugger(
+            commands, sys.stderr, interactive=debug_commands is None
+        )
     interpreter = Interpreter(
         opt_level=args.opt,
         debug_mode=args.trace,
         allow_ungoverned=unsafe_core,
         execution_limits=execution_limits,
+        debugger=debugger,
     )
     resources.callback(interpreter.close)
     path_roots = getattr(args, "path_guard_root", None)
@@ -1155,6 +1211,7 @@ result
     if not args.demo:
         entry_path = Path(file_path).resolve()
         interpreter.source_directory = entry_path.parent
+        interpreter._diagnostic_paths = (entry_path,)
         if locked_imports is not None and locked_imports.catalog is not None:
             interpreter._import_stack = (entry_path,)
     if locked_imports is not None:
@@ -1328,6 +1385,8 @@ result
             print(f"Runtime Error: {e}", file=sys.stderr)
         if args.trace:
             traceback.print_exc()
+        elif location := runtime_location(e):
+            print(f"  {location}", file=sys.stderr)
         sys.exit(1)
 
 
@@ -1484,6 +1543,8 @@ def _cmd_repl(args, resources):
                     import traceback
 
                     traceback.print_exc()
+                elif location := runtime_location(e):
+                    print(f"  {location}", file=sys.stderr)
                 source_buffer = ""
                 needs_reset = True
                 print(
@@ -1506,36 +1567,22 @@ def _cmd_repl(args, resources):
 
 def cmd_fmt(args):
     """Format .thirsty files."""
-    from utf.thirsty_lang.formatter import format
-    from utf.thirsty_lang.lexer import Lexer
-    from utf.thirsty_lang.parser import Parser
+    from utf.thirsty_lang.formatter import FormatSafetyError, format_source
 
+    missing = False
     for file_path in args.files:
-        if not os.path.exists(file_path):
+        try:
+            source = read_source_text(file_path)
+        except FileNotFoundError:
             print(f"Error: File not found: {file_path}", file=sys.stderr)
+            missing = True
             continue
 
-        source = read_source_text(file_path)
-
-        lexer = Lexer(source)
-        tokens = lexer.lex()
-        parser = Parser(tokens)
-        ast = parser.parse()
-
-        if lexer.errors or parser.errors or ast.parse_failed:
-            from utf.thirsty_lang.diagnostics import DiagnosticBundle
-
-            print(
-                DiagnosticBundle([*lexer.errors, *parser.errors]).format_all(),
-                file=sys.stderr,
-            )
-            print(
-                f"Error: refusing to format malformed source: {file_path}",
-                file=sys.stderr,
-            )
+        try:
+            formatted = format_source(source)
+        except FormatSafetyError as error:
+            print(f"Error: {file_path}: {error}", file=sys.stderr)
             sys.exit(1)
-
-        formatted = format(ast)
 
         if args.check:
             if source.strip() != formatted.strip():
@@ -1545,6 +1592,8 @@ def cmd_fmt(args):
             with open(file_path, "w", encoding="utf-8") as f:
                 f.write(formatted)
             print(f"Formatted: {file_path}")
+    if missing:
+        sys.exit(1)
 
 
 def cmd_new(args):
@@ -1788,6 +1837,12 @@ def cmd_run_js(args):
     policy = Path(args.policy).read_text(encoding="utf-8")
     context_schema, _ = _node_context_schema(getattr(args, "context_schema", None))
     source_root, modules = _governed_js_sources(source, ast, lock=lock)
+    debug_commands = getattr(args, "debug_commands", None)
+    debug_requested = bool(getattr(args, "debug", False) or debug_commands)
+    block = module_shield(ast)
+    if block is not None and debug_requested:
+        raise ValueError("The source debugger requires a non-shield module")
+    debug_sites: list[DebugSite] | None = [] if debug_requested else None
     expected = _compile_governed_js(
         ast,
         text,
@@ -1795,8 +1850,13 @@ def cmd_run_js(args):
         modules=modules,
         lock_identity=lock.fingerprint if lock is not None else None,
         context_schema=context_schema,
+        debug_sites=debug_sites,
     )
-    block = module_shield(ast)
+    if debug_sites is not None and not modules:
+        debug_sites = [
+            (row, column, source.name, line, guest_column)
+            for row, column, _, line, guest_column in debug_sites
+        ]
     artifact_key_file = getattr(args, "artifact_key_file", None)
     release = _selected_release(args)
     run_id = getattr(args, "shield_run_id", None)
@@ -1824,6 +1884,7 @@ def cmd_run_js(args):
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_file_output_bytes",
             )
         ):
             raise ValueError(
@@ -1885,6 +1946,8 @@ def cmd_run_js(args):
             require_audit=require_audit,
             artifact_key_file=artifact_key_file,
             release=release,
+            debug_sites=debug_sites,
+            debug_commands=debug_commands,
         )
     if status:
         sys.exit(status)
@@ -2019,6 +2082,7 @@ def _compile_governed_js(
     modules=(),
     lock_identity: str | None = None,
     context_schema: ContextSchema | None = None,
+    debug_sites: list[DebugSite] | None = None,
 ) -> str:
     import hashlib
 
@@ -2026,8 +2090,13 @@ def _compile_governed_js(
     header = f"// Thirsty-Lang source SHA-256: {digest}\n"
     if lock_identity is not None:
         header += f"// Thirsty-Lang project lock: {lock_identity}\n"
-    return header + _transpile_to_js(
-        ast, policy=policy, modules=modules, context_schema=context_schema
+    return _transpile_to_js(
+        ast,
+        policy=policy,
+        modules=modules,
+        context_schema=context_schema,
+        header=header,
+        debug_sites=debug_sites,
     )
 
 
@@ -2074,44 +2143,35 @@ def _authorize_build_governance_loss(target: str, allowed: bool) -> bool:
     return True
 
 
-def _validate_build_mode(ast) -> None:
-    """Preserve strict initialization before any backend artifact is emitted."""
-    import dataclasses
+_BUILD_MAX_AST_NODES = 5_000
+_BUILD_MAX_AST_ITEMS = 100_000
 
+
+def _build_syntax_nodes(ast, *, target: str) -> tuple[object, ...]:
+    try:
+        return tuple(
+            walk_ast(
+                ast, max_nodes=_BUILD_MAX_AST_NODES, max_items=_BUILD_MAX_AST_ITEMS
+            )
+        )
+    except SourceLimitError as error:
+        raise ValueError(f"{target} AST analysis budget exceeded: {error}") from error
+
+
+def _validate_build_mode(ast, syntax_nodes: tuple[object, ...] | None = None) -> None:
+    """Preserve strict initialization before any backend artifact is emitted."""
     if not ast.header or ast.header.mode != "strict":
         return
-    pending = [ast]
-    visited = 0
-    while pending:
-        visited += 1
-        if visited > 5000:
-            raise ValueError("Strict build AST analysis budget exceeded")
-        node = pending.pop()
+    if syntax_nodes is None:
+        syntax_nodes = _build_syntax_nodes(ast, target="Strict build")
+    for node in syntax_nodes:
         if isinstance(node, VariableDecl) and node.init_expr is None:
             raise ValueError("Strict build requires every variable to be initialized")
-        if dataclasses.is_dataclass(node):
-            pending.extend(
-                getattr(node, field.name)
-                for field in dataclasses.fields(node)
-                if field.name != "span"
-            )
-        elif isinstance(node, (list, tuple)):
-            if len(node) > 5000:
-                raise ValueError("Strict build AST analysis budget exceeded")
-            pending.extend(node)
 
 
-def _uses_callable_annotations(program) -> bool:
+def _uses_callable_annotations(syntax_nodes: Iterable[object]) -> bool:
     """Keep code generation stable for programs without callable annotations."""
-    from dataclasses import fields, is_dataclass
-
-    pending = [program]
-    visited = 0
-    while pending:
-        node = pending.pop()
-        visited += 1
-        if visited > 100_000:
-            raise ValueError("JS AST analysis budget exceeded")
+    for node in syntax_nodes:
         annotations: tuple[str | None, ...]
         if isinstance(node, VariableDecl):
             annotations = (node.var_type,)
@@ -2133,10 +2193,6 @@ def _uses_callable_annotations(program) -> bool:
             for annotation in annotations
         ):
             return True
-        if is_dataclass(node):
-            pending.extend(getattr(node, field.name) for field in fields(node))
-        elif isinstance(node, (list, tuple)):
-            pending.extend(node)
     return False
 
 
@@ -2146,9 +2202,12 @@ def _transpile_to_js(
     policy: str | None = None,
     modules=(),
     context_schema: ContextSchema | None = None,
+    header: str = "",
+    debug_sites: list[DebugSite] | None = None,
 ) -> str:
     """Render the checked language subset for governed Node or the legacy standalone target."""
     from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
+    from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
     from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
     from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
     from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
@@ -2163,6 +2222,7 @@ def _transpile_to_js(
     from utf.thirsty_lang.range_value import RANGE_MODULE
     from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
     from utf.thirsty_lang.time_tools import TIME_MODULE
+    from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
     from utf.thirsty_lang.typesys import (
         BytesType,
         PositionalTupleType,
@@ -2173,12 +2233,12 @@ def _transpile_to_js(
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
-    _validate_build_mode(ast)
     block = module_shield(ast)
     if block is not None:
+        _validate_build_mode(ast)
         if policy is None:
             raise ValueError("a shield requires a policy-bound Node host")
-        return _shield_javascript(
+        return header + _shield_javascript(
             checked_body(block), policy, context_schema=context_schema
         )
     lines = ["// Generated by Thirsty-Lang compiler", _JS_PRIMITIVES, ""]
@@ -2190,6 +2250,11 @@ def _transpile_to_js(
         *(module for module, _ in READ_TARGETS.values()),
     }
     programs = tuple(module.program for module in modules) if modules else (ast,)
+    if programs[0] is not ast:
+        raise ValueError("Governed JavaScript requires the checked module instance")
+    program_syntax = tuple(
+        _build_syntax_nodes(program, target="JS") for program in programs
+    )
     if not guarded and any(isinstance(stmt, TypeAliasDecl) for stmt in ast.stmts):
         raise ValueError("Type aliases require a policy-bound JavaScript host")
     interfaces = any(
@@ -2207,7 +2272,7 @@ def _transpile_to_js(
     callables = (
         interfaces
         or payload_enums
-        or any(_uses_callable_annotations(program) for program in programs)
+        or any(_uses_callable_annotations(nodes) for nodes in program_syntax)
     )
     if callables and not guarded:
         raise ValueError("Callable annotations require a policy-bound JavaScript host")
@@ -2225,6 +2290,7 @@ def _transpile_to_js(
     fountain_tests: set[int] = set()
     module_metadata = []
     for index, program in enumerate(programs):
+        syntax_nodes = program_syntax[index]
         checked = None
         tags: dict[int, str] = {}
         if guarded:
@@ -2234,10 +2300,12 @@ def _transpile_to_js(
                     raise ValueError(
                         "Governed JavaScript requires the checked module instance"
                     )
-            tags, tested_fountains = _js_nominal_metadata(program, index, checked)
+            tags, tested_fountains = _js_nominal_metadata(
+                program, index, checked, syntax_nodes
+            )
             closure_tags.update(tags)
             fountain_tests.update(tested_fountains)
-        module_metadata.append((checked, tags))
+        module_metadata.append((checked, tags, syntax_nodes))
     if policy is not None:
         prelude_index = len(lines)
         lines.append("")
@@ -2302,6 +2370,8 @@ def _transpile_to_js(
             strict=mode == "strict",
             csv=CSV_MODULE in imported_paths,
             graphemes=GRAPHEME_MODULE in imported_paths,
+            casing=CASING_MODULE in imported_paths,
+            timezones=TIMEZONE_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,
@@ -2353,6 +2423,7 @@ def _transpile_to_js(
                     if reads
                     else "  console.error(error.message);"
                 ),
+                JS_LOCATION_REPORT,
                 "  process.exitCode = error.status === 2 ? 2 : 1;",
                 "}",
             ]
@@ -2364,12 +2435,19 @@ def _transpile_to_js(
         lines.append(f"console.log(__display({_js_name('main')}));")
     if TimesStmt in runtime_features:
         lines.append(times_runtime())
-    return "\n".join(lines)
+    code = header + "\n".join(lines)
+    if guarded:
+        return emit_js_locations(
+            code,
+            tuple(module.path for module in modules) or ("<source>",),
+            debug_sites=debug_sites,
+        )
+    return code
 
 
-def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[int]]:
-    import dataclasses
-
+def _js_nominal_metadata(
+    ast, index: int, checked, syntax_nodes: tuple[object, ...]
+) -> tuple[dict[int, str], set[int]]:
     from utf.thirsty_lang.typesys import FountainType
 
     prefix = f"{index}:" if index else ""
@@ -2380,11 +2458,8 @@ def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[
     }
     # Local fountains can be used in nested signatures and field annotations.
     # Their contracts use the same module/declaration tag as their factories.
-    pending = [ast]
-    visited = set()
     tested_fountains: set[int] = set()
-    while pending:
-        node = pending.pop()
+    for node in syntax_nodes:
         if isinstance(node, ClassDecl):
             tags[id(node)] = _js_fountain_tag(node, index)
         if checked is not None and isinstance(node, TypeTest):
@@ -2395,19 +2470,6 @@ def _js_nominal_metadata(ast, index: int, checked) -> tuple[dict[int, str], set[
                 instruction.target_type, FountainType
             ):
                 tested_fountains.add(id(instruction.target_type.declaration_id))
-        if id(node) in visited:
-            continue
-        visited.add(id(node))
-        if len(visited) > 5000:
-            raise ValueError("JS AST analysis budget exceeded")
-        if dataclasses.is_dataclass(node):
-            pending.extend(
-                getattr(node, field.name)
-                for field in dataclasses.fields(node)
-                if field.name != "span"
-            )
-        elif isinstance(node, (list, tuple)):
-            pending.extend(node)
     return tags, tested_fountains
 
 
@@ -2432,6 +2494,7 @@ def _emit_js_module(
     fountain_tests,
     checked,
     nominal_tags,
+    syntax_nodes: tuple[object, ...],
     *,
     callables=False,
     payload_enums=False,
@@ -2443,10 +2506,8 @@ def _emit_js_module(
     from utf.thirsty_lang.js_host import collection_contract
     from utf.thirsty_lang.js_stdlib import NODE_MODULES
 
-    _validate_build_mode(ast)
+    _validate_build_mode(ast, syntax_nodes)
     pure = bool(ast.header and ast.header.mode == "pure")
-    # Governed Node also accepts anonymous callable values.
-    import dataclasses
 
     from utf.thirsty_lang.ast import ModuleHeader, Program
     from utf.thirsty_lang.typesys import (
@@ -2529,13 +2590,10 @@ def _emit_js_module(
     imports = {id(s) for s in ast.stmts if type(s) is ImportStmt}
     type_aliases = {id(stmt) for stmt in ast.stmts if isinstance(stmt, TypeAliasDecl)}
 
-    visited = 0
     runtime_features: set[type] = set()
     method_receivers: dict[int, str] = {}
 
-    def validate_calls(node, depth=0):
-        nonlocal visited
-        visited += 1
+    for node in syntax_nodes:
         if isinstance(node, (CombineExpr, MatchStmt, SipStmt, TimesStmt, TypeTest)):
             runtime_features.add(type(node))
         if isinstance(node, MatchStmt) and node.bindings:
@@ -2547,9 +2605,7 @@ def _emit_js_module(
             runtime_features.add(GeneratorDecl)
         if isinstance(node, SipStmt) and not isinstance(node.target, Identifier):
             raise ValueError("Governed Node sip requires a named mutable target")
-        if visited > 5000 or depth > 64:
-            raise ValueError("JS AST analysis budget exceeded")
-        if dataclasses.is_dataclass(node) and type(node) not in modeled_nodes:
+        if type(node) not in modeled_nodes:
             raise ValueError(f"JS target does not support {type(node).__name__}")
         if isinstance(node, ClassDecl):
             runtime_features.add(ClassDecl)
@@ -2621,15 +2677,6 @@ def _emit_js_module(
             callee = node.callee
             if not isinstance(callee, Identifier) or callee.name not in functions:
                 raise ValueError("JS target only supports calls to modeled functions")
-        if dataclasses.is_dataclass(node):
-            for field in dataclasses.fields(node):
-                if field.name != "span":
-                    validate_calls(getattr(node, field.name), depth + 1)
-        elif isinstance(node, (list, tuple)):
-            for item in node:
-                validate_calls(item, depth + 1)
-
-    validate_calls(ast)
 
     def validate_scope(statements, names=()):
         seen = set(names)
@@ -2671,7 +2718,7 @@ def _emit_js_module(
         from utf.thirsty_lang.checked_ir import check_module_ir
 
         checked = check_module_ir(ast)
-        _, tested_fountains = _js_nominal_metadata(ast, index, checked)
+        _, tested_fountains = _js_nominal_metadata(ast, index, checked, syntax_nodes)
         fountain_tests.update(tested_fountains)
 
     def contract_for(
@@ -2761,8 +2808,10 @@ def _emit_js_module(
         return contracts
 
     globals_ = bindings(ast.stmts) if guarded else None
+    module_start = len(lines)
     # Generate main execution
     for stmt in ast.stmts:
+        statement_start = len(lines)
         if isinstance(stmt, TypeAliasDecl):
             lines.append(f"__step('{stmt.span[0]}:{stmt.span[1]}');")
         elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
@@ -2834,6 +2883,11 @@ def _emit_js_module(
                 pure=pure,
             )
             lines.append("")
+            continue
+        if guarded:
+            mark_js_lines(lines, statement_start, span=stmt.span, statement=True)
+    if guarded:
+        mark_js_lines(lines, module_start, module=index)
     return runtime_features
 
 
@@ -2866,8 +2920,7 @@ def _emit_js_exports(ast, lines):
     lines.append(f"return __sourceNamespace([{entries}]);")
 
 
-_JS_PRIMITIVES_TEMPLATE = (
-    """'use strict';
+_JS_PRIMITIVES_TEMPLATE = """'use strict';
 const __repeatSequenceLimit = /*__SEQUENCE_RESULT_LIMIT__*/;
 const __repeatIndexMax = /*__REPEAT_INDEX_MAX__*/;
 const __immutableSequences = new WeakMap();
@@ -3042,9 +3095,7 @@ function __neg(v) {
   }
   throw new Error('Unsupported operator');
 }
-""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n")
-    + DECIMAL_RUNTIME
-)
+""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n") + DECIMAL_RUNTIME
 
 _JS_PRIMITIVES = (
     _JS_PRIMITIVES_TEMPLATE.replace(
@@ -3146,7 +3197,9 @@ def _js_expression(
         pure=pure,
     )
     if guarded:
-        return f"(__step('{expr.span[0]}:{expr.span[1]}'), {code})"
+        return mark_js_expression(
+            f"(__step('{expr.span[0]}:{expr.span[1]}'), {code})", expr.span
+        )
     return code
 
 
@@ -3783,7 +3836,16 @@ def _js_fountain(stmt, lines, indent, *, binding, contracts, names, contract_for
         )
 
 
-def _js_stmt(
+def _js_stmt(stmt, lines, indent=0, **context):
+    start = len(lines)
+    _emit_js_stmt(stmt, lines, indent, **context)
+    if context.get("contracts") is not None:
+        mark_js_lines(
+            lines, start, span=stmt.span, statement=not isinstance(stmt, BlockStmt)
+        )
+
+
+def _emit_js_stmt(
     stmt,
     lines,
     indent=0,

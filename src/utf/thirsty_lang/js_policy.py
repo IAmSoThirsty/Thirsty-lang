@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from time import monotonic_ns
@@ -26,8 +28,10 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
-from utf.thirsty_lang import csv_codec, grapheme_tools
+from utf.thirsty_lang import casing_tools, csv_codec, grapheme_tools, timezone_tools
+from utf.thirsty_lang._casing_data import UNICODE_VERSION as CASING_VERSION
 from utf.thirsty_lang._grapheme_data import UNICODE_VERSION
+from utf.thirsty_lang._timezone_data import TZDB_SHA256, TZDB_VERSION
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.crypto_tools import (
     RANDOM_TARGET_PREFIX,
@@ -87,6 +91,13 @@ from utf.thirsty_lang.js_stdlib import (
     json_response,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
+from utf.thirsty_lang.node_file_output import (
+    BUDGET_ENV,
+    FILE_OUTPUT_STOP_STATUS,
+    NodeFileOutputBudgetError,
+    NodeFileOutputBudgetExceeded,
+    reserve_file_output,
+)
 from utf.thirsty_lang.proof_obligations import derive_context_schema
 from utf.thirsty_lang.sqlite_snapshot import MODULE as SQLITE_MODULE
 from utf.thirsty_lang.stdout_audit import (
@@ -122,7 +133,18 @@ _GRAPHEME_OPERATIONS = {
     grapheme_tools.SPLIT_OP: grapheme_tools.split,
     grapheme_tools.COUNT_OP: grapheme_tools.count,
 }
+_CASING_OPERATIONS = {
+    casing_tools.LOWER_OP: casing_tools.lower,
+    casing_tools.UPPER_OP: casing_tools.upper,
+}
+_TZ_INSTANT_OPERATIONS: dict[str, Callable[[int, str], str | int]] = {
+    timezone_tools.FORMAT_OP: timezone_tools.format_local,
+    timezone_tools.OFFSET_OP: timezone_tools.offset_seconds,
+}
+_TZ_OPERATIONS = {*_TZ_INSTANT_OPERATIONS, timezone_tools.RESOLVE_OP}
 _DATA_IMPORTS = {
+    **dict.fromkeys(_TZ_OPERATIONS, timezone_tools.MODULE),
+    **dict.fromkeys(_CASING_OPERATIONS, casing_tools.MODULE),
     **dict.fromkeys(_GRAPHEME_OPERATIONS, grapheme_tools.MODULE),
     CRYPTO_COMPUTE: CRYPTO_MODULE,
     "json-parse": "thirst::json",
@@ -355,6 +377,12 @@ def _serve(
                 keys.add("hex")
             elif op == "normalize-text":
                 keys.add("form")
+            elif op in _CASING_OPERATIONS:
+                keys.update({"locale", "casing_version"})
+            elif op in _TZ_OPERATIONS:
+                keys.update({"zone", "tzdb_version", "tzdb_sha256"})
+                if op == timezone_tools.RESOLVE_OP:
+                    keys.add("occurrence")
             elif op in _GRAPHEME_OPERATIONS:
                 keys.add("grapheme_version")
             elif op == "json-parse-checked":
@@ -484,12 +512,11 @@ def _serve(
                 else:
                     limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
-                if op in {"read-bytes", READ_FILE_CHUNK}:
-                    try:
-                        input_root = Path.cwd()
-                    except OSError:
-                        print("Governed Node input read failed", file=stderr)
-                        return GUEST_OPERATION_FAILED
+                try:
+                    input_root = Path.cwd()
+                except OSError:
+                    print("Governed Node input read failed", file=stderr)
+                    return GUEST_OPERATION_FAILED
             elif op == "read-env":
                 env_key = environment_key(request["value"])
                 fallback = text_input(request["fallback"])
@@ -544,6 +571,21 @@ def _serve(
             file=stderr,
         )
         return 2
+
+    budget_value = os.environ.get(BUDGET_ENV)
+    budget_path = Path(budget_value) if budget_value is not None else None
+    if budget_path is not None and (
+        op in _FILE_WRITES or (op in READ_TARGETS and op != "read-env")
+    ):
+        # These adapters already require exact filesystem names and reject
+        # linked traversal. Protect the ledger, its journals and its directory.
+        requested = Path.cwd().joinpath(*parts)
+        private = budget_path.parent
+        if requested.is_relative_to(private) or (
+            op == "remove-entry" and private.is_relative_to(requested)
+        ):
+            print("Governance denied: host file output budget storage", file=stderr)
+            return 2
 
     with ExitStack() as resources:
         audit_db = os.environ.get("THIRSTY_JS_AUDIT_DB")
@@ -674,6 +716,41 @@ def _serve(
             except (TypeError, ValueError) as error:
                 print(f"Grapheme operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
+        elif op in _TZ_OPERATIONS:
+            if (
+                request["tzdb_version"] != TZDB_VERSION
+                or request["tzdb_sha256"] != TZDB_SHA256
+            ):
+                print("Incompatible bundled IANA time zone data", file=stderr)
+                return 1
+            try:
+                value = request["value"]
+                if op == timezone_tools.RESOLVE_OP:
+                    zone_result: str | int = timezone_tools.resolve_local(
+                        value, request["zone"], request["occurrence"]
+                    )
+                else:
+                    if (
+                        type(value) is not str
+                        or len(value) > 19
+                        or not re.fullmatch(r"0|-?[1-9][0-9]*", value)
+                    ):
+                        raise ValueError("Expected a Unix-microsecond integer")
+                    zone_result = _TZ_INSTANT_OPERATIONS[op](int(value), request["zone"])
+                output = json.dumps(str(zone_result), ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(f"Time zone operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _CASING_OPERATIONS:
+            if request["casing_version"] != CASING_VERSION:
+                print("Incompatible Unicode casing data version", file=stderr)
+                return 1
+            try:
+                result = _CASING_OPERATIONS[op](request["value"], request["locale"])
+                output = json.dumps(result, ensure_ascii=True).encode("ascii")
+            except (TypeError, ValueError) as error:
+                print(f"Casing operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
         elif op == "normalize-text":
             try:
                 normalized = normalize(request["value"], request["form"])
@@ -722,7 +799,7 @@ def _serve(
             try:
                 data: str | bool | list[str]
                 if op == "read-file":
-                    data = text_input(read_file(parts, limit))
+                    data = text_input(read_file(parts, limit, root=input_root))
                 elif op == "read-bytes":
                     data = read_file_bytes(parts, limit, root=input_root).hex()
                 elif op == READ_FILE_CHUNK:
@@ -750,6 +827,17 @@ def _serve(
             try:
                 if op in {"write-file", "write-bytes"}:
 
+                    def reserve_bytes(size: int) -> None:
+                        if budget_path is None:
+                            if "THIRSTY_JS_PYTHON" in os.environ:
+                                raise NodeFileOutputBudgetError(
+                                    "Node file output budget unavailable"
+                                )
+                            return
+                        before_mutation()
+                        reserve_file_output(budget_path, size)
+                        before_mutation()
+
                     @contextmanager
                     def publish_output(destination: str):
                         with PublicationDispatch(destination=destination) as dispatch:
@@ -769,6 +857,7 @@ def _serve(
                             file_text,
                             before_publish=before_mutation,
                             publication=publish_output,
+                            reserve_bytes=reserve_bytes,
                         )
                     else:
                         count = write_bytes_atomic(
@@ -777,6 +866,7 @@ def _serve(
                             root=workdir,
                             before_publish=before_mutation,
                             publication=publish_output,
+                            reserve_bytes=reserve_bytes,
                         )
                     output = str(count).encode("ascii")
                 elif op == "make-directory":
@@ -791,6 +881,12 @@ def _serve(
                     output = json.dumps(removed).encode("ascii")
             except _OutputDeadline:
                 return 124
+            except NodeFileOutputBudgetExceeded as error:
+                print(str(error), file=stderr)
+                return FILE_OUTPUT_STOP_STATUS
+            except NodeFileOutputBudgetError as error:
+                print(str(error), file=stderr)
+                return 1
             except (CapabilityDenied, PublicationIntentDenied):
                 print(f"Governance denied: {operation}", file=stderr)
                 return 2

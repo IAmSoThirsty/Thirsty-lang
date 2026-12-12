@@ -79,7 +79,9 @@ explicit host configuration.
 
 Lexical and parser failures retain failure provenance and cannot become a
 successful partial program, including in explicit compatibility execution.
-Formatting refuses malformed source before writing. Source tooling reads and
+The source formatter preserves line and nested block comments. It checks the
+parsed program and the comments before writing and reports a nonzero status
+for missing files or a failed check. Source tooling reads and
 writes UTF-8 independently of the host's text locale.
 
 These are language/runtime boundaries. They do not establish OS isolation,
@@ -2225,6 +2227,69 @@ An import decision documents admission and checked source identity.
 Completion of the imported module and foreign dependencies still require
 separate evidence.
 
+### Guest source locations for runtime errors
+
+An uncaught ordinary guest error prints its originating source location on
+standard error after the message. The location uses a quoted source name and
+one-based line and column, for example `at "report.thirsty":2:12`. Local
+dependency locations identify the path relative to the entry source directory.
+This reports the failing guest expression or statement, including failures
+inside called functions. Errors recovered by a guest handler do not print a
+location. Terminal governance denials and execution stops retain their own
+diagnostics.
+
+The reference host's `--trace` adds the Python traceback. The governed Node
+runner uses the locations in the verified compiler output. Older verified
+JavaScript artifacts remain executable with their original diagnostics.
+Rebuild them to include guest locations.
+
+### Reference source debugger
+
+```text
+thirsty run report.thirsty --policy report.tarl --authority operator --debug
+```
+
+The reference debugger pauses before the first executable statement. Type
+`step` to run that statement and pause at the next one, including inside a
+called function. Type `continue` to run to the next breakpoint or completion.
+
+- `break 12` sets a breakpoint in the source currently paused.
+- `break library/report.thirsty:12` sets a breakpoint in a local dependency.
+  Use dependency paths relative to the entry source directory.
+- `breaks` lists breakpoints, and `clear` takes the same location as `break`.
+- `where` prints the current source location.
+- `quit` stops the run. End of input at a pause stops it as well.
+
+The debugger reads the controlling console and prints its messages on standard
+error. Redirected program input remains available to `sip`.
+Use `--debug-commands FILE` to load a UTF-8 command script before the run.
+Each command occupies one line. Blank lines and lines starting with `#`
+are ignored.
+
+Stepping uses normal statement dispatch. Policy decisions and execution
+limits still apply. Time spent paused counts toward the run's deadline,
+which is checked before the next statement runs.
+
+### Governed Node source debugger
+
+Build the JavaScript artifact with the ordinary build command, then launch it
+with the debugger.
+
+```text
+thirsty build report.thirsty --target js --policy report.tarl
+thirsty run-js report.js --policy report.tarl --authority operator --debug
+```
+
+The Node debugger accepts the same commands and source paths as the reference
+debugger, including `--debug-commands FILE`. It uses the compiler's statement
+locations and requires an artifact matching the current compiler output.
+Rebuild an older artifact before debugging it.
+
+The operator connects through a local channel. The debugger leaves the
+verified JavaScript bytes intact. The host deadline includes time at a
+breakpoint. Quitting ends the paused execution before the next statement can
+run. Governed `sip` continues to use the program's standard input.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to
@@ -2663,6 +2728,26 @@ defining bindings, strict mode, and the active effect limits. Primitive annotati
 as `Int` and `int`. A visible nominal type in the defining scope takes
 priority when it has the same name.
 
+For an unannotated result, the checker uses reachable explicit returns and
+the body's final statement when control reaches the end. For example,
+`glass(amount: Int) { amount + 1 }` produces an `Int` when called. A branch
+that can return `none` contributes `Void`. A cleanup that always returns
+supplies the result and supersedes returns from the protected body. A result
+that depends on an unknown argument or an unresolved recursive call can still
+be `Any`.
+
+Calling a lambda expression immediately gives the checker the types of its
+actual arguments. For example, `(glass(amount) { return amount })(42)` has
+result type `Int`. Named arguments supply the type of their matching parameter.
+An omitted parameter uses the type of its default, which can read earlier
+parameters. The same rule applies in a direct pipeline stage or in a cascaded
+call. A lambda stored before invocation keeps gradual typing for parameters
+without annotations. Explicit parameter annotations still apply.
+
+Use a declared result when a lambda must satisfy a runtime `Callable`
+contract with a concrete result type. The inferred result is used to check
+source expressions and calls.
+
 A lambda assigned directly to a variable can recurse through that binding.
 In a compound initializer, a closure that reads the binding being installed
 receives `E013` because it could run on either side of initialization.
@@ -3036,6 +3121,34 @@ They refuse more than 30 consecutive nonstarters after the chosen
 decomposition to bound canonical reordering work.
 
 
+### Locale-aware Unicode casing
+
+Import `thirst::casing` to convert text with an explicit Unicode casing profile.
+
+```thirsty
+import "thirst::casing" as casing
+
+pour casing.lower("Iİ", "tr")
+pour casing.upper("Straße", "und")
+```
+
+Both `lower(value, locale)` and `upper(value, locale)` return a String.
+`und` selects default casing. `tr`, `az`, and `lt` select Turkish,
+Azerbaijani, and Lithuanian tailoring. Profile codes are ASCII
+case-insensitive. Other codes produce a catchable data error.
+
+Both hosts apply the pinned Unicode 17.0.0 rules, including contextual Greek
+final sigma and the position of combining dots in language-specific casing.
+Case conversion operates directly on the original Unicode scalars. Use `thirst::text.normalize` for explicit normalization.
+Casing uses bounded input, output, and scan work.
+
+The policy must allow importing `thirst::casing`. Its operations have no
+ambient effects and may run within an explicit empty function effect bound.
+The casing tables can be regenerated with
+`python scripts/build_casing_tables.py UCD_DIRECTORY src/utf/thirsty_lang/_casing_data.py`.
+The generator checks the hashes of the
+[Unicode 17.0.0 data files](https://www.unicode.org/Public/17.0.0/ucd/).
+
 ### Unicode grapheme clusters
 
 Use the `thirst::grapheme` namespace to work with Unicode extended grapheme
@@ -3096,6 +3209,37 @@ milliseconds. These operations require separate TARL `read` permissions
 for `thirst::time.now` and `thirst::time.epoch_ms`. Passing a clock
 function through an alias or an imported module retains its pure-scope
 restrictions. The reference host retains its existing `sleep` operation.
+
+
+### Named IANA time zones
+
+Use `thirst::timezone` for exact conversion with the bundled IANA 2026f
+snapshot. Both the reference host and governed Node use the same 598 zone
+names and aliases, including historical UTC offsets.
+
+```thirsty
+import "thirst::timezone" as zone
+
+drink instant = zone.resolve_local("2024-11-03T01:30:00", "America/New_York", "later")
+pour zone.format_local(instant, "America/New_York")
+pour zone.offset_seconds(instant, "America/New_York")
+```
+
+`resolve_local(text, zone, occurrence)` accepts a local timestamp without an
+offset, with up to six fractional digits. It returns an Int of Unix
+microseconds. Use `"reject"`, `"earlier"`, or `"later"` to select the
+occurrence of a repeated wall time. A skipped wall time produces a data
+error for every selection. `format_local(instant, zone)` returns a local
+timestamp with six fractional digits and a numeric UTC offset. Historical
+offsets can include seconds. `offset_seconds(instant, zone)` returns
+the signed offset as an Int.
+
+The policy must allow importing `thirst::timezone`. These operations
+use the bundled data offline and can run under an empty effect bound.
+They use the language's Unix-microsecond timeline for years 0001 through
+9999. The archive is generated with `scripts/build_timezone_data.py`
+from the hash-pinned [Python tzdata 2026.6 wheel](https://pypi.org/project/tzdata/2026.6/).
+
 
 ### Exact decimal arithmetic
 

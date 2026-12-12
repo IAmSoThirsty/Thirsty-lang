@@ -3,6 +3,9 @@ Thirsty-Lang AST-based Code Formatter
 Pretty-prints Thirsty-Lang AST nodes with proper indentation and canonical style.
 """
 
+from bisect import bisect_left
+from dataclasses import fields, is_dataclass
+
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -67,6 +70,7 @@ from utf.thirsty_lang.ast import (
     StructDecl,
     Subscript,
     SymbolExpr,
+    SymbolStmt,
     ThrowStmt,
     TimesStmt,
     TypeAliasDecl,
@@ -77,8 +81,11 @@ from utf.thirsty_lang.ast import (
     YieldStmt,
     comprehension_clauses,
 )
+from utf.thirsty_lang.diagnostics import DiagnosticBundle
 from utf.thirsty_lang.effect_bounds import format_effects
-from utf.thirsty_lang.token import TokenType
+from utf.thirsty_lang.frontend import parse_source
+from utf.thirsty_lang.lexer import SourceLayout
+from utf.thirsty_lang.token import Token, TokenType
 
 INDENT = "    "
 
@@ -133,7 +140,8 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
     prefix = INDENT * indent
 
     if isinstance(node, BlockStmt):
-        return format_block(node, indent)
+        body = format_block(node, indent + 1)
+        return f"{prefix}{{\n{body}\n{prefix}}}"
 
     elif isinstance(node, VariableDecl):
         mut = "mut " if node.is_mut else ""
@@ -268,6 +276,9 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
         target = _format_expression_at_statement_start(node.target)
         value = format_expr(node.value, 0)
         return f"{prefix}{target} = {value}"
+
+    elif isinstance(node, SymbolStmt):
+        return f"{prefix}symbol {node.symbol_name}"
 
     elif isinstance(node, ImportStmt):
         alias = f" as {node.alias}" if node.alias else ""
@@ -675,3 +686,146 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
 def format(ast: Program) -> str:
     """Top-level format function. Returns formatted source code string."""
     return format_program(ast) + "\n"
+
+
+class FormatSafetyError(ValueError):
+    """A source rewrite could not preserve valid syntax or its comments."""
+
+
+def _same_syntax(left: object, right: object) -> bool:
+    if type(left) is not type(right):
+        return False
+    if is_dataclass(left) and not isinstance(left, type):
+        return all(
+            field.name == "span"
+            or _same_syntax(getattr(left, field.name), getattr(right, field.name))
+            for field in fields(left)
+        )
+    if isinstance(left, (list, tuple)) and isinstance(right, (list, tuple)):
+        return len(left) == len(right) and all(
+            _same_syntax(a, b) for a, b in zip(left, right, strict=True)
+        )
+    if isinstance(left, dict) and isinstance(right, dict):
+        return tuple(left) == tuple(right) and all(
+            _same_syntax(value, right[key]) for key, value in left.items()
+        )
+    return bool(left == right)
+
+
+_OPTIONAL_FORMAT_PUNCTUATION = {TokenType.LPAREN, TokenType.RPAREN, TokenType.SEMICOLON}
+
+
+def _comment_slots(
+    source: str,
+    before: SourceLayout,
+    source_tokens: list[Token],
+    formatted_tokens: list[Token],
+) -> dict[int, list[tuple[str, bool]]]:
+    # Formatting can add or remove grouping and terminators. Other token
+    # kinds must still have a one-to-one ordering before we restore comments.
+    original = [token.type for token in source_tokens]
+    formatted = [token.type for token in formatted_tokens]
+    source_anchors = [
+        index
+        for index, kind in enumerate(original)
+        if kind not in _OPTIONAL_FORMAT_PUNCTUATION
+    ]
+    formatted_anchors = [
+        index
+        for index, kind in enumerate(formatted)
+        if kind not in _OPTIONAL_FORMAT_PUNCTUATION
+    ]
+    if [original[i] for i in source_anchors] != [
+        formatted[i] for i in formatted_anchors
+    ]:
+        raise FormatSafetyError("cannot match comment positions in formatted source")
+
+    slots: dict[int, list[tuple[str, bool]]] = {}
+    previous_comment_end = 0
+    for comment in before.comments:
+        index = comment.next_token
+        gap = bisect_left(source_anchors, index)
+        start = source_anchors[gap - 1] + 1 if gap else 0
+        formatted_start = formatted_anchors[gap - 1] + 1 if gap else 0
+        end = source_anchors[gap]
+        formatted_end = formatted_anchors[gap]
+        destination = (
+            formatted_end
+            if index == end
+            else min(formatted_start + index - start, formatted_end)
+        )
+
+        preceding_token_end = before.token_offsets[index - 1][1] if index else 0
+        preceding_end = max(preceding_token_end, previous_comment_end)
+        starts_line = "\n" in source[preceding_end : comment.start]
+        slots.setdefault(destination, []).append(
+            (source[comment.start : comment.end], starts_line)
+        )
+        previous_comment_end = comment.end
+    return slots
+
+
+def _insert_comments(
+    rendered: str,
+    layout: SourceLayout,
+    slots: dict[int, list[tuple[str, bool]]],
+) -> str:
+    chunks = []
+    cursor = 0
+    offsets = layout.token_offsets
+    for index, comments in slots.items():
+        left = offsets[index - 1][1] if index else 0
+        right = offsets[index][0] if index < len(offsets) else len(rendered)
+        chunks.append(rendered[cursor:left])
+        columns = rendered[rendered.rfind("\n", 0, right) + 1 : right]
+        indent = columns[: len(columns) - len(columns.lstrip(" \t"))]
+        ends_line = False
+        for number, (comment, starts_line) in enumerate(comments):
+            if left or number:
+                chunks.append("\n" + indent if ends_line or starts_line else " ")
+            chunks.append(comment)
+            ends_line = comment.startswith("//")
+        gap = rendered[left:right]
+        if ends_line and "\n" not in gap:
+            gap = "\n" + (indent if index < len(offsets) else "")
+        elif not gap and index < len(offsets):
+            gap = " "
+        chunks.append(gap)
+        cursor = right
+    chunks.append(rendered[cursor:])
+    return "".join(chunks)
+
+
+def format_source(source: str) -> str:
+    """Format source with its comments, validating the structure before returning."""
+    original_layout = SourceLayout()
+    original, diagnostics, source, original_tokens = parse_source(
+        source, layout=original_layout
+    )
+    if diagnostics or original.parse_failed:
+        detail = DiagnosticBundle(diagnostics).format_all()
+        raise FormatSafetyError(
+            f"refusing to format malformed source\n{detail}".rstrip()
+        )
+
+    rendered = format(original)
+    layout = SourceLayout()
+    reparsed, diagnostics, rendered, tokens = parse_source(rendered, layout=layout)
+    if diagnostics or not _same_syntax(original, reparsed):
+        raise FormatSafetyError("formatted source would change the parsed program")
+    if not original_layout.comments:
+        return rendered
+
+    slots = _comment_slots(source, original_layout, original_tokens, tokens)
+    restored = _insert_comments(rendered, layout, slots)
+    final_layout = SourceLayout()
+    final, diagnostics, restored, _ = parse_source(restored, layout=final_layout)
+    before = [
+        source[comment.start : comment.end] for comment in original_layout.comments
+    ]
+    after = [restored[comment.start : comment.end] for comment in final_layout.comments]
+    if diagnostics or not _same_syntax(original, final) or before != after:
+        raise FormatSafetyError(
+            "formatted source would change the program or its comments"
+        )
+    return restored

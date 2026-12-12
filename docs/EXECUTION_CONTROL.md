@@ -76,6 +76,36 @@ third record. With a limit of nine, the empty third record also fits.
 Rebuild existing Node artifacts to adopt this runtime change. Shield runs
 continue to use their signed one-use output grants and reject this flag.
 
+## Cumulative file output budget
+
+Both hosts give ordinary runs 16,777,216 bytes (16 MiB) of guest file output.
+Use `--max-file-output-bytes N` with `thirsty run` or `thirsty run-js` to
+set a nonnegative signed 64-bit limit. The reference embedding API exposes
+the same setting as `ExecutionLimits(max_file_output_bytes=N)`.
+
+Atomic text writes count canonical UTF-8 bytes. Atomic binary writes count
+the length of the Bytes value. The reference host's legacy `fs.write_file`
+counts canonical UTF-8 bytes while retaining its existing host text
+encoding and newline handling. Empty payloads consume zero bytes.
+Directory creation, removal, file reads, and stdout have their existing
+authority and execution controls.
+
+An admitted write reserves its payload bytes before opening or staging the
+destination. The charge remains if a later I/O or publication check fails.
+Each write still requires TARL admission. When a payload exceeds the
+remaining allowance, the whole run stops with exit status 1 even inside a
+guest exception handler. The stopped write does not create, stage, or
+truncate its destination and does not record a publication intent. Earlier
+effects may already be visible.
+
+The allowance is shared across imports and calls, including reference
+cascades and joined interpreters. A tighter reference embedding limit takes
+account of bytes already charged. Each new run starts with a fresh
+allowance. The verified launcher also enforces the budget on existing Node
+artifacts. Rebuild an older artifact to get the specific stop diagnostic in
+programs that read data. Shield launches use a separate supervisor and reject
+this flag.
+
 ## Cumulative stdin budget
 
 An ordinary run starts with 1,048,576 bytes of input allowance. Use
@@ -533,6 +563,12 @@ A reference importer can retain effects that completed before the import. The
 formatter and compiler reject the input before replacing their output. The REPL also
 checks its accumulated declarations against the AST limits. Use `.clear` to
 start a fresh session when the retained declarations reach those limits.
+
+The JavaScript compiler and the strict-build initialization check use the
+same syntax traversal as the frontend. Each compiled JavaScript module has
+an analysis limit of 5,000 syntax nodes and 100,000 total visits, including
+list entries and literal fields. The frontend nesting limit still applies.
+The compiler checks those limits before writing the JavaScript artifact.
 
 ## Local source import budget
 

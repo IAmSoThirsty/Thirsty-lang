@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.16**
+- **Canonical bridge manual for Thirsty-Lang 0.9.17**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.16 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.17 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.16 wheel configuration packages these namespaces:
+The 0.9.17 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.16 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.17 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.16 Python package build and are not part of its
+are not included in the 0.9.17 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.16 installation.
+Use an isolated environment for the pinned 0.9.17 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.16-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.17-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.16-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.17-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -480,8 +480,13 @@ known functions or struct/enum constructors retains each possible signature
 internally as
 `FunctionUnionType`, displayed as `CallableChoice[...]`. A call must satisfy
 every possible signature; this is not overload selection. Nominal declaration
-identity is retained. Explicit `Any`, lambda inference, and imported dynamic
-callables remain gradual; there is no new source function-type annotation.
+identity is retained. Source `Callable` annotations provide declared function
+contracts. An unannotated lambda result is inferred from reachable explicit
+returns and implicit completion. When the lambda expression is called
+immediately, the checker also uses the supplied arguments and omitted defaults
+to infer its parameter types. This applies to a direct pipeline stage as well.
+Explicit `Any` and unannotated parameters of stored callables retain gradual
+typing. Only annotations establish runtime callable contracts.
 
 Runtime calls require the exact positional argument count for functions,
 lambdas, morphs, governed functions, methods, and fountain initializers.
@@ -836,15 +841,31 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.16 standard library registers 17 namespaces:
+The 0.9.17 reference host registers 28 standard library namespaces:
 
 ```text
-thirst::time          thirst::crypto       thirst::reservoir
-thirst::fs            thirst::path         thirst::json
-thirst::http          thirst::env          thirst::process
-thirst::log           thirst::test         thirst::collections
-thirst::net           thirst::sqlite       thirst::yaml
-thirst::toml          thirst::tscgb
+thirst::binary       thirst::casing       thirst::collections
+thirst::crypto       thirst::csv          thirst::decimal
+thirst::env          thirst::file_chunks  thirst::fs
+thirst::grapheme     thirst::http         thirst::iter
+thirst::json         thirst::log          thirst::net
+thirst::path         thirst::process      thirst::range
+thirst::reservoir    thirst::sqlite       thirst::statistics
+thirst::test         thirst::text         thirst::time
+thirst::timezone     thirst::toml         thirst::tscgb
+thirst::yaml
+```
+
+Governed Node accepts 21 of those namespace imports. Individual exports vary by host, so check the runtime limits for each module.
+
+```text
+thirst::binary       thirst::casing       thirst::collections
+thirst::crypto       thirst::csv          thirst::decimal
+thirst::env          thirst::file_chunks  thirst::fs
+thirst::grapheme     thirst::iter         thirst::json
+thirst::path         thirst::range        thirst::reservoir
+thirst::sqlite       thirst::statistics   thirst::text
+thirst::time         thirst::timezone     thirst::tscgb
 ```
 
 Global built-ins are:
@@ -865,6 +886,9 @@ Governed mode wraps the functions currently declared in
 |---|---|
 | `thirst::fs` | `read_file`, `read_bytes`, `exists`, `list_dir` as `read`. `write_file`, `write_file_atomic`, `write_bytes_atomic`, `mkdir`, `remove` as `write`. |
 | `thirst::file_chunks` | `read` requires a file-specific `read` grant for each positioned binary read. |
+| `thirst::time` | `now` and `epoch_ms` as `read`. `sleep` as `execute`. |
+| `thirst::crypto` | `random_bytes` and `uuid4` as `read`. |
+| `thirst::path` | `absolute` and `relative` as `read`. |
 | `thirst::http` | `get`, `post`, `put`, `delete` as `network` |
 | `thirst::net` | TCP/UDP connect, listen/bind, accept, send, receive, and close as `network` |
 | `thirst::env` | `get`, `all` as `read`; `set` as `write` |
@@ -873,9 +897,8 @@ Governed mode wraps the functions currently declared in
 | `thirst::test` | `describe`, `it` as `write` |
 | `thirst::sqlite` | `connect`, `execute`, `close` as `write`; `query` as `read` |
 
-This table is a boundary, not a claim that every callable in all 17 namespaces
-is mediated. The interpreter additionally wraps time reads/sleep and crypto
-randomness/UUID for effect checks. A production embedding must inspect every
+The capability map identifies the operations that require a grant beyond the
+namespace import. A production embedding must inspect every
 additional host adapter it exposes and route external effects through the broker.
 
 Guarded removal on the reference and Node hosts opens exactly one named file
@@ -886,18 +909,23 @@ for runnable commands and platform behavior.
 
 ### 8.3 Package manager scope
 
-`thirsty add`, `thirsty lock`, and `thirsty audit` manage local manifest and
-lock integrity. Lockfile version 2 binds actual project source bytes, manifest
-bytes, bundled runtime source, and Python version. It resolves local source
-paths and bundled stdlib only; it does not download packages from a live
-remote dependency registry. Do not treat a generated lockfile as supply-chain
-verification of externally fetched code.
+`thirsty add`, `thirsty lock`, and `thirsty audit` manage manifest and lock integrity. Version 2 records local source dependencies. Version 3 also records resolved catalog sources and transitive dependencies. Version 4 authenticates selected catalog releases against the publisher keys pinned in the manifest.
 
-`thirsty run --locked` requires the local lock integrity check to pass.
+Use `thirsty package-fetch ORIGIN` to download signed package sources from a selected HTTPS mirror. The command verifies publisher signatures and downloaded source hashes before publishing any source file. Lock creation and `thirsty run --locked` work offline using local source bytes. See [Offline package catalogs](GENERAL_PURPOSE_LANGUAGE.md#offline-package-catalogs) for signing, trust pins, and governed Node examples.
+
+### Runtime error locations
+
+The reference interpreter and newly built governed Node programs report the
+guest source filename, line, and column for an uncaught ordinary runtime
+error. A failure in a local dependency identifies that dependency relative
+to the entry directory. Look for a location such as
+`at "table/report.thirsty":2:12` on standard error. Use `thirsty run --trace`
+when you also need the reference host traceback. Terminal governance
+denials and execution stops use their existing diagnostics.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.16 command family. Use each command's `--help` for
+The following is the 0.9.17 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -906,17 +934,29 @@ Subcommands:
 
 ```text
 run
-run-js
 repl
 fmt
 new
+check
 build
+verify-js
+node-release
+run-js
+shield-stop
+shield-renew
+shield-report
+shield-inbox
+shield-ack
 prove
 explain-denial
 govern
 add
 audit
 lock
+package-sign
+package-fetch
+perimeter
+verify-binary-admission
 doctor
 lsp
 docs
@@ -2006,7 +2046,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.16-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.17-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -2027,9 +2067,10 @@ including `pour`, `sip`, `print`, and effectful standard-library calls through
 aliases or callbacks.
 Select the module mode that matches the intended contract.
 Imports still require policy permission in pure mode, including imports of
-deterministic libraries. The reviewed stdlib inventory has 101 exports: 43 with
-direct mediated effects and 58 without direct ambient effects. The latter can
-mutate guest data or call callbacks, whose active restrictions remain in force.
+deterministic libraries. The standard-library inventory records whether each
+export directly requests a mediated effect. Functions without ambient effects
+can mutate guest data or invoke callbacks. Active restrictions still apply
+inside those callbacks.
 
 ### An imported core file requires policy
 
@@ -2045,7 +2086,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.16 |
+| Term | Meaning in Thirsty-Lang 0.9.17 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -2161,7 +2202,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.16 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.17 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

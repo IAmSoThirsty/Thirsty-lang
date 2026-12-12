@@ -22,23 +22,32 @@ def launch_with_stdin(
     timeout: float,
     *,
     max_stdin_bytes: int,
+    debugger_endpoint: str | None = None,
 ) -> int:
     """Publish a private copy after the child is inside deadline containment."""
     with TemporaryDirectory(prefix="thirsty-node-stdin-") as directory:
         pending = Path(directory) / "pending.js"
         published = Path(directory) / "program.js"
         pending.write_bytes(code)
+        bootstrap = _BOOTSTRAP
+        debugger_arguments: list[str] = []
+        if debugger_endpoint is not None:
+            from utf.thirsty_lang.node_debugger import debugger_bootstrap
+
+            bootstrap = _HANDOFF_BOOTSTRAP + debugger_bootstrap()
+            debugger_arguments.append(debugger_endpoint)
         return run_with_deadline(
             [
                 node,
                 "--input-type=commonjs",
                 "--eval",
-                _BOOTSTRAP,
+                bootstrap,
                 "--",
                 str(published),
                 str(len(code)),
                 hashlib.sha256(code).hexdigest(),
                 str(max_stdin_bytes),
+                *debugger_arguments,
             ],
             None,
             env,
@@ -47,7 +56,7 @@ def launch_with_stdin(
         )
 
 
-_BOOTSTRAP = r"""
+_HANDOFF_BOOTSTRAP = r"""
 'use strict';
 const fs = require('node:fs');
 const {createHash} = require('node:crypto');
@@ -115,12 +124,15 @@ const programFs = Object.create(fs, {
   }},
 });
 const programRequire = name => name === 'node:fs' ? programFs : require(name);
-compileFunction(source, ['require'], {filename: 'verified-thirsty-program.js'})(programRequire);
+const filename = 'verified-thirsty-program.js';
+function executeVerified() {
+  compileFunction(source, ['require'], {filename})(programRequire);
+}
 """
 
-STDIN_RUNTIME = (
-    f"const __stdinLineLimit = {STDIN_LINE_LIMIT};\n"
-    + r"""
+_BOOTSTRAP = _HANDOFF_BOOTSTRAP + "\nexecuteVerified();\n"
+
+STDIN_RUNTIME = f"const __stdinLineLimit = {STDIN_LINE_LIMIT};\n" + r"""
 const {readSync: __readStdinByte} = require('node:fs');
 let __stdinLineFailed = false;
 function __sip(loc) {
@@ -153,4 +165,3 @@ function __sip(loc) {
   }
 }
 """
-)

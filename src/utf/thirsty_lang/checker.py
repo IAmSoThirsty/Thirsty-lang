@@ -5,6 +5,7 @@ Lexical scoping, type checking, governance validation, and error reporting.
 
 from collections.abc import Iterable
 from contextlib import contextmanager
+from dataclasses import replace
 from enum import Enum
 from typing import cast
 
@@ -85,6 +86,7 @@ from utf.thirsty_lang.ast import (
 )
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
+from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
 from utf.thirsty_lang.control_flow_instructions import (
     BranchInstruction,
     CleanupInstruction,
@@ -150,7 +152,9 @@ from utf.thirsty_lang.invocation_instructions import (
     PipelineInstruction,
 )
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
+from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
+from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
 from utf.thirsty_lang.typesys import (
     MAX_POSITIONAL_TUPLE_ITEMS,
     TYPE_TEST_TARGETS,
@@ -381,6 +385,7 @@ class Checker:
         self._source_imports = source_imports
         self.errors: list[Diagnostic] = []
         self.current_function_return_type: Type | None = None
+        self._lambda_values: dict[int, Type] | None = None
         self._generator_item_type: Type | None = None
         self._effect_bound: EffectBound | None = None
         self._requested_mode = mode
@@ -795,9 +800,9 @@ class Checker:
                 self._check_effect(stmt, "import", stmt.module_path)
             self._check_import_stmt(stmt)
         elif isinstance(stmt, ExprStmt):
-            self._check_expr(stmt.expr)
+            self._record_lambda_value(stmt, self._check_expr(stmt.expr))
         elif isinstance(stmt, CascadeCall):
-            self._check_expr(stmt)
+            self._record_lambda_value(stmt, self._check_expr(stmt))
         elif isinstance(stmt, SecurityBlock):
             reason = (
                 "stdout shield must be the only top-level statement in an explicitly governed module"
@@ -1062,7 +1067,11 @@ class Checker:
             )
 
     def _check_lambda(
-        self, expr: LambdaExpr, binding: dict | None = None
+        self,
+        expr: LambdaExpr,
+        binding: dict | None = None,
+        *,
+        supplied_types: tuple[Type | None, ...] | None = None,
     ) -> FunctionType:
         param_types = [
             (
@@ -1098,21 +1107,35 @@ class Checker:
         previous_return = self.current_function_return_type
         previous_item = self._generator_item_type
         previous_bound = self._effect_bound
+        previous_values = self._lambda_values
+        values: dict[int, Type] | None = (
+            {} if not generator and expr.return_type is None else None
+        )
+        self._lambda_values = values
         self._generator_item_type = None
         self.enter_scope(deferred=True)
         try:
-            for index, ((name, _), parameter_type) in enumerate(
-                zip(expr.params, param_types, strict=True)
-            ):
+            for index, (name, annotation) in enumerate(expr.params):
+                parameter_type = param_types[index]
+                default_type = None
                 if index >= first_default:
-                    self._check_parameter_default(
+                    default_type = self._check_parameter_default(
                         expr.defaults[index - first_default], parameter_type
                     )
+                if supplied_types is not None and annotation is None:
+                    inferred = supplied_types[index]
+                    if inferred is None:
+                        inferred = default_type
+                    if inferred is not None:
+                        parameter_type = inferred
+                        param_types[index] = inferred
                 if not self.scope.declare(
                     name, {"type": parameter_type, "is_mut": False, "kind": "param"}
                 ):
                     self.errors.append(make_error("E010", span=expr.span, name=name))
-            self.current_function_return_type = VoidType() if generator else return_type
+            self.current_function_return_type = (
+                VoidType() if generator else return_type if values is None else None
+            )
             self._generator_item_type = item_type
             self._effect_bound = intersect_effects(previous_bound, bound)
             self._check_block(expr.body)
@@ -1120,7 +1143,14 @@ class Checker:
             self.current_function_return_type = previous_return
             self._generator_item_type = previous_item
             self._effect_bound = previous_bound
+            self._lambda_values = previous_values
             self.exit_scope()
+        if values is not None:
+            # Recursive calls saw the provisional signature. Returning the
+            # lambda itself must not make that signature self-referential.
+            return replace(
+                signature, return_type=infer_lambda_result(expr.body, values)
+            )
         return signature
 
     def _check_generator_item_type(
@@ -1262,7 +1292,7 @@ class Checker:
             self.errors = previous_errors
             self._collecting_predicate_facts = previous_capture
 
-    def _check_parameter_default(self, default: Expr, expected: Type) -> None:
+    def _check_parameter_default(self, default: Expr, expected: Type) -> Type:
         actual = self._check_expr(default)
         if not self._is_expr_assignable(default, actual, expected):
             self.errors.append(
@@ -1273,6 +1303,8 @@ class Checker:
                     expected=type_to_string(expected),
                 )
             )
+
+        return actual
 
     def _is_expr_assignable(self, expr: Expr, actual: Type, expected: Type) -> bool:
         """Contextual construction may widen fresh values, never shared children."""
@@ -1908,9 +1940,14 @@ class Checker:
             with self._under_guard(facts or {}):
                 return self._check_stmt(stmt)
 
+    def _record_lambda_value(self, stmt: Stmt | Expr, actual: Type) -> None:
+        if self._lambda_values is not None:
+            self._lambda_values[id(stmt)] = actual
+
     def _check_return_stmt(self, stmt: ReturnStmt) -> None:
         value = stmt.value
         actual = self._check_expr(value) if value is not None else VoidType()
+        self._record_lambda_value(stmt, actual)
         expected = self.current_function_return_type
         if self._control_flow_instructions is not None:
             self._control_flow_instructions[id(stmt)] = ReturnInstruction(
@@ -1938,6 +1975,7 @@ class Checker:
         instructions = self._write_instructions if record else None
         destination: WriteDestination | None = None
         actual = self._check_expr(stmt.value)
+        self._record_lambda_value(stmt, actual)
         expected: Type = AnyType()
         expected_types: list[Type] | None = None
         assignment = None
@@ -2039,6 +2077,33 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == TIMEZONE_MODULE:
+            descriptor = ModuleType(
+                TIMEZONE_MODULE,
+                {
+                    "format_local": FunctionType(
+                        [IntType(), StringType()], StringType(), effects=frozenset()
+                    ),
+                    "offset_seconds": FunctionType(
+                        [IntType(), StringType()], IntType(), effects=frozenset()
+                    ),
+                    "resolve_local": FunctionType(
+                        [StringType(), StringType(), StringType()],
+                        IntType(),
+                        effects=frozenset(),
+                    ),
+                },
+            )
+        elif stmt.module_path == CASING_MODULE:
+            descriptor = ModuleType(
+                CASING_MODULE,
+                {
+                    name: FunctionType(
+                        [StringType(), StringType()], StringType(), effects=frozenset()
+                    )
+                    for name in ("lower", "upper")
+                },
+            )
         elif stmt.module_path == GRAPHEME_MODULE:
             descriptor = ModuleType(
                 GRAPHEME_MODULE,
@@ -2218,14 +2283,18 @@ class Checker:
                 )
             signatures[name] = FunctionType(
                 [
-                    self._resolve_type(annotation, stmt, deferred=True)
-                    if annotation
-                    else AnyType()
+                    (
+                        self._resolve_type(annotation, stmt, deferred=True)
+                        if annotation
+                        else AnyType()
+                    )
                     for _, annotation in params
                 ],
-                self._resolve_type(result, stmt, deferred=True)
-                if result
-                else AnyType(),
+                (
+                    self._resolve_type(result, stmt, deferred=True)
+                    if result
+                    else AnyType()
+                ),
                 param_names=names,
             )
         descriptor.method_sigs.update(signatures)
@@ -2383,9 +2452,32 @@ class Checker:
             )
         return result
 
+    def _check_invoked_lambda(
+        self, callee: LambdaExpr, arg_types: list[Type], names: tuple[str, ...] = ()
+    ) -> FunctionType:
+        if isinstance(callee, GeneratorExpr) or all(
+            annotation is not None for _, annotation in callee.params
+        ):
+            return self._check_lambda(callee)
+        parameters = tuple(name for name, _ in callee.params)
+        required = len(parameters) - len(callee.defaults)
+        try:
+            slots = argument_order(parameters, len(arg_types), names, required)
+        except TypeError:
+            # The shared invocation checker reports arity and argument names.
+            return self._check_lambda(callee)
+        supplied_types = tuple(
+            arg_types[source] if source is not None else None for source in slots
+        )
+        return self._check_lambda(callee, supplied_types=supplied_types)
+
     def _check_pipeline_invocation(self, expr: PipeExpr | PipelineExpr) -> Type:
         value_type = self._check_expr(expr.left)
-        stage_type = self._check_expr(expr.right)
+        stage_type = (
+            self._check_invoked_lambda(expr.right, [value_type])
+            if isinstance(expr.right, LambdaExpr)
+            else self._check_expr(expr.right)
+        )
         if isinstance(stage_type, AnyType):
             stage_type = self._fountain_constructor_reference(expr.right) or stage_type
         return_input = isinstance(expr, PipeExpr)
@@ -2965,12 +3057,19 @@ class Checker:
                 self.errors.append(
                     make_error("E053", span=expr.span, name=expr.callee.name)
                 )
-            callee_type = self._check_expr(expr.callee)
-            if isinstance(callee_type, AnyType):
-                callee_type = (
-                    self._fountain_constructor_reference(expr.callee) or callee_type
+            callee_type: Type
+            if isinstance(expr.callee, LambdaExpr):
+                arg_types = [self._check_expr(arg) for arg in expr.args]
+                callee_type = self._check_invoked_lambda(
+                    expr.callee, arg_types, expr.arg_names
                 )
-            arg_types = [self._check_expr(arg) for arg in expr.args]
+            else:
+                callee_type = self._check_expr(expr.callee)
+                if isinstance(callee_type, AnyType):
+                    callee_type = (
+                        self._fountain_constructor_reference(expr.callee) or callee_type
+                    )
+                arg_types = [self._check_expr(arg) for arg in expr.args]
             return self._check_invocation(expr, expr.callee, callee_type, arg_types)
         elif isinstance(expr, (PipeExpr, PipelineExpr)):
             return self._check_pipeline_invocation(expr)
@@ -3001,9 +3100,7 @@ class Checker:
                     (
                         unify(item.inner_type, VoidType())
                         if isinstance(item, ReservoirType)
-                        else item
-                        if isinstance(item, AnyType)
-                        else VoidType()
+                        else item if isinstance(item, AnyType) else VoidType()
                     )
                     for item in _alternatives(self._check_expr(expr.target))
                 ]
@@ -3133,9 +3230,11 @@ class Checker:
             ):
                 slice_type = _join_types(
                     [
-                        _slice_tuple_shape(item, bounds)
-                        if isinstance(item, PositionalTupleType)
-                        else item
+                        (
+                            _slice_tuple_shape(item, bounds)
+                            if isinstance(item, PositionalTupleType)
+                            else item
+                        )
                         for item in _alternatives(collection_type)
                     ]
                 )

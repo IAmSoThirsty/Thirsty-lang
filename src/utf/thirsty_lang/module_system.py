@@ -14,6 +14,7 @@ from typing import Any
 
 from utf.thirsty_lang import (
     binary_codec,
+    casing_tools,
     crypto_tools,
     csv_codec,
     decimal_statistics,
@@ -22,6 +23,7 @@ from utf.thirsty_lang import (
     process_lifecycle,
     text_tools,
     time_tools,
+    timezone_tools,
 )
 from utf.thirsty_lang.execution import checkpoint_execution
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
@@ -144,6 +146,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
         }
     ),
     grapheme_tools.MODULE: frozenset({"split", "count"}),
+    casing_tools.MODULE: frozenset({"lower", "upper"}),
     decimal_statistics.MODULE: frozenset(
         {"variance", "sample_variance", "stddev", "sample_stddev"}
     ),
@@ -159,6 +162,9 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
             "trim",
             "normalize",
         }
+    ),
+    timezone_tools.MODULE: frozenset(
+        {"format_local", "offset_seconds", "resolve_local"}
     ),
     time_tools.TIME_MODULE: frozenset(
         {
@@ -389,7 +395,18 @@ def _make_fs_module() -> dict:
         *,
         confined_path: str | None = None,
         before_write: Callable[[], None] | None = None,
+        reserve_bytes: Callable[[int], None] | None = None,
     ) -> int:
+        if reserve_bytes is not None:
+            if not isinstance(data, str):
+                raise TypeError("File output requires text")
+            # Legacy writes preserve the host's encoding and newline handling.
+            # Size the canonical UTF-8 text with a bounded intermediate buffer.
+            size = sum(
+                len(data[start : start + 65_536].encode("utf-8"))
+                for start in range(0, len(data), 65_536)
+            )
+            reserve_bytes(size)
         if confined_path is not None:
             return write_canonical_file(confined_path, data, before_write=before_write)
         with open(path, "w") as f:
@@ -1707,11 +1724,13 @@ STDLIB_MODULES = {
     decimal_statistics.MODULE: decimal_statistics.exports,
     text_tools.TEXT_MODULE: _make_text_module,
     grapheme_tools.MODULE: _make_grapheme_module,
+    casing_tools.MODULE: casing_tools.exports,
     binary_codec.MODULE: lambda: {
         "encode_int": binary_codec.encode_int,
         "decode_int": binary_codec.decode_int,
     },
     "thirst::time": _make_time_module,
+    timezone_tools.MODULE: timezone_tools.exports,
     "thirst::crypto": _make_crypto_module,
     RESERVOIR_MODULE: _make_reservoir_module,
     "thirst::fs": _make_fs_module,
