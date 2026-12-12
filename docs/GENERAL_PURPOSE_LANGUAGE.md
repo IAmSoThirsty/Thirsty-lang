@@ -214,6 +214,8 @@ independently replay the stored proof.
 
 Scalar Boolean values no longer act as numbers in language operators.
 Arithmetic, ordering, and arithmetic negation with a `Bool` raise a type error.
+Native integer arithmetic on both hosts follows the operator's
+[integer magnitude ceiling](EXECUTION_CONTROL.md#integer-arithmetic-limits).
 `Bool == Bool` and `Bool != Bool` are valid; equality or inequality between a
 Bool and another present type is rejected, including `true == 1`. Equality
 and inequality against `none` test presence for every type, including Bool.

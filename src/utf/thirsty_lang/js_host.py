@@ -31,6 +31,7 @@ from utf.thirsty_lang import (
 from utf.thirsty_lang.execution import (
     FILE_INPUT_LIMIT_ERROR,
     FILE_OUTPUT_LIMIT_ERROR,
+    INTEGER_BITS_ENV,
     ExecutionLimits,
 )
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
@@ -898,6 +899,7 @@ def launch_verified(
     )
     env[NETWORK_OPERATIONS_ENV] = str(limits.max_network_operations)
     env[NETWORK_INPUT_ENV] = str(limits.max_network_input_bytes)
+    env[INTEGER_BITS_ENV] = str(limits.max_integer_bits)
     if source_root is not None:
         env["THIRSTY_JS_SOURCE_ROOT"] = str(source_root)
     if context_schema is not None:
@@ -998,6 +1000,7 @@ def _verified_node(
         "THIRSTY_JS_REQUIRE_AUDIT",
         "THIRSTY_JS_MAX_STDOUT_BYTES",
         "THIRSTY_JS_MAX_COMPREHENSION_ENTRIES",
+        INTEGER_BITS_ENV,
         "THIRSTY_JS_LAUNCH_BINDING",
         BUDGET_ENV,
         NETWORK_INPUT_ENV,

@@ -208,6 +208,28 @@ passes both limits to its launch-owned private broker, which also serves
 previously verified artifacts. Shield launches use their own effect
 grants.
 
+## Integer arithmetic limits
+
+Set the ordinary host's integer arithmetic ceiling with
+`--max-integer-bits N` on `thirsty run`, `thirsty run-js`, or
+`thirsty repl`. Reference embeddings can set `ExecutionLimits.max_integer_bits`.
+The default is 65,536 bits. Valid ceilings are integers from zero through
+1,000,000, inclusive. A joining reference interpreter can lower the ceiling
+for the current run.
+
+The ceiling measures the bits in the absolute value of each `Int` operand
+to numeric `+`, `-`, `*`, `/`, `%`, and unary minus, including `Int` operands
+in mixed `Int`/`Float` arithmetic. Zero occupies zero bits for this check.
+The resulting `Int` must also fit. Multiplication checks a lower bound from
+the input widths before allocating the product, then checks the exact result
+when the bound is one bit below its possible width. A violation stops the run
+with exit status 1, including inside guest recovery.
+
+This ceiling covers native integer arithmetic. Source acquisition, sequence
+sizes, and governed value projection have their own limits. Rebuild ordinary
+governed JavaScript artifacts with the compiler used by the launcher and
+re-sign them when signatures are required.
+
 ## Sequence result limits
 
 Native sequence repetition and concatenation share a ceiling of 1,000,000
@@ -307,6 +329,7 @@ Interpreter(
 | `max_comprehension_entries` | `1_000_000` | Exact Python `int` from zero through 1,000,000 |
 | `max_network_operations` | `256` | Exact Python `int` from zero through `2**63 - 1` |
 | `max_network_input_bytes` | `16_777_216` | Exact Python `int` from zero through `2**63 - 1` |
+| `max_integer_bits` | `65_536` | Exact Python `int` from zero through 1,000,000 |
 
 `ExecutionLimits` is an immutable dataclass. Booleans, numeric subclasses,
 nonpositive values, infinite or NaN deadlines, and unrepresentable integer

@@ -114,6 +114,7 @@ from utf.thirsty_lang.execution import (
     ExecutionError,
     ExecutionLimits,
     charge_network,
+    check_integer_arithmetic,
     execution_diagnostic_token,
     resolve_execution_mode,
 )
@@ -3944,6 +3945,12 @@ class Interpreter:
                 raise TypeError(
                     "Bool operands support only Boolean equality and logical operators"
                 )
+        if (
+            op in (TokenType.PLUS, TokenType.MINUS, TokenType.STAR, TokenType.SLASH, TokenType.PERCENT)
+            and type(left) in (int, float)
+            and type(right) in (int, float)
+        ):
+            check_integer_arithmetic(left, right, product=op == TokenType.STAR)
         if op == TokenType.EQEQ:
             return left == right
         elif op == TokenType.NE:
@@ -3962,15 +3969,21 @@ class Interpreter:
                 kind is str or kind is list or kind is tuple or kind is bytes
             ):
                 check_sequence_concatenation(left, right)
-            return left + right
+            result = left + right
+            check_integer_arithmetic(result)
+            return result
         elif op == TokenType.MINUS:
-            return left - right
+            result = left - right
+            check_integer_arithmetic(result)
+            return result
         elif op == TokenType.STAR:
             if type(left) in (str, list, tuple, bytes):
                 return repeat_sequence(left, right)
             if type(right) in (str, list, tuple, bytes):
                 return repeat_sequence(right, left)
-            return left * right
+            result = left * right
+            check_integer_arithmetic(result)
+            return result
         elif op == TokenType.SLASH:
             return left / right
         elif op == TokenType.PERCENT:
@@ -3984,6 +3997,7 @@ class Interpreter:
         if expr.op == TokenType.MINUS:
             if type(operand) is bool:
                 raise TypeError("Bool operands do not support arithmetic negation")
+            check_integer_arithmetic(operand)
             return -operand
         elif expr.op == TokenType.NOT:
             return not operand

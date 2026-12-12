@@ -27,6 +27,10 @@ class ExecutionError(RuntimeError):
 
 FILE_INPUT_LIMIT_ERROR = "file input byte limit exceeded"
 FILE_OUTPUT_LIMIT_ERROR = "file output byte limit exceeded"
+INTEGER_BIT_LIMIT_ERROR = "integer arithmetic bit limit exceeded"
+DEFAULT_MAX_INTEGER_BITS = 65_536
+MAX_INTEGER_BITS = 1_000_000
+INTEGER_BITS_ENV = "THIRSTY_JS_MAX_INTEGER_BITS"
 
 
 class ExecutionBusyError(ExecutionError):
@@ -64,6 +68,7 @@ class ExecutionLimits:
     max_file_input_bytes: int = 16_777_216
     max_network_operations: int = DEFAULT_MAX_NETWORK_OPERATIONS
     max_network_input_bytes: int = DEFAULT_MAX_NETWORK_INPUT_BYTES
+    max_integer_bits: int = DEFAULT_MAX_INTEGER_BITS
 
     def __post_init__(self):
         for name in ("max_steps", "max_call_depth"):
@@ -86,6 +91,9 @@ class ExecutionLimits:
             raise ValueError(
                 f"max_comprehension_entries must be an Int from 0 to {MAX_SEQUENCE_RESULT_UNITS}"
             )
+        count = self.max_integer_bits
+        if type(count) is not int or not 0 <= count <= MAX_INTEGER_BITS:
+            raise ValueError(f"max_integer_bits must be an Int from 0 to {MAX_INTEGER_BITS}")
         value = self.timeout_seconds
         try:
             valid_time = type(value) in (int, float) and value > 0 and isfinite(value)
@@ -113,6 +121,7 @@ class _ExecutionRun:
         self.file_output_bytes = 0
         self.source_imports = SourceImportBudget()
         self.max_comprehension_entries = MAX_SEQUENCE_RESULT_UNITS
+        self.max_integer_bits = MAX_INTEGER_BITS
         self.max_steps: int | None = None
         self.max_call_depth: int | None = None
         self.max_stdout_bytes: int | None = None
@@ -193,6 +202,7 @@ class _ExecutionRun:
                 self.max_comprehension_entries = min(
                     self.max_comprehension_entries, limits.max_comprehension_entries
                 )
+                self.max_integer_bits = min(self.max_integer_bits, limits.max_integer_bits)
                 if self.network_budget is None:
                     self.network_budget = NetworkBudget(
                         limits.max_network_operations, limits.max_network_input_bytes,
@@ -315,6 +325,25 @@ def checkpoint_execution(*, step: bool = False) -> None:
     run = _CURRENT_RUN.get()
     if run is not None:
         run.check(step=step)
+
+
+def check_integer_arithmetic(
+    value: object, other: object = None, *, product: bool = False
+) -> None:
+    """Limit exact arithmetic in the active run before it can amplify an Int."""
+    run = _CURRENT_RUN.get()
+    if run is None:
+        return
+    width = value.bit_length() if type(value) is int else 0
+    other_width = other.bit_length() if type(other) is int else 0
+    limit = run.max_integer_bits
+    # A nonzero product occupies at least this many bits. The one-bit
+    # uncertainty near the boundary is resolved by checking the result.
+    if max(width, other_width) > limit or (
+        product and width and other_width and width + other_width - 1 > limit
+    ):
+        run.stop(INTEGER_BIT_LIMIT_ERROR)
+        run.check()
 
 
 def active_tasks() -> TaskScope:
