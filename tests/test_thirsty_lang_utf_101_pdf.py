@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import subprocess
 import sys
 from dataclasses import replace
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 from build_thirsty_lang_utf_101 import (  # noqa: E402
     CanonicalDocTemplate,
     MarkdownRenderer,
+    build_pdf,
     inline_markup,
     load_manifest,
     make_styles,
@@ -417,6 +419,55 @@ def test_source_manifest_normalizes_only_crlf(tmp_path, monkeypatch):
     digest, entries = source_manifest(config)
     assert digest != expected[0]
     assert dict(entries)["manuscript.md"] != dict(expected_entries)["manuscript.md"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_failed_pdf_render_preserves_destination(tmp_path: Path, existing: bool):
+    config = replace(load_manifest(MANIFEST), documents=())
+    output = tmp_path / "manual.pdf"
+    if existing:
+        build_pdf(config, output)
+        original = output.read_bytes()
+        assert original.startswith(b"%PDF-")
+    # ReportLab resolves internal destinations only when serializing the PDF.
+    invalid = replace(config, document_revision='<a href="#missing-anchor">bad</a>')
+    with pytest.raises(ValueError, match="missing-anchor"):
+        build_pdf(invalid, output)
+    if existing:
+        assert output.read_bytes() == original
+    else:
+        assert not output.exists()
+    assert set(tmp_path.iterdir()) == ({output} if existing else set())
+
+
+def test_pdf_replacement_is_complete_and_keeps_permissions(tmp_path: Path):
+    from pypdf import PdfReader
+
+    config = replace(load_manifest(MANIFEST), documents=())
+    output = tmp_path / "manual.pdf"
+    output.write_bytes(b"previous")
+    if os.name == "posix":
+        output.chmod(0o640)
+    path, digest = build_pdf(config, output)
+    assert path == output.resolve()
+    assert digest == source_manifest(config)[0]
+    assert (
+        PdfReader(path).metadata.title == f"{config.title} - v{config.software_version}"
+    )
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o777 == 0o640
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_failed_pdf_publication_cleans_up(tmp_path: Path):
+    output = tmp_path / "occupied"
+    output.mkdir()
+    config = replace(load_manifest(MANIFEST), documents=())
+    with pytest.raises(OSError):
+        build_pdf(config, output)
+    assert output.is_dir()
+    assert list(tmp_path.iterdir()) == [output]
+    assert not list(output.iterdir())
 
 
 def test_canonical_pdf_matches_current_sources():
