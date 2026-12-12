@@ -11,11 +11,24 @@ from typing import TYPE_CHECKING, Literal, cast
 from utf.tarl.archive import TarlAuditArchive
 from utf.tarl.launch_binding import LaunchBinding
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import js_casing, js_timezone
-from utf.thirsty_lang.execution import FILE_OUTPUT_LIMIT_ERROR, ExecutionLimits
+from utf.thirsty_lang import (
+    js_async_dns,
+    js_casing,
+    js_dns,
+    js_https,
+    js_timezone,
+    js_url,
+)
+from utf.thirsty_lang.async_dns import TASK_TAG, supports_task_type
+from utf.thirsty_lang.execution import (
+    FILE_INPUT_LIMIT_ERROR,
+    FILE_OUTPUT_LIMIT_ERROR,
+    ExecutionLimits,
+)
 from utf.thirsty_lang.js_binary import BINARY_RUNTIME
 from utf.thirsty_lang.js_crypto import COMPUTE, CRYPTO_RUNTIME, ENTROPY_OPS
 from utf.thirsty_lang.js_csv import CSV_RUNTIME
+from utf.thirsty_lang.js_file_lines import FILE_LINES_RUNTIME
 from utf.thirsty_lang.js_generators import (
     GENERATOR_ITEM_CHECK,
     GENERATOR_ITERATION,
@@ -25,10 +38,9 @@ from utf.thirsty_lang.js_generators import (
 from utf.thirsty_lang.js_grapheme import REPLY_OPS, REPLY_TYPES
 from utf.thirsty_lang.js_grapheme import RUNTIME as GRAPHEME_RUNTIME
 from utf.thirsty_lang.js_input import DIRECTORY_ENTRY_LIMIT, INPUT_LIMIT
-from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.js_sqlite_snapshot import SQLITE_SNAPSHOT_RUNTIME
 from utf.thirsty_lang.js_statistics import RUNTIME as STATISTICS_RUNTIME
-from utf.thirsty_lang.js_stdin import launch_with_stdin, uses_stdin
+from utf.thirsty_lang.js_stdin import launch_with_stdin
 from utf.thirsty_lang.js_stdlib import (
     FILE_CHUNK_RUNTIME,
     GUEST_OPERATION_FAILED,
@@ -43,6 +55,8 @@ from utf.thirsty_lang.js_stdlib import (
 )
 from utf.thirsty_lang.js_tscgb import TSCGB_RUNTIME
 from utf.thirsty_lang.js_unfold import (
+    STREAM_OPERATOR_EXPORTS,
+    STREAM_OPERATOR_RUNTIME,
     UNFOLD_CONTRACT,
     UNFOLD_DISPLAY,
     UNFOLD_ITEM_CHECK,
@@ -54,6 +68,7 @@ from utf.thirsty_lang.js_unfold import (
 from utf.thirsty_lang.mutable_contracts import MAX_DICTIONARY_ENTRIES
 from utf.thirsty_lang.node_file_output import (
     BUDGET_ENV,
+    FILE_INPUT_STOP_STATUS,
     FILE_OUTPUT_STOP_STATUS,
     file_output_budget,
 )
@@ -73,6 +88,7 @@ from utf.thirsty_lang.typesys import (
     ResultType,
     StringType,
     StructType,
+    TaskType,
     TupleType,
     Type,
     UnfoldType,
@@ -340,6 +356,10 @@ def collection_contract(
             )
         if isinstance(descriptor, RangeType):
             return ("Nominal", RANGE_TAG)
+        if isinstance(descriptor, TaskType):
+            if supports_task_type(descriptor):
+                return ("Nominal", TASK_TAG)
+            raise ValueError(unsupported)
         if isinstance(descriptor, UnfoldType):
             if not isinstance(descriptor.item_type, AnyType):
                 return ("Unfold", encode(descriptor.item_type))
@@ -391,6 +411,7 @@ def collection_contract(
             "Decimal",
             ("Nominal", RANGE_TAG),
             ("Nominal", UNFOLD_TAG),
+            ("Nominal", TASK_TAG),
         )
     ):
         return contract
@@ -499,11 +520,16 @@ def host_prelude(
     graphemes: bool = False,
     casing: bool = False,
     timezones: bool = False,
+    urls: bool = False,
+    dns: bool = False,
+    async_dns: bool = False,
+    https: bool = False,
     statistics: bool = False,
     callables: bool = False,
     interfaces: bool = False,
     bytes_contracts: bool = False,
     file_chunks: bool = False,
+    file_lines: bool = False,
     tuple_contracts: bool = False,
     positional_tuple_contracts: bool = False,
     sqlite_snapshot: bool = False,
@@ -517,6 +543,7 @@ def host_prelude(
     payload_enums: bool = False,
     unfolds: bool = False,
     typed_unfolds: bool = False,
+    stream_operators: bool = False,
     generators: bool = False,
     fountains: bool = False,
     fountain_iterables: bool = False,
@@ -571,12 +598,28 @@ def host_prelude(
         .replace(
             "/*__CHUNK_HEX__*/", " || op === 'read-file-chunk'" if file_chunks else ""
         )
+        .replace(
+            "/*__LINE_REPLY__*/",
+            "op === 'read-file-line-chunk' || op === 'check-file-lines' || " if file_lines else "",
+        )
+        .replace("/*__LINE_HEX__*/", " || op === 'read-file-line-chunk'" if file_lines else "")
+        .replace("/*__LINE_CHECK__*/", " || op === 'check-file-lines'" if file_lines else "")
         .replace("/*__GRAPHEME_REPLY__*/", REPLY_OPS if graphemes else "")
         .replace("/*__GRAPHEME_TYPES__*/", REPLY_TYPES if graphemes else "")
         .replace("/*__CASING_REPLY__*/", js_casing.REPLY_OPS if casing else "")
         .replace("/*__CASING_TYPES__*/", js_casing.REPLY_TYPES if casing else "")
         .replace("/*__TIMEZONE_REPLY__*/", js_timezone.REPLY_OPS if timezones else "")
         .replace("/*__TIMEZONE_TYPES__*/", js_timezone.REPLY_TYPES if timezones else "")
+        .replace("/*__URL_REPLY__*/", js_url.REPLY_OPS if urls else "")
+        .replace("/*__URL_TYPES__*/", js_url.REPLY_TYPES if urls else "")
+        .replace("/*__DNS_REPLY__*/", js_dns.REPLY_OPS if dns else "")
+        .replace("/*__DNS_TYPES__*/", js_dns.REPLY_TYPES if dns else "")
+        .replace("/*__ASYNC_DNS_REPLY__*/", js_async_dns.REPLY_OPS if async_dns else "")
+        .replace("/*__ASYNC_DNS_TYPES__*/", js_async_dns.REPLY_TYPES if async_dns else "")
+        .replace("/*__ASYNC_DNS_DISPLAY__*/",
+                 f"  if (nominal.tag === '{TASK_TAG}') return 'Task()';\n" if async_dns else "")
+        .replace("/*__HTTPS_REPLY__*/", js_https.REPLY_OPS if https else "")
+        .replace("/*__HTTPS_TYPES__*/", js_https.REPLY_TYPES if https else "")
         .replace(
             "/*__CSV_REPLY__*/",
             "op === 'csv-parse' || op === 'csv-stringify' || " if csv else "",
@@ -700,10 +743,15 @@ def host_prelude(
             ),
         )
         + (FILE_CHUNK_RUNTIME if file_chunks else "")
+        + (FILE_LINES_RUNTIME if file_lines else "")
         + (CSV_RUNTIME if csv else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (js_casing.RUNTIME if casing else "")
         + (js_timezone.RUNTIME if timezones else "")
+        + (js_url.RUNTIME if urls else "")
+        + (js_dns.RUNTIME if dns else "")
+        + (js_async_dns.RUNTIME if async_dns else "")
+        + (js_https.RUNTIME if https else "")
         + (STATISTICS_RUNTIME if statistics else "")
         + (CRYPTO_RUNTIME if crypto else "")
         + (SQLITE_SNAPSHOT_RUNTIME if sqlite_snapshot else "")
@@ -714,7 +762,14 @@ def host_prelude(
         + (_ENUM_MATCH_RUNTIME if enum_matches else "")
         + (_PAYLOAD_ENUM_RUNTIME if payload_enums else "")
         + (_INTERFACE_RUNTIME if interfaces else "")
-        + (UNFOLD_RUNTIME if unfolds else "")
+        + (
+            UNFOLD_RUNTIME.replace(
+                "/*__STREAM_OPERATORS__*/", STREAM_OPERATOR_EXPORTS if stream_operators else ""
+            )
+            if unfolds
+            else ""
+        )
+        + (STREAM_OPERATOR_RUNTIME if stream_operators else "")
         + (GENERATOR_RUNTIME if generators else "")
         + (fountain_runtime(callables=callables) if fountains else "")
         + (ITERABLE_FOUNTAIN_RUNTIME if fountain_iterables else "")
@@ -798,7 +853,9 @@ def launch_verified(
     if context_schema is not None:
         env["THIRSTY_JS_CONTEXT_SCHEMA_HASH"] = context_schema.fingerprint()
     try:
-        with file_output_budget(limits.max_file_output_bytes) as budget:
+        with file_output_budget(
+            limits.max_file_output_bytes, input_limit=limits.max_file_input_bytes
+        ) as budget:
             env[BUDGET_ENV] = str(budget)
             if debug_sites is not None:
                 from utf.thirsty_lang.node_debugger import launch_debugged_node
@@ -812,16 +869,12 @@ def launch_verified(
                     sites=debug_sites,
                     commands=debug_commands,
                 )
-            if uses_stdin(expected):
-                return launch_with_stdin(
-                    node,
-                    code,
-                    env,
-                    limits.timeout_seconds,
-                    max_stdin_bytes=limits.max_stdin_bytes,
-                )
-            return run_with_deadline(
-                [node, "--input-type=commonjs", "-"], code, env, limits.timeout_seconds
+            return launch_with_stdin(
+                node,
+                code,
+                env,
+                limits.timeout_seconds,
+                max_stdin_bytes=limits.max_stdin_bytes,
             )
     except sqlite3.Error as error:
         raise ValueError("Node file output budget unavailable") from error
@@ -854,9 +907,10 @@ def _verified_node(
         from utf.thirsty_lang.js_governed import previous_governed_projections
         from utf.thirsty_lang.source_diagnostics import previous_location_projection
 
-        preceding = expected.replace(_FILE_OUTPUT_STOP_BRANCH, "", 1)
+        before_input_budget = expected.replace(_FILE_INPUT_STOP_BRANCH, "", 1)
+        before_both_budgets = before_input_budget.replace(_FILE_OUTPUT_STOP_BRANCH, "", 1)
         projections: list[str] = []
-        for rendered in (expected, preceding):
+        for rendered in (expected, before_input_budget, before_both_budgets):
             untraced = previous_location_projection(rendered)
             projections.extend(
                 (rendered, untraced, *previous_governed_projections(untraced))
@@ -1021,6 +1075,11 @@ _FILE_OUTPUT_STOP_BRANCH = (
     f" if (result.status === {FILE_OUTPUT_STOP_STATUS}) "
     f"__stop({json.dumps(FILE_OUTPUT_LIMIT_ERROR)});"
 )
+_FILE_INPUT_STOP_BRANCH = (
+    f" if (result.status === {FILE_INPUT_STOP_STATUS}) "
+    f"__stop({json.dumps(FILE_INPUT_LIMIT_ERROR)});"
+)
+
 
 _NODE_HOST = r"""
 const {spawnSync: __invoke} = require('node:child_process');
@@ -1090,9 +1149,9 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__HTTPS_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
-    /*__CHUNK_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
+    /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
     op === 'remove-entry' || op === 'governed-call' || op === 'validate-governed-context' ||
     op === 'clock-now' || op === 'clock-epoch-ms' ||
@@ -1133,8 +1192,8 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
-      if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry') {
+/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__HTTPS_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+      if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
       }
@@ -1150,7 +1209,7 @@ function __brokerResult(op, reply, result) {
         }
         return value;
       }
-      if (op === 'read-bytes'/*__CHUNK_HEX__*/) {
+      if (op === 'read-bytes'/*__CHUNK_HEX__*//*__LINE_HEX__*/) {
         if (typeof value !== 'string' || value.length % 2 !== 0 ||
             value.length > 2 * __inputLimit || /[^0-9a-f]/.test(value)) {
           throw new Error('Invalid binary file reply');
@@ -1309,7 +1368,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__ASYNC_DNS_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -1573,5 +1632,7 @@ _NODE_HOST = (
     f"const __dictionaryEntryLimit = {MAX_DICTIONARY_ENTRIES};\n"
     f"const __sequenceIndexMax = {sys.maxsize}n;\n"
     f"const __guestOperationFailed = {GUEST_OPERATION_FAILED};\n"
-    + _NODE_HOST.replace("/*__FILE_OUTPUT_STOP__*/", _FILE_OUTPUT_STOP_BRANCH)
+    + _NODE_HOST.replace(
+        "/*__FILE_OUTPUT_STOP__*/", _FILE_OUTPUT_STOP_BRANCH + _FILE_INPUT_STOP_BRANCH
+    )
 )

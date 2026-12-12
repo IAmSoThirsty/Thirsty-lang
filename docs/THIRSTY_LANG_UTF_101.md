@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.17**
+- **Canonical bridge manual for Thirsty-Lang 0.9.18**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.17 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.18 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.17 wheel configuration packages these namespaces:
+The 0.9.18 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.17 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.18 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.17 Python package build and are not part of its
+are not included in the 0.9.18 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.17 installation.
+Use an isolated environment for the pinned 0.9.18 installation.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.17-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.18-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.17-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.18-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -841,31 +841,34 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.17 reference host registers 28 standard library namespaces:
+The 0.9.18 reference host registers 33 standard library namespaces:
 
 ```text
-thirst::binary       thirst::casing       thirst::collections
-thirst::crypto       thirst::csv          thirst::decimal
-thirst::env          thirst::file_chunks  thirst::fs
-thirst::grapheme     thirst::http         thirst::iter
-thirst::json         thirst::log          thirst::net
-thirst::path         thirst::process      thirst::range
-thirst::reservoir    thirst::sqlite       thirst::statistics
-thirst::test         thirst::text         thirst::time
-thirst::timezone     thirst::toml         thirst::tscgb
-thirst::yaml
+thirst::async_dns    thirst::binary       thirst::casing
+thirst::collections  thirst::crypto       thirst::csv
+thirst::decimal      thirst::dns          thirst::env
+thirst::file_chunks  thirst::file_lines   thirst::fs
+thirst::grapheme     thirst::http         thirst::https
+thirst::iter         thirst::json         thirst::log
+thirst::net          thirst::path         thirst::process
+thirst::range        thirst::reservoir    thirst::sqlite
+thirst::statistics   thirst::test         thirst::text
+thirst::time         thirst::timezone     thirst::toml
+thirst::tscgb        thirst::url          thirst::yaml
 ```
 
-Governed Node accepts 21 of those namespace imports. Individual exports vary by host, so check the runtime limits for each module.
+Governed Node accepts 26 of those namespace imports. Individual exports vary by host, so check the runtime limits for each module.
 
 ```text
-thirst::binary       thirst::casing       thirst::collections
-thirst::crypto       thirst::csv          thirst::decimal
-thirst::env          thirst::file_chunks  thirst::fs
-thirst::grapheme     thirst::iter         thirst::json
-thirst::path         thirst::range        thirst::reservoir
-thirst::sqlite       thirst::statistics   thirst::text
-thirst::time         thirst::timezone     thirst::tscgb
+thirst::async_dns    thirst::binary       thirst::casing
+thirst::collections  thirst::crypto       thirst::csv
+thirst::decimal      thirst::dns          thirst::env
+thirst::file_chunks  thirst::file_lines   thirst::fs
+thirst::grapheme     thirst::https        thirst::iter
+thirst::json         thirst::path         thirst::range
+thirst::reservoir    thirst::sqlite       thirst::statistics
+thirst::text         thirst::time         thirst::timezone
+thirst::tscgb        thirst::url
 ```
 
 Global built-ins are:
@@ -901,6 +904,13 @@ The capability map identifies the operations that require a grant beyond the
 namespace import. A production embedding must inspect every
 additional host adapter it exposes and route external effects through the broker.
 
+On the reference and governed Node hosts, use `thirst::async_dns.begin` to
+start a bounded DNS lookup and obtain a `Task[Tuple[String]]`. Joining the
+task rechecks network authority before releasing the addresses. A holder can
+cancel an unjoined task without receiving the addresses. See
+[governed asynchronous DNS](GENERAL_PURPOSE_LANGUAGE.md#asynchronous-dns-tasks)
+for the policy and runnable example.
+
 Guarded removal on the reference and Node hosts opens exactly one named file
 or empty directory under the applicable host rules. The Node policy grants
 `write` on `thirst::fs.remove:<relative path>`. The active operator audit
@@ -925,7 +935,7 @@ denials and execution stops use their existing diagnostics.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.17 command family. Use each command's `--help` for
+The following is the 0.9.18 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -2046,7 +2056,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.17-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.18-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -2086,7 +2096,7 @@ separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.17 |
+| Term | Meaning in Thirsty-Lang 0.9.18 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -2202,7 +2212,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.17 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.18 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

@@ -3,15 +3,25 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
+from graphlib import CycleError, TopologicalSorter
 from typing import cast
+from urllib.parse import unquote_to_bytes
 
+from utf.thirsty_lang.execution import checkpoint_execution
 from utf.thirsty_lang.text_tools import text_size
 
 JSON_TEXT_LIMIT = 1_048_576
 JSON_INTEGER_DIGITS = 4_300
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 _MAX_SCHEMA_BYTES = 65_536
+_MAX_VALIDATION_DEPTH = 192
+_MAX_VALIDATION_STEPS = 200_000
+_LOGICAL_ARRAYS = ("allOf", "anyOf", "oneOf")
+_APPLICATORS = frozenset((*_LOGICAL_ARRAYS, "not", "$ref"))
+_PERCENT_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
+_POINTER_ESCAPE = re.compile(r"~(?![01])")
 _TYPES = {
     "null": (type(None),),
     "boolean": (bool,),
@@ -81,33 +91,99 @@ def _parse_document(
     return value
 
 
-def _check_schema(schema: object) -> None:
-    if type(schema) is bool:
-        return
-    if type(schema) is not dict:
-        raise ValueError("JSON schema must be a Boolean or a typed object")
+def _resolve_reference(reference: object, definitions: dict) -> object:
+    if type(reference) is not str or not reference.startswith("#"):
+        raise ValueError("JSON schema references must be local definition pointers")
+    fragment = reference[1:]
+    if _PERCENT_ESCAPE.search(fragment):
+        raise ValueError("Invalid JSON schema reference escape")
+    try:
+        parts = unquote_to_bytes(fragment).decode("utf-8").split("/")
+    except UnicodeDecodeError as error:
+        raise ValueError("Invalid JSON schema reference encoding") from error
+    if len(parts) != 3 or parts[:2] != ["", "$defs"]:
+        raise ValueError("JSON schema references must point to a root definition")
+    token = parts[2]
+    if _POINTER_ESCAPE.search(token):
+        raise ValueError("Invalid JSON schema reference escape")
+    name = token.replace("~1", "/").replace("~0", "~")
+    if name not in definitions:
+        raise ValueError("Unknown JSON schema definition")
+    return definitions[name]
 
-    declared = schema.get("type")
-    kinds = [declared] if type(declared) is str else declared
-    if (
-        type(kinds) is not list
-        or not kinds
-        or len(kinds) > len(_TYPES)
-        or any(type(kind) is not str or kind not in _TYPES for kind in kinds)
-        or len(set(kinds)) != len(kinds)
-    ):
-        raise ValueError("JSON schema requires distinct, supported types")
-    allowed = {"type"}
-    for kind in kinds:
-        allowed.update(_KEYWORDS.get(kind, ()))
-    if schema.keys() - allowed:
-        raise ValueError("JSON schema contains an unsupported or inapplicable keyword")
 
+def _check_schema(root: object) -> dict[int, object]:
+    definitions = root.get("$defs", {}) if type(root) is dict else {}
+    if type(definitions) is not dict:
+        raise ValueError("JSON schema $defs must be an object")
+    references: dict[int, object] = {}
+    same_instance: dict[int, tuple[int, ...]] = {}
+
+    def visit(node: object, *, is_root: bool = False) -> None:
+        if type(node) is bool:
+            return
+        if type(node) is not dict:
+            raise ValueError("JSON schema must be a Boolean or a typed/applicator object")
+        if "type" not in node and not _APPLICATORS.intersection(node):
+            raise ValueError("JSON schema requires a type or an applicator")
+        allowed = set(_APPLICATORS)
+        if is_root:
+            allowed.add("$defs")
+        if "type" in node:
+            declared = node["type"]
+            kinds = [declared] if type(declared) is str else declared
+            if (
+                type(kinds) is not list
+                or not kinds
+                or len(kinds) > len(_TYPES)
+                or any(type(kind) is not str or kind not in _TYPES for kind in kinds)
+                or len(set(kinds)) != len(kinds)
+            ):
+                raise ValueError("JSON schema requires distinct, supported types")
+            allowed.add("type")
+            for kind in kinds:
+                allowed.update(_KEYWORDS.get(kind, ()))
+        if node.keys() - allowed:
+            raise ValueError("JSON schema contains an unsupported or inapplicable keyword")
+
+        _check_structural_keywords(node, visit)
+        edges: list[int] = []
+        if "$ref" in node:
+            target = _resolve_reference(node["$ref"], definitions)
+            references[id(node)] = target
+            edges.append(id(target))
+        for key in _LOGICAL_ARRAYS:
+            if key in node:
+                children = node[key]
+                if type(children) is not list or not children:
+                    raise ValueError(f"JSON schema {key} requires a nonempty array")
+                for child in children:
+                    visit(child)
+                    edges.append(id(child))
+        if "not" in node:
+            child = node["not"]
+            visit(child)
+            edges.append(id(child))
+        same_instance[id(node)] = tuple(edges)
+
+    visit(root, is_root=True)
+    for schema in definitions.values():
+        visit(schema)
+    # Only in-place applicators create graph edges. Structural descent through
+    # properties and items can reach a recursive definition on a smaller input.
+    try:
+        TopologicalSorter(same_instance).prepare()
+    except CycleError:
+        raise ValueError("JSON schema contains a same-instance reference cycle") from None
+    return references
+
+
+def _check_structural_keywords(schema: dict, visit: Callable[[object], None]) -> None:
     properties = schema.get("properties", {})
     if type(properties) is not dict:
         raise ValueError("JSON schema properties must be an object")
     for child in properties.values():
-        _check_schema(child)
+        visit(child)
 
     required = schema.get("required", [])
     if (
@@ -118,7 +194,7 @@ def _check_schema(schema: object) -> None:
         raise ValueError("JSON schema required must list unique strings")
     for key in ("additionalProperties", "items"):
         if key in schema:
-            _check_schema(schema[key])
+            visit(schema[key])
 
     for kind in (dict, list, str, int):
         low, high = _BOUNDS[kind]
@@ -136,25 +212,77 @@ def _check_schema(schema: object) -> None:
             raise ValueError(f"Invalid JSON schema range: {low} exceeds {high}")
 
 
-def _mismatch(path: tuple[str, ...], rule: str) -> ValueError:
-    if not path:
-        return ValueError(f"JSON schema mismatch at the root ({rule})")
-    escaped = "/".join(part[:48].replace("~", "~0").replace("/", "~1") for part in path)
-    pointer = json.dumps("/" + escaped, ensure_ascii=True)
-    return ValueError(f"JSON schema mismatch at {pointer} ({rule})")
+class _SchemaMismatch(ValueError):
+    def __init__(self, path: tuple[str, ...], rule: str):
+        super().__init__(rule)
+        self.path = path
+        self.rule = rule
+
+    def __str__(self) -> str:
+        if not self.path:
+            return f"JSON schema mismatch at the root ({self.rule})"
+        escaped = "/".join(
+            part[:48].replace("~", "~0").replace("/", "~1") for part in self.path
+        )
+        pointer = json.dumps("/" + escaped, ensure_ascii=True)
+        return f"JSON schema mismatch at {pointer} ({self.rule})"
 
 
-def _validate(value: object, schema: object, path: tuple[str, ...] = ()) -> None:
-    if schema is True:
-        return
-    if schema is False:
-        raise _mismatch(path, "rejected by schema")
-    rules = cast(dict, schema)  # Checked in the separate schema pass.
+def _validate(value: object, schema: object, references: dict[int, object]) -> None:
+    remaining = _MAX_VALIDATION_STEPS
+
+    def visit(value: object, schema: object, path: tuple[str, ...], depth: int) -> None:
+        nonlocal remaining
+        remaining -= 1
+        if remaining < 0 or depth > _MAX_VALIDATION_DEPTH:
+            raise ValueError("JSON schema validation exceeds its depth or work limit")
+        if remaining & 255 == 0:
+            checkpoint_execution()
+        if schema is True:
+            return
+        if schema is False:
+            raise _SchemaMismatch(path, "rejected by schema")
+        rules = cast(dict, schema)
+
+        def matches(child: object) -> bool:
+            try:
+                visit(value, child, path, depth + 1)
+            except _SchemaMismatch:
+                return False
+            return True
+
+        if "type" in rules:
+            _validate_structure(value, rules, path, depth, visit)
+        if "$ref" in rules:
+            visit(value, references[id(rules)], path, depth + 1)
+        for child in rules.get("allOf", ()):
+            visit(value, child, path, depth + 1)
+        if "anyOf" in rules and not any(matches(child) for child in rules["anyOf"]):
+            raise _SchemaMismatch(path, "anyOf")
+        if "oneOf" in rules:
+            candidates = iter(rules["oneOf"])
+            if not any(matches(child) for child in candidates) or any(
+                matches(child) for child in candidates
+            ):
+                raise _SchemaMismatch(path, "oneOf")
+        if "not" in rules and matches(rules["not"]):
+            raise _SchemaMismatch(path, "not")
+
+    visit(value, schema, (), 0)
+
+
+def _validate_structure(
+    value: object,
+    rules: dict,
+    path: tuple[str, ...],
+    depth: int,
+    visit: Callable[[object, object, tuple[str, ...], int], None],
+) -> None:
     declared = rules["type"]
     kinds = [declared] if type(declared) is str else declared
     actual = type(value)
     if not any(actual in _TYPES[kind] for kind in kinds):
-        raise _mismatch(path, "type")
+        raise _SchemaMismatch(path, "type")
 
     bounds = _BOUNDS.get(actual)
     if bounds is not None:
@@ -165,27 +293,27 @@ def _validate(value: object, schema: object, path: tuple[str, ...] = ()) -> None
             else cast(int | float, value)
         )
         if low in rules and size < rules[low]:
-            raise _mismatch(path, low)
+            raise _SchemaMismatch(path, low)
         if high in rules and size > rules[high]:
-            raise _mismatch(path, high)
+            raise _SchemaMismatch(path, high)
 
     if type(value) is dict:
         properties = rules.get("properties", {})
         extra = rules.get("additionalProperties", True)
         for key in rules.get("required", ()):
             if key not in value:
-                raise _mismatch((*path, key), "required")
+                raise _SchemaMismatch((*path, key), "required")
         for key, item in value.items():
             if key in properties:
-                _validate(item, properties[key], (*path, key))
+                visit(item, properties[key], (*path, key), depth + 1)
             elif extra is False:
-                raise _mismatch(path, "additionalProperties")
+                raise _SchemaMismatch(path, "additionalProperties")
             elif extra is not True:
                 # Data-controlled names do not appear in diagnostics.
-                _validate(item, extra, (*path, "*"))
+                visit(item, extra, (*path, "*"), depth + 1)
     elif type(value) is list and "items" in rules:
         for index, item in enumerate(value):
-            _validate(item, rules["items"], (*path, str(index)))
+            visit(item, rules["items"], (*path, str(index)), depth + 1)
 
 
 def parse_checked_json(
@@ -193,7 +321,7 @@ def parse_checked_json(
 ) -> object:
     """Return the complete document only after it satisfies the schema."""
     schema = _parse_document(schema_text, parse, schema=True)
-    _check_schema(schema)
+    references = _check_schema(schema)
     document = _parse_document(text, parse, schema=False)
-    _validate(document, schema)
+    _validate(document, schema, references)
     return document

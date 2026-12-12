@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from utf.tarl.broker import CapabilityBroker
 from utf.tarl.runtime import TarlRuntime
 from utf.tarl.spec import TarlProof
+from utf.thirsty_lang import async_dns, dns_tools, https_tools
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     ArrayLiteral,
@@ -110,7 +111,7 @@ from utf.thirsty_lang.execution import (
 )
 from utf.thirsty_lang.generator_cursor import GeneratorCursor, managed_iteration
 from utf.thirsty_lang.governed_values import NativeValueRegistry
-from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE
 from utf.thirsty_lang.module_system import (
     BUILTINS,
     SENSITIVE_STDLIB_CAPABILITIES,
@@ -1746,7 +1747,12 @@ class Interpreter:
         policy = dict(SENSITIVE_STDLIB_CAPABILITIES.get(module_path, {}))
 
         if module_path == UNFOLD_MODULE:
-            module = {"unfold": partial(module["unfold"], bind=self._bind_callable)}
+            module = {
+                "unfold": partial(module["unfold"], bind=self._bind_callable),
+                "take": partial(module["take"], bind=self._bind_callable),
+                "map": partial(module["map"], bind=self._bind_callable, invoke=self._invoke),
+                "filter": partial(module["filter"], bind=self._bind_callable, invoke=self._invoke),
+            }
         wrapped = {
             name: self._bind_callable(function) for name, function in module.items()
         }
@@ -1756,7 +1762,7 @@ class Interpreter:
             # Filesystem targets carry a real path in arg 0 — broker them through
             # the path guard so traversal/symlink escapes fail closed (C042).
             is_fs = module_path == "thirst::fs"
-            is_chunk = module_path == FILE_CHUNKS_MODULE
+            is_chunk = module_path in {FILE_CHUNKS_MODULE, FILE_LINES_MODULE}
 
             def guarded(
                 *args,
@@ -1766,11 +1772,34 @@ class Interpreter:
                 __is_fs=is_fs,
                 __is_chunk=is_chunk,
             ):
+                if module_path == async_dns.MODULE:
+                    if __name == "join":
+                        return __fn(*args)
+
+                    def authorize_dns(target: str) -> None:
+                        self._gate_capability(__action, target)
+
+                    return __fn(*args, authorize=authorize_dns, bind=self._bind_callable)
+                if module_path == https_tools.MODULE:
+                    if __name == "post":
+                        request = https_tools.prepare_post(*args)
+                    else:
+                        request = https_tools.prepare_get(*args)
+                    self._gate_capability(__action, request.policy_target)
+                    return https_tools.dispatch_prepared(
+                        request, checkpoint=self._execution_domain.checkpoint
+                    )
                 target_detail = args[0] if args else ""
                 if __is_fs or __is_chunk:
                     from utf.thirsty_lang.js_input import file_path_string
 
                     target_detail = file_path_string(target_detail)
+                if module_path == dns_tools.MODULE:
+                    if not 1 <= len(args) <= 2:
+                        raise TypeError("DNS lookup expects a name and an optional timeout")
+                    target_detail = dns_tools.canonical_name(target_detail)
+                    if len(args) == 2:
+                        dns_tools.checked_timeout(args[1])
                 target = f"{module_path}.{__name}"
                 if target_detail != "":
                     target = f"{target}:{target_detail}"
@@ -1808,6 +1837,8 @@ class Interpreter:
                             __action, target, expected_canonical=filename
                         )
 
+                    if module_path == FILE_LINES_MODULE:
+                        return __fn(*args, authorize_path=authorize_input, bind=self._bind_callable)
                     payload = __fn(*args, authorize_path=authorize_input)
                     self._execution_domain.checkpoint()
                     return payload
@@ -1904,6 +1935,8 @@ class Interpreter:
                             )
                         return __fn(fixed_name, *args[1:])
                 self._gate_capability(__action, target, path=path)
+                if module_path == dns_tools.MODULE:
+                    return __fn(*args, checkpoint=self._execution_domain.checkpoint)
                 if module_path in {"thirst::log", "thirst::test"}:
                     return __fn(
                         *args,
@@ -2191,6 +2224,7 @@ class Interpreter:
             "result",
             "tuple",
             "unfold",
+            "task",
             "callable",
         )
         container = base in containers

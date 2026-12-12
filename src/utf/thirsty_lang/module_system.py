@@ -13,20 +13,25 @@ from pathlib import Path
 from typing import Any
 
 from utf.thirsty_lang import (
+    async_dns,
     binary_codec,
     casing_tools,
     crypto_tools,
     csv_codec,
     decimal_statistics,
     decimal_value,
+    dns_tools,
     grapheme_tools,
+    https_tools,
     process_lifecycle,
     text_tools,
     time_tools,
     timezone_tools,
+    url_tools,
 )
 from utf.thirsty_lang.execution import checkpoint_execution
-from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, read_chunk
+from utf.thirsty_lang.file_lines import read_lines
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
 from utf.thirsty_lang.mutable_contracts import (
     check_dictionary_entry,
@@ -46,6 +51,7 @@ from utf.thirsty_lang.source_limits import (
     read_source_stream,
     read_source_text,
 )
+from utf.thirsty_lang.stream_tools import filter_items, map_items, take
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, unfold
 
 # Module cache: store resolved modules by import path
@@ -67,6 +73,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
     "thirst::crypto": {"random_bytes": "read", "uuid4": "read"},
     "thirst::path": {"absolute": "read", "relative": "read"},
     FILE_CHUNKS_MODULE: {"read": "read"},
+    FILE_LINES_MODULE: {"read": "read"},
     "thirst::fs": {
         "read_file": "read",
         "read_bytes": "read",
@@ -78,6 +85,9 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
         "mkdir": "write",
         "remove": "write",
     },
+    dns_tools.MODULE: {"lookup": "network"},
+    async_dns.MODULE: {"begin": "network", "join": "network"},
+    https_tools.MODULE: {"get": "network", "post": "network"},
     "thirst::http": {
         "get": "network",
         "post": "network",
@@ -131,7 +141,7 @@ SENSITIVE_STDLIB_CAPABILITIES: dict[str, dict[str, str]] = {
 # Runtime wrappers retain execution restrictions for those callback paths.
 NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     RANGE_MODULE: frozenset({"between"}),
-    UNFOLD_MODULE: frozenset({"unfold"}),
+    UNFOLD_MODULE: frozenset({"unfold", "take", "map", "filter"}),
     decimal_value.MODULE: frozenset(
         {
             "parse",
@@ -166,6 +176,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     timezone_tools.MODULE: frozenset(
         {"format_local", "offset_seconds", "resolve_local"}
     ),
+    url_tools.MODULE: frozenset({"parse_http", "encode_component", "decode_component"}),
     time_tools.TIME_MODULE: frozenset(
         {
             "add_days",
@@ -196,6 +207,9 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::json": frozenset({"parse", "parse_checked", "stringify", "get", "set"}),
     csv_codec.MODULE: frozenset({"parse", "stringify"}),
     "thirst::http": frozenset(),
+    dns_tools.MODULE: frozenset(),
+    async_dns.MODULE: frozenset({"cancel"}),
+    https_tools.MODULE: frozenset(),
     "thirst::env": frozenset(),
     "thirst::process": frozenset(),
     "thirst::log": frozenset(),
@@ -233,6 +247,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
         }
     ),
     FILE_CHUNKS_MODULE: frozenset(),
+    FILE_LINES_MODULE: frozenset(),
     "thirst::net": frozenset(),
     "thirst::sqlite": frozenset({"query_snapshot"}),
     "thirst::yaml": frozenset({"parse", "dump"}),
@@ -354,6 +369,7 @@ def _make_reservoir_module() -> dict:
 
 def _make_fs_module() -> dict:
     """thirst::fs — File system operations."""
+    from utf.thirsty_lang.execution import read_file_payload
     from utf.thirsty_lang.file_output import (
         create_canonical_directories,
         remove_canonical_entry,
@@ -367,6 +383,7 @@ def _make_fs_module() -> dict:
         list_canonical_directory,
         open_canonical_input,
         read_bytes,
+        read_file_up_to,
     )
 
     def read_file(
@@ -378,13 +395,16 @@ def _make_fs_module() -> dict:
             type(max_bytes) is not int or not 0 <= max_bytes <= 64 * 1024 * 1024
         ):
             raise ValueError("max_bytes must be an integer from 0 to 67108864")
-        reader = (
-            open_canonical_input(confined_path)
-            if confined_path is not None
-            else open(path, "rb")
-        )
-        with reader as f:
-            data = f.read() if max_bytes is None else f.read(max_bytes + 1)
+        def read(size: int) -> bytes:
+            reader = (
+                open_canonical_input(confined_path, buffering=0)
+                if confined_path is not None
+                else open(path, "rb", buffering=0)
+            )
+            with reader as stream:
+                return stream.read() if size < 0 else read_file_up_to(stream, size)
+
+        data = read_file_payload(read, -1 if max_bytes is None else max_bytes + 1)
         if max_bytes is not None and len(data) > max_bytes:
             raise ValueError("read_file input exceeds max_bytes")
         return data.decode("utf-8")
@@ -1719,7 +1739,7 @@ def _make_toml_module() -> dict:
 
 STDLIB_MODULES = {
     RANGE_MODULE: lambda: {"between": RangeValue},
-    UNFOLD_MODULE: lambda: {"unfold": unfold},
+    UNFOLD_MODULE: lambda: {"unfold": unfold, "take": take, "map": map_items, "filter": filter_items},
     decimal_value.MODULE: decimal_value.exports,
     decimal_statistics.MODULE: decimal_statistics.exports,
     text_tools.TEXT_MODULE: _make_text_module,
@@ -1731,10 +1751,15 @@ STDLIB_MODULES = {
     },
     "thirst::time": _make_time_module,
     timezone_tools.MODULE: timezone_tools.exports,
+    url_tools.MODULE: url_tools.exports,
+    dns_tools.MODULE: dns_tools.exports,
+    async_dns.MODULE: async_dns.exports,
+    https_tools.MODULE: https_tools.exports,
     "thirst::crypto": _make_crypto_module,
     RESERVOIR_MODULE: _make_reservoir_module,
     "thirst::fs": _make_fs_module,
     FILE_CHUNKS_MODULE: lambda: {"read": read_chunk},
+    FILE_LINES_MODULE: lambda: {"read": read_lines},
     "thirst::path": _make_path_module,
     "thirst::json": _make_json_module,
     csv_codec.MODULE: lambda: {

@@ -1,9 +1,10 @@
-"""Verified code handoff and bounded line reads for the governed Node host."""
+"""Verified code handoff, private data calls, and bounded Node stdin."""
 
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from utf.thirsty_lang.js_broker_transport import BROKER_BOOTSTRAP
 from utf.thirsty_lang.js_process import run_with_deadline
 from utf.thirsty_lang.stdin_input import STDIN_LINE_LIMIT
 
@@ -123,10 +124,20 @@ const programFs = Object.create(fs, {
     return consumed;
   }},
 });
-const programRequire = name => name === 'node:fs' ? programFs : require(name);
+"""
+_HANDOFF_BOOTSTRAP += BROKER_BOOTSTRAP + r"""
+function programRequire(name) {
+  if (name === 'node:fs') return programFs;
+  if (name === 'node:child_process') return privateBroker.childProcesses;
+  return require(name);
+}
 const filename = 'verified-thirsty-program.js';
 function executeVerified() {
-  compileFunction(source, ['require'], {filename})(programRequire);
+  try {
+    compileFunction(source, ['require'], {filename})(programRequire);
+  } finally {
+    privateBroker.close();
+  }
 }
 """
 

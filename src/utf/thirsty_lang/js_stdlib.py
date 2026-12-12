@@ -4,13 +4,16 @@ import json
 import math
 import re
 
+from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
 from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
 from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
 from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
 from utf.thirsty_lang.decimal_value import MODULE as DECIMAL_MODULE
+from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.js_input import (
     FILE_CHUNK_BYTES_PER_STEP,
     FILE_CHUNK_MAX_OFFSET,
@@ -34,12 +37,17 @@ from utf.thirsty_lang.text_tools import (
 from utf.thirsty_lang.time_tools import TIME_MODULE
 from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+from utf.thirsty_lang.url_tools import MODULE as URL_MODULE
 
 NODE_MODULES = (
     DECIMAL_MODULE,
     STATISTICS_MODULE,
     TIME_MODULE,
     TIMEZONE_MODULE,
+    URL_MODULE,
+    DNS_MODULE,
+    ASYNC_DNS_MODULE,
+    HTTPS_MODULE,
     TEXT_MODULE,
     GRAPHEME_MODULE,
     CASING_MODULE,
@@ -130,6 +138,11 @@ class GuestOperationError(ValueError):
     """A data failure from a valid admitted private operation."""
 
 
+def json_value_reply(value: object) -> bytes:
+    """Encode a structured reference value for the private Node data channel."""
+    return _json_reply(_json_value(value, encode=True))
+
+
 def json_response(operation: str, value: object, schema: object = None) -> bytes:
     """Use the reference codec and return a bounded private Node reply."""
     from utf.thirsty_lang.module_system import (
@@ -160,7 +173,7 @@ def json_response(operation: str, value: object, schema: object = None) -> bytes
                 parsed = codec["parse_checked"](value, schema)
             else:
                 parsed = codec["parse"](value)
-            result = _json_value(parsed, encode=True)
+            return json_value_reply(parsed)
         except (ValueError, RecursionError) as error:
             raise GuestOperationError(str(error)) from error
     elif operation == "json-stringify":
@@ -172,6 +185,10 @@ def json_response(operation: str, value: object, schema: object = None) -> bytes
         result = text
     else:
         raise ValueError("Unknown JSON operation")
+    return _json_reply(result)
+
+
+def _json_reply(result: object) -> bytes:
     response = json.dumps(result, ensure_ascii=True, allow_nan=False).encode("ascii")
     if len(response) > JSON_WIRE_LIMIT:
         raise GuestOperationError("JSON reply exceeds the Node transport limit")

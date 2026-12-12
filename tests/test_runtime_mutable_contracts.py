@@ -309,14 +309,37 @@ def test_quenched_write_rejects_invalid_native_payload_or_shape(machine, value):
     assert machine.env.get("target") == [{"type": "Any", "value": 1}]
 
 
-@pytest.mark.parametrize("annotation", ["Task[Int]", "Governed[Int]"])
-def test_descriptors_without_native_guest_values_reject_real_elements(
-    machine, annotation
-):
+@pytest.mark.parametrize(
+    ("annotation", "failure"),
+    [
+        ("Task[Int]", r"typed value requires Task\[Int\]"),
+        ("Governed[Int]", "no guest runtime representation"),
+    ],
+)
+def test_descriptors_reject_incompatible_integer_elements(machine, annotation, failure):
     run(machine, f"drink target: Reservoir[{annotation}] = []")
-    with pytest.raises(TypeError, match="no guest runtime representation"):
+    with pytest.raises(TypeError, match=failure):
         run(machine, "push(target, 1)")
     assert machine.env.get("target") == []
+
+
+def test_typed_reservoir_checks_the_result_of_a_native_dns_task(machine):
+    addresses = run(
+        machine,
+        """
+import "thirst::async_dns" as dns
+drink accepted: Reservoir[Task[Tuple[String]]] = []
+drink rejected: Reservoir[Task[Int]] = []
+drink pending: Any = dns.begin("localhost", 10000)
+push(accepted, pending)
+dns.join(accepted[0])
+""",
+    )
+    assert addresses and all(isinstance(address, str) for address in addresses)
+    assert machine.env.get("accepted") == [machine.env.get("pending")]
+    with pytest.raises(TypeError, match=r"typed value requires Task\[Int\]"):
+        run(machine, "push(rejected, pending)")
+    assert machine.env.get("rejected") == []
 
 
 def test_result_error_payload_enforces_intrinsic_variant_and_type(machine):

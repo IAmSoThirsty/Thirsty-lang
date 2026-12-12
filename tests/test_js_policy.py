@@ -343,10 +343,10 @@ def test_read_requires_separate_import_and_exact_read_grants(monkeypatch):
         :2
     ] == (1, b"")
 
-    def must_not_open(*args):
+    def must_not_open(*args, **kwargs):
         pytest.fail("denied or invalid file request reached native open")
 
-    monkeypatch.setattr("utf.thirsty_lang.js_policy.read_file", must_not_open)
+    monkeypatch.setattr("utf.thirsty_lang.js_policy.read_file_bytes", must_not_open)
     request = dict(
         envelope(
             'when action == "import" and target == "thirst::fs" => ALLOW', "read-file"

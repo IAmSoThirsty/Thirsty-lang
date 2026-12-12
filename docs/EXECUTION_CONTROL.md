@@ -27,6 +27,26 @@ program receives its verified bytes only after the Job Object accepts it.
 An effect admitted before expiry may already have produced output. Shield runs use their own supervisor
 and limits. Rebuild governed artifacts with the compiler used to launch them.
 
+### Private data calls on the governed Node host
+
+The verified launcher opens one private data broker process on the first
+request that needs a structured reply. The process handles one bounded
+frame at a time. Each frame gets a fresh policy evaluation, effect-bound
+check, and audit scope. File adapters continue to use the run's shared
+input and output budget. The launcher keeps stdout on its direct
+publication path.
+
+A recoverable data error permits another request. A terminal verdict or
+deadline closes the session. A failed transport stops execution, so a
+request with an uncertain outcome is never retried automatically. At
+ordinary exit, the launcher closes the request stream and waits for the
+broker to finish. The outer process-group or Job Object deadline also
+covers an in-flight broker request and its workers.
+
+This transport changes the verified launcher. Existing artifact bytes,
+signatures, and program source locations remain usable through the same
+artifact verification rules.
+
 ## Cumulative stdout budget
 
 Both hosts give ordinary runs 1,048,576 bytes of guest stdout by default.
@@ -105,6 +125,29 @@ allowance. The verified launcher also enforces the budget on existing Node
 artifacts. Rebuild an older artifact to get the specific stop diagnostic in
 programs that read data. Shield launches use a separate supervisor and reject
 this flag.
+
+## Cumulative file input budget
+
+Ordinary runs on the reference and governed Node hosts share a 16 MiB allowance
+across `fs.read_file`, `fs.read_bytes`, and `file_chunks.read`. Set it with
+`--max-file-input-bytes N` on `thirsty run`, `thirsty repl` or `thirsty run-js`.
+Reference embeddings can set `ExecutionLimits(max_file_input_bytes=N)`. The
+value must be a nonnegative signed 64-bit integer.
+
+TARL still authorizes each read. The host charges raw bytes, including bytes
+read for a request that later fails its per-call limit or UTF-8 decoding.
+With no allowance left, the next admitted payload read stops before opening
+the file. A read that needs more than the remaining allowance consumes at
+most one extra byte to detect overflow and delivers no partial payload. A
+budget stop ends the run even inside guest recovery. Each new run starts
+with a fresh allowance.
+
+Source imports, directory metadata, stdin, and file writes retain their own
+controls. Reference calls, cascades, and joined interpreters share the same
+file input allowance. The verified Node launcher supplies a single allowance
+to its broker processes, including for existing artifacts. Rebuild an older
+artifact to display the specific file input stop reason. Shield launches
+use their own read grants and reject this option.
 
 ## Cumulative stdin budget
 

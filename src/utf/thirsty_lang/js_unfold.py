@@ -54,5 +54,54 @@ function __makeUnfold(start, advance) {
 }
 """
     + f"__stdlib.set({json.dumps(UNFOLD_MODULE)}, "
-    + "() => new Map([['unfold', __stdlibFunction(__makeUnfold, 2)]]));\n"
+    + "() => new Map([['unfold', __stdlibFunction(__makeUnfold, 2)]/*__STREAM_OPERATORS__*/]));\n"
 )
+
+
+STREAM_OPERATOR_EXPORTS = r""",
+  ['take', __stdlibFunction((source, count) => {
+    __requireStream(source);
+    if (typeof count !== 'bigint' || count < 0n) {
+      throw new TypeError('Stream count must be a nonnegative Int');
+    }
+    return __makeGenerator(function* () {
+      if (count === 0n) return;
+      let remaining = count;
+      for (const item of __iterate(source, 'stream take')) {
+        __step('stream take');
+        yield item;
+        if (--remaining === 0n) return;
+      }
+    });
+  }, 2)],
+  ['map', __stdlibFunction((source, transform) => {
+    __requireStream(source);
+    if (typeof transform !== 'function') throw new TypeError('Stream map requires a callable');
+    return __makeGenerator(function* () {
+      for (const item of __iterate(source, 'stream map')) {
+        __step('stream map');
+        yield __call(transform, [item], 'stream map');
+      }
+    });
+  }, 2)],
+  ['filter', __stdlibFunction((source, predicate) => {
+    __requireStream(source);
+    if (typeof predicate !== 'function') throw new TypeError('Stream filter requires a callable');
+    return __makeGenerator(function* () {
+      for (const item of __iterate(source, 'stream filter')) {
+        __step('stream filter');
+        const selected = __call(predicate, [item], 'stream filter');
+        if (typeof selected !== 'boolean') throw new TypeError('Stream filter predicate must return Bool');
+        if (selected) yield item;
+      }
+    });
+  }, 2)],
+"""
+
+STREAM_OPERATOR_RUNTIME = r"""
+function __requireStream(value) {
+  if (!__unfolds.has(value) && !__generators.has(value)) {
+    throw new TypeError('Expected an Unfold stream');
+  }
+}
+"""

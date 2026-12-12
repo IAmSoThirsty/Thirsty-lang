@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.18] - 2026-12-11
+
+Development commits 161–170 after 0.9.1, ending at `8ff3d4c077e2beaa0fb85413661041ed7f76f698`. Local release tag `pypi-v0.9.18`.
+
+- Enforce a cumulative guest file input budget (`6259ca8cd361`)
+- Add bounded composable JSON schemas (`1de5e92c5b3a`)
+- Add portable HTTP URL components (`4295ae5e48f3`)
+- Add governed portable DNS address lookup (`273be1c278dd`)
+- Add governed portable HTTPS retrieval (`b575f65da572`)
+- Add governed portable HTTPS submission (`abf01dcf9557`)
+- Add governed portable UTF-8 file line streams (`8f1bb539f8b3`)
+- Add governed lazy stream operators (`c5a2dad54a94`)
+- Reuse the verified Node private data broker (`41ae87897425`)
+- Add governed asynchronous DNS tasks (`8ff3d4c077e2`)
+
 ## [0.9.17] - 2026-12-11
 
 Development commits 151–160 after 0.9.1, ending at `b2f281c70582472035b6da8037e823e98bc4c9b3`. Local release tag `pypi-v0.9.17`.

@@ -84,6 +84,7 @@ from utf.thirsty_lang.ast import (
     YieldStmt,
     comprehension_clauses,
 )
+from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
 from utf.thirsty_lang.call_arguments import argument_order, validate_defaults
 from utf.thirsty_lang.casing_tools import MODULE as CASING_MODULE
@@ -105,6 +106,7 @@ from utf.thirsty_lang.control_flow_instructions import (
     YieldInstruction,
 )
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
+from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
 from utf.thirsty_lang.effect_bounds import (
     EffectBound,
     checked_effects,
@@ -146,12 +148,13 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.invocation_instructions import (
     CallInstruction,
     InvocationInstruction,
     PipelineInstruction,
 )
-from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE
+from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE
 from utf.thirsty_lang.lambda_results import infer_lambda_result
 from utf.thirsty_lang.range_value import RANGE_MODULE
 from utf.thirsty_lang.timezone_tools import MODULE as TIMEZONE_MODULE
@@ -197,6 +200,7 @@ from utf.thirsty_lang.typesys import (
     unify,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+from utf.thirsty_lang.url_tools import MODULE as URL_MODULE
 from utf.thirsty_lang.write_instructions import (
     AssignValue,
     DeclareVariable,
@@ -2077,6 +2081,46 @@ class Checker:
             descriptor = self._source_imports.get(id(stmt), ErrorType())
             if isinstance(descriptor, ErrorType):
                 self._unsupported(stmt, "Local source imports must be at module scope")
+        elif stmt.module_path == HTTPS_MODULE:
+            descriptor = ModuleType(
+                HTTPS_MODULE,
+                {
+                    "get": FunctionType(
+                        [StringType(), StringType(), IntType(), IntType()],
+                        DictType(StringType(), AnyType()),
+                        required=2,
+                    ),
+                    "post": FunctionType(
+                        [StringType(), StringType(), BytesType(), StringType(), IntType(), IntType()],
+                        DictType(StringType(), AnyType()),
+                        required=3,
+                    ),
+                },
+            )
+        elif stmt.module_path == DNS_MODULE:
+            descriptor = ModuleType(
+                DNS_MODULE,
+                {
+                    "lookup": FunctionType(
+                        [StringType(), IntType()], ReservoirType(StringType()), required=1
+                    ),
+                },
+            )
+        elif stmt.module_path == URL_MODULE:
+            descriptor = ModuleType(
+                URL_MODULE,
+                {
+                    "parse_http": FunctionType(
+                        [StringType()], DictType(StringType(), AnyType()), effects=frozenset()
+                    ),
+                    "encode_component": FunctionType(
+                        [StringType()], StringType(), effects=frozenset()
+                    ),
+                    "decode_component": FunctionType(
+                        [StringType()], StringType(), effects=frozenset()
+                    ),
+                },
+            )
         elif stmt.module_path == TIMEZONE_MODULE:
             descriptor = ModuleType(
                 TIMEZONE_MODULE,
@@ -2132,6 +2176,16 @@ class Checker:
                     ),
                 },
             )
+        elif stmt.module_path == FILE_LINES_MODULE:
+            descriptor = ModuleType(
+                FILE_LINES_MODULE,
+                {
+                    "read": FunctionType(
+                        [StringType(), IntType(), IntType()],
+                        UnfoldType(StringType()), required=1,
+                    ),
+                },
+            )
         elif stmt.module_path == FILE_CHUNKS_MODULE:
             descriptor = ModuleType(
                 FILE_CHUNKS_MODULE,
@@ -2153,13 +2207,33 @@ class Checker:
                     )
                 },
             )
+        elif stmt.module_path == ASYNC_DNS_MODULE:
+            addresses = TupleType(StringType())
+            task = TaskType(addresses)
+            descriptor = ModuleType(
+                ASYNC_DNS_MODULE,
+                {
+                    "begin": FunctionType([StringType(), IntType()], task, required=1),
+                    "join": FunctionType([task], addresses),
+                    "cancel": FunctionType([TaskType(AnyType())], BoolType(), effects=frozenset()),
+                },
+            )
         elif stmt.module_path == UNFOLD_MODULE:
             descriptor = ModuleType(
                 UNFOLD_MODULE,
                 {
                     "unfold": FunctionType(
                         [AnyType(), AnyType()], UnfoldType(), effects=frozenset()
-                    )
+                    ),
+                    "take": FunctionType(
+                        [UnfoldType(), IntType()], UnfoldType(), effects=frozenset()
+                    ),
+                    "map": FunctionType(
+                        [UnfoldType(), AnyType()], UnfoldType(), effects=frozenset()
+                    ),
+                    "filter": FunctionType(
+                        [UnfoldType(), AnyType()], UnfoldType(), effects=frozenset()
+                    ),
                 },
             )
         if self._effect_instructions is not None:

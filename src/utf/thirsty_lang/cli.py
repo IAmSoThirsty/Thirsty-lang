@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, get_args
 
 from utf.tarl.schema import ContextSchema
-from utf.thirsty_lang import __version__
+from utf.thirsty_lang import __version__, async_dns, dns_tools
 from utf.thirsty_lang.ast import (
     ArrayLiteral,
     AssignStmt,
@@ -190,6 +190,11 @@ def _add_execution_limit_options(parser, *, node=False):
         help="Maximum bytes of guest stdin per run (default: 1048576)",
     )
     parser.add_argument(
+        "--max-file-input-bytes",
+        type=int,
+        help="Maximum guest file bytes read per run (default: 16777216)",
+    )
+    parser.add_argument(
         "--max-file-output-bytes",
         type=int,
         help="Maximum guest file payload bytes per run (default: 16777216)",
@@ -211,6 +216,7 @@ def _execution_limits(args):
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_file_input_bytes",
             "max_file_output_bytes",
         )
         if (value := getattr(args, name, None)) is not None
@@ -1089,6 +1095,7 @@ result
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_file_input_bytes",
                 "max_file_output_bytes",
                 "policy",
                 "context_schema",
@@ -1163,6 +1170,7 @@ result
             "max_stdout_bytes",
             "max_stdin_bytes",
             "max_comprehension_entries",
+            "max_file_input_bytes",
             "max_file_output_bytes",
         ):
             if getattr(args, name, None) is not None:
@@ -1884,6 +1892,7 @@ def cmd_run_js(args):
                 "max_stdout_bytes",
                 "max_stdin_bytes",
                 "max_comprehension_entries",
+                "max_file_input_bytes",
                 "max_file_output_bytes",
             )
         ):
@@ -2211,9 +2220,15 @@ def _transpile_to_js(
     from utf.thirsty_lang.crypto_tools import MODULE as CRYPTO_MODULE
     from utf.thirsty_lang.csv_codec import MODULE as CSV_MODULE
     from utf.thirsty_lang.decimal_statistics import MODULE as STATISTICS_MODULE
+    from utf.thirsty_lang.dns_tools import MODULE as DNS_MODULE
     from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+    from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
     from utf.thirsty_lang.js_host import host_prelude
-    from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, READ_TARGETS
+    from utf.thirsty_lang.js_input import (
+        FILE_CHUNKS_MODULE,
+        FILE_LINES_MODULE,
+        READ_TARGETS,
+    )
     from utf.thirsty_lang.js_path import PATH_MODULE
     from utf.thirsty_lang.js_stdin import STDIN_MARKER, STDIN_RUNTIME
     from utf.thirsty_lang.js_stdlib import NODE_BUILTINS
@@ -2230,6 +2245,7 @@ def _transpile_to_js(
         UnfoldType,
     )
     from utf.thirsty_lang.unfold_value import UNFOLD_MODULE
+    from utf.thirsty_lang.url_tools import MODULE as URL_MODULE
 
     if getattr(ast, "parse_failed", False):
         raise ValueError("Cannot compile a malformed program")
@@ -2283,6 +2299,7 @@ def _transpile_to_js(
         if isinstance(stmt, ImportStmt)
     }
     reads = bool(imported_paths & input_modules)
+    stream_operators = UNFOLD_MODULE in imported_paths
     runtime_features: set[type] = set()
     call_fields: set[str] = set()
     closure_tags: dict[int, str] = {}
@@ -2364,6 +2381,7 @@ def _transpile_to_js(
             lines.insert(line, f"__typeTestNominals.add({json.dumps(tag)});")
     if policy is not None:
         mode = ast.header.mode if ast.header else None
+        generators = stream_operators or GeneratorDecl in runtime_features
         lines[prelude_index] = host_prelude(
             policy,
             pure=mode == "pure",
@@ -2372,6 +2390,10 @@ def _transpile_to_js(
             graphemes=GRAPHEME_MODULE in imported_paths,
             casing=CASING_MODULE in imported_paths,
             timezones=TIMEZONE_MODULE in imported_paths,
+            urls=URL_MODULE in imported_paths,
+            dns=DNS_MODULE in imported_paths,
+            async_dns=async_dns.MODULE in imported_paths,
+            https=HTTPS_MODULE in imported_paths,
             statistics=STATISTICS_MODULE in imported_paths,
             callables=callables,
             interfaces=interfaces,
@@ -2380,6 +2402,7 @@ def _transpile_to_js(
             positional_tuple_contracts=PositionalTupleType in runtime_features,
             bytes_contracts=BytesType in runtime_features,
             file_chunks=FILE_CHUNKS_MODULE in imported_paths,
+            file_lines=FILE_LINES_MODULE in imported_paths,
             sqlite_snapshot=SQLITE_MODULE in imported_paths,
             ranges=RANGE_MODULE in imported_paths,
             reservoirs=RESERVOIR_MODULE in imported_paths,
@@ -2389,10 +2412,11 @@ def _transpile_to_js(
             type_tests=TypeTest in runtime_features,
             fountain_type_tests=bool(fountain_tests),
             payload_enums=payload_enums or EnumValue in runtime_features,
-            unfolds=UNFOLD_MODULE in imported_paths
+            unfolds=bool({UNFOLD_MODULE, FILE_LINES_MODULE} & imported_paths)
             or GeneratorDecl in runtime_features,
             typed_unfolds=UnfoldType in runtime_features,
-            generators=GeneratorDecl in runtime_features,
+            stream_operators=stream_operators,
+            generators=generators,
             fountains=ClassDecl in runtime_features,
             fountain_iterables=IterableFountainDecl in runtime_features,
             combines=CombineExpr in runtime_features,
@@ -2410,10 +2434,10 @@ def _transpile_to_js(
             lines.append(STDIN_RUNTIME)
             reads = True
         lines.extend(["try {", "  __broker('bind');", "  __executeGuest();"])
-        if GeneratorDecl in runtime_features:
+        if generators:
             lines.append("  if (__terminalError) throw __terminalError;")
         lines.append("} catch (error) {")
-        if GeneratorDecl in runtime_features:
+        if generators:
             lines.append("  error = __terminalError ?? error;")
         lines.extend(
             [
@@ -4743,7 +4767,7 @@ def _emit_manifest(
                 *({"action": "import", "target": target} for target in sorted(targets)),
                 *(
                     {"action": "read", "target_prefix": prefix}
-                    for module, prefix in READ_TARGETS.values()
+                    for module, prefix in dict.fromkeys(READ_TARGETS.values())
                     if module in modules
                 ),
                 *(
@@ -4776,6 +4800,11 @@ def _emit_manifest(
                     if WRITE_MODULE in modules
                 ),
                 *([{"action": "read", "target": "stdin"}] if governed_stdin else []),
+                *(
+                    [{"action": "network", "target_prefix": dns_tools.TARGET_PREFIX}]
+                    if async_dns.MODULE in modules
+                    else []
+                ),
                 {"action": "write", "target": "stdout"},
             ],
             implicit_main_output=False,

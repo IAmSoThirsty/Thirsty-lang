@@ -1069,6 +1069,40 @@ require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
 
+## Asynchronous DNS tasks
+
+Import `thirst::async_dns` to start bounded system-resolver work while the
+program continues. `begin(host[, timeout_ms])` returns an opaque
+`Task[Tuple[String]]`. `join(task)` waits for its immutable sequence of
+addresses and consumes the task. Output uses the same sorted, deduplicated
+address profile as `thirst::dns.lookup`.
+
+```thirsty
+import "thirst::async_dns" as dns
+
+drink pending: Task[Tuple[String]] = dns.begin("localhost", 5000)
+pour "Lookup started"
+drink addresses: Tuple[String] = dns.join(pending)
+for address in addresses { pour address }
+```
+
+Grant `import` on `thirst::async_dns`, `network` on
+`thirst::dns.lookup:localhost.`, and `write` on `stdout` for this example.
+The first network decision authorizes dispatch. Joining rechecks that
+exact network target under both the creator's and the live consumer's
+restrictions before returning any addresses. The task can be passed as
+`Task[Any]` or `Task[Tuple[String]]`. Its result is consumable once.
+An unrelated value passed through `Any` cannot impersonate a task.
+
+A run may hold four tasks at a time, including completed results waiting
+to be joined. `cancel(task)` retires a held task and waits for the resolver
+worker to be reaped. It grants no DNS access and returns no DNS data.
+A consumed task or one held across execution boundaries gives an ordinary
+error. Both hosts cancel and reap outstanding workers when the owning run
+ends. Lookup timeout and failure are ordinary errors. Policy and execution
+stops remain terminal.
+
+
 ## Lazy producers with `thirst::iter`
 
 Call `iter.unfold(initial_state, step)` to create an `Unfold` value.
@@ -1117,6 +1151,43 @@ and `Unfold[Any]` spellings check producer identity and leave existing item
 contracts in force. Incompatible concrete contracts on the same producer
 are refused without changing its prior contract. A yielded mutable item,
 such as a `Reservoir[Int]`, retains its usual write checks through aliases.
+
+### Lazy stream operators
+
+| Operation | Pull behavior |
+|---|---|
+| `iter.take(values, count)` | Yield at most the requested number of items without requesting an additional upstream item. A zero count leaves the source unopened. |
+| `iter.map(values, transform)` | Apply a one-argument function to each item as the consumer requests it. |
+| `iter.filter(values, predicate)` | Yield only the items for which the one-argument predicate returns `true`. Other predicate results must be `false`. |
+
+These operations accept an `Unfold`, including guest generators and
+file line streams, and return a replayable `Unfold`. Construction makes
+no pulls. Each traversal opens its own upstream cursor. A count must be
+a nonnegative `Int`. The operators retain no intermediate collection.
+Annotate the returned value with `Unfold[T]` to enforce its item type
+before delivery. Mapped callbacks determine the resulting item values.
+
+```thirsty
+import "thirst::iter" as iter
+
+glass next_number(n: Int) effects [] { return [n, n + 1] }
+glass even(n: Int) -> Bool effects [] { return n % 2 == 0 }
+glass square(n: Int) -> Int effects [] { return n * n }
+
+drink numbers: Unfold[Int] = iter.unfold(1, next_number)
+drink selected = iter.filter(numbers, even)
+drink first_three: Unfold[Int] = iter.take(iter.map(selected, square), 3)
+for n in first_three { pour n }
+```
+
+Grant `import thirst::iter` and `write stdout` to print `4`, `16`, and `36`
+on separate lines. Pulls preserve restrictions from the operator's creator,
+the upstream producer and callback definitions, and the live consumer.
+Rejected items still consume execution steps. Normal exhaustion, early loop
+exit, and recoverable errors dispose of an active upstream generator.
+A terminal governance denial or execution stop abandons the chain and
+prevents further guest finalizers from running.
+
 
 ## Suspended generator functions
 
@@ -1738,6 +1809,109 @@ A send receipt does not establish delivery, authorization, or successful
 processing by the peer. Loopback tests exercise OS behavior; public network
 services were not contacted to establish these results.
 
+## Governed DNS address lookup
+
+Import `thirst::dns` to resolve a DNS name through the host system resolver on
+the reference interpreter and governed Node. `lookup(name[, timeout_ms])`
+returns a `Reservoir[String]` of unique numeric addresses in deterministic
+order, with IPv4 first. The timeout defaults to 5,000 milliseconds and accepts
+an Int from 1 through 15,000 milliseconds.
+
+The resolver and the policy use the same lowercase, absolute name with a
+trailing dot. Numeric hosts, Unicode spellings, URL authorities, and scoped
+addresses are rejected. The host resolver can use operating-system name sources
+such as the hosts file. At most 64 addresses are returned.
+
+```thirsty
+module lookup: governed
+import "thirst::dns" as dns
+drink addresses: Reservoir[String] = dns.lookup("localhost")
+pour addresses[0]
+```
+
+```tarl
+when action == "import" and target == "thirst::dns" => ALLOW
+when action == "network" and target == "thirst::dns.lookup:localhost." => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+A function that declares an effect bound must include the same exact lookup
+target. A failed lookup raises a recoverable error. A run stop interrupts and
+reaps the owned resolver process. Address discovery grants no permission to
+connect. A connection or HTTP request still needs its own authorization.
+
+## Governed HTTPS retrieval
+
+Import `thirst::https` to retrieve binary content from a named HTTPS origin
+on the reference interpreter and governed Node. `get(url, peer[, timeout_ms[,
+max_bytes]])` takes an HTTPS URL and an explicit numeric peer. It returns a
+dictionary with `status` as an Int and the complete response `body` as Bytes.
+The default request deadline is 5,000 milliseconds and the response limit is
+1 MiB. The timeout accepts 1 through 15,000 milliseconds and the response
+limit accepts 0 through 1,048,576 bytes.
+
+Both hosts use one canonical TARL `network` target containing the complete URL
+and the selected peer. The encoded path and query are sent as written. The
+client dials the selected numeric address directly and verifies the URL's host
+identity against the TLS certificate. The host's trust store is used by default.
+An operator can select a custom CA bundle using `SSL_CERT_FILE` before launching
+the runtime. Keep the trust store under operator control.
+
+```thirsty
+module download: governed
+import "thirst::https" as https
+drink response = https.get("https://data.example.org/report", "192.0.2.10")
+pour response["status"]
+```
+
+```tarl
+when action == "import" and target == "thirst::https" => ALLOW
+when action == "network" and target == "thirst::https.get:https://data.example.org/report via 192.0.2.10" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+Redirects are returned as responses and require a new authorized call to
+follow. DNS lookup can supply candidate addresses through its own TARL
+permission. TLS, framing, and byte-limit failures raise recoverable errors.
+Cancellation and deadlines reap the host worker and abandon the connection.
+
+## Governed HTTPS submission
+
+`thirst::https.post(url, peer, body[, media_type[, timeout_ms[, max_bytes]]])`
+sends up to 1 MiB of immutable Bytes to an authenticated HTTPS origin on the
+reference interpreter and on governed Node. It returns the response status
+and body using the same deadline and response limit as GET. The default media
+type is `application/octet-stream`. A supplied media type uses an ASCII
+type/subtype without parameters and is normalized to lowercase.
+
+A POST grant binds the complete canonical URL, the selected numeric peer,
+the media type and the SHA-256 of the exact bytes. Both hosts derive the same
+authorization target. The caller can prepare structured input
+with `thirst::json.stringify` and encode it with
+`thirst::collections.encode_utf8` before requesting admission.
+
+```thirsty
+module submit: governed
+import "thirst::https" as https
+import "thirst::collections" as collections
+drink body: Bytes = collections.encode_utf8("hello")
+drink response = https.post("https://data.example.org/submit", "192.0.2.10", body, "text/plain")
+pour response["status"]
+```
+
+```tarl
+when action == "import" and target in ["thirst::https", "thirst::collections"] => ALLOW
+when action == "network" and target == "thirst::https.post:https://data.example.org/submit via 192.0.2.10 type text/plain sha256 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" => ALLOW
+when action == "write" and target == "stdout" => ALLOW
+when true => DENY
+```
+
+A canceled or timed-out POST can have reached the server before the client
+stops. Retrying requires a new authorization and may repeat the server-side
+effect. Treat a response as an observation from the peer.
+
 ## Serialization, SQL, crypto, and locks
 
 - `fs.read_file(path[, max_bytes])` optionally bounds the bytes read before
@@ -2013,6 +2187,45 @@ thirsty run-js verify-report.js --policy verify-report.tarl --authority reviewer
 Both hosts print `True` for the fixture. If you modify `report.bin`, they
 print `False`. Removing either file-read rule denies the corresponding read.
 
+### Portable HTTP URL components
+
+Import `thirst::url` to inspect and assemble HTTP request components with
+the same rules on the reference and governed Node hosts. The module is
+pure. A governed module must still be allowed to import `thirst::url`.
+
+~~~thirsty
+import "thirst::url" as url
+
+drink endpoint = url.parse_http("HTTPS://EXAMPLE.NET:00443/jobs/../next?q=%E2%98%83")
+pour endpoint["origin"]
+pour endpoint["port"] + 1
+pour endpoint["request_target"]
+pour url.encode_component("north & west")
+~~~
+
+`parse_http` returns a dictionary with `scheme`, `host`, `host_kind`, `port`,
+`origin`, `path`, `query`, and `request_target`. The port is an Int. The
+query is `none` when its delimiter is absent, and an empty string for a
+trailing question mark. An empty path becomes `/`. The encoded path and
+query retain their case, dot segments, and escapes.
+
+The origin uses a lowercase scheme and host, compresses bracketed IPv6,
+and omits the default port. `host_kind` is `dns`, `ipv4`, or `ipv6`.
+IPv4-mapped IPv6 uses dotted decimal for its embedded address. The host
+value omits the IPv6 brackets and preserves a trailing DNS dot.
+Use ASCII DNS labels or a canonical IPv4 literal. Ambiguous numeric hosts,
+scoped IPv6 literals, embedded credentials, fragments, raw whitespace,
+and malformed escapes are rejected.
+
+`encode_component` encodes UTF-8 bytes as percent escapes except for URI
+unreserved characters. `decode_component` accepts unreserved ASCII and
+valid percent escapes, requires the decoded bytes to be UTF-8, and treats
+plus as a delimiter that must be escaped. These functions operate on one
+component at a time. URL text and encoded component text are limited to
+8192 bytes. This profile follows the component and origin rules in
+[RFC 3986](https://www.rfc-editor.org/rfc/rfc3986) and
+[RFC 9110](https://www.rfc-editor.org/rfc/rfc9110).
+
 ### Schema-checked JSON input
 
 Use `thirst::json.parse_checked(document, schema)` when a program needs to check an
@@ -2030,9 +2243,9 @@ drink input = json.parse_checked('{"name":"inventory","count":4}', schema)
 pour json.get(input, "count")
 ~~~
 
-Use Boolean schemas or typed objects. A typed object requires `type` (a single
-name or a list of distinct alternatives) and accepts only the keywords applicable
-to the declared types.
+Use a Boolean schema, a typed object, or an object with at least one
+composition or reference keyword. `type` accepts a single name or a list of
+distinct alternatives. Structural keywords apply to the declared types.
 
 | Type | Supported keywords |
 |---|---|
@@ -2046,9 +2259,35 @@ An omitted `additionalProperties` accepts extra fields. Use `false` to close a
 record, or supply a schema to check each extra value. An omitted `items` accepts
 any array elements. Length counts Unicode scalars. An `integer` is a JSON token
 decoded into Thirsty-Lang `Int`, so `1` is accepted and `1.0` is decoded as a
-floating-point number. `number` accepts both representations. This structural
-profile rejects unknown keywords, including references, instead of silently
-skipping their assertions.
+floating-point number. `number` accepts both representations.
+
+Put reusable schemas in the root `$defs` object. Use `"$ref":"#/$defs/name"`
+to apply a definition, alongside any constraints at the same location.
+The last path segment uses JSON Pointer escaping (`~0` for a tilde and
+`~1` for a slash). URL percent escapes are decoded before pointer escapes.
+A definition can refer to one declared later. Recursive definitions may
+descend into an object member or array element. A reference cycle that
+evaluates the same input location is rejected before document validation.
+References resolve inside the supplied schema text. The validator does not
+read files or fetch external schemas.
+
+`allOf` requires all schemas in its array to match. `anyOf` requires one or
+more, and `oneOf` requires exactly one. Each takes a nonempty array.
+`not` succeeds when its single schema fails to match. For example, this
+contract permits a nonnegative integer up to 10, or a string of up to
+three Unicode scalars.
+
+~~~json
+{
+  "$defs": {"count": {"type":"integer","minimum":0,"maximum":10}},
+  "oneOf": [{"$ref":"#/$defs/count"},{"type":"string","maxLength":3}]
+}
+~~~
+
+All definitions and branches are checked even if a document would not reach
+them. The validator rejects unknown keywords. Evaluation allows 200,000 schema
+visits and 192 levels of descent through data and schemas. A resource-limit
+failure aborts validation, including inside `anyOf`, `oneOf` or `not`.
 
 A schema is limited to 64 KiB, depth 32 and 4,096 value nodes. A document is
 limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate
@@ -3427,6 +3666,37 @@ drink report = frames.encode("water λ")
 fs.write_bytes_atomic("report.tscgb", report)
 pour frames.decode(fs.read_bytes("report.tscgb"))
 ```
+
+### Governed UTF-8 file lines
+
+`thirst::file_lines.read(path[, chunk_bytes[, max_line_bytes]])` returns a
+replayable `Unfold[String]` over a portable relative file path. Construction
+validates the arguments. File reads begin on the first pull, and each
+traversal starts at offset zero. Use a stable file for a consistent traversal.
+
+The default chunk is 16 KiB. Set a chunk size from 1 through 65,536 bytes.
+The default line limit is 1 MiB and accepts 1 through 1,048,576 bytes. The
+limit counts encoded bytes before the LF delimiter, including any CR byte.
+LF separates lines, CRLF loses the CR, and a final unterminated line is
+returned as written. Blank lines are preserved. Malformed UTF-8 and overlong
+lines raise recoverable errors.
+
+```thirsty
+module incoming: governed
+import "thirst::file_lines" as files
+drink lines: Unfold[String] = files.read("incoming.txt", 4096, 65536)
+for line in lines {
+    pour line
+    break
+}
+```
+
+TARL governs `import` on `thirst::file_lines`, `read` on
+`thirst::file_lines.read:incoming.txt`, and `write` on `stdout`. Each
+positioned read and each pull from a buffered chunk uses the same exact read
+target under the creator's and the current consumer's restrictions. Bytes
+read into the chunk count against the run's file-input allowance. Leaving
+the loop early prevents further reads.
 
 ### Positioned binary file reads
 

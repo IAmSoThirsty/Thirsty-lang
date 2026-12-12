@@ -15,6 +15,7 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
+from functools import partial
 from pathlib import Path
 from time import monotonic_ns
 from typing import BinaryIO, TextIO
@@ -28,7 +29,16 @@ from utf.tarl.runtime import TarlRuntime
 from utf.tarl.schema import ContextSchema
 from utf.tarl.spec import TarlPolicy, TarlVerdict
 from utf.tarl.verifier import positive_context_authority_admissible
-from utf.thirsty_lang import casing_tools, csv_codec, grapheme_tools, timezone_tools
+from utf.thirsty_lang import (
+    async_dns,
+    casing_tools,
+    csv_codec,
+    dns_tools,
+    grapheme_tools,
+    https_tools,
+    timezone_tools,
+    url_tools,
+)
 from utf.thirsty_lang._casing_data import UNICODE_VERSION as CASING_VERSION
 from utf.thirsty_lang._grapheme_data import UNICODE_VERSION
 from utf.thirsty_lang._timezone_data import TZDB_SHA256, TZDB_VERSION
@@ -53,11 +63,14 @@ from utf.thirsty_lang.file_output import (
     write_file_atomic,
 )
 from utf.thirsty_lang.governed_values import governed_call_context
+from utf.thirsty_lang.js_broker_transport import serve_session
 from utf.thirsty_lang.js_crypto import COMPUTE as CRYPTO_COMPUTE
 from utf.thirsty_lang.js_crypto import ENTROPY_OPS, RANDOM_BYTES, UUID4, crypto_response
 from utf.thirsty_lang.js_governed import MAX_CALL_FIELDS, decode_governed_snapshot
 from utf.thirsty_lang.js_input import (
+    CHECK_FILE_LINES,
     READ_FILE_CHUNK,
+    READ_FILE_LINE_CHUNK,
     READ_TARGETS,
     canonical_exists,
     decode_file_chunk_offset,
@@ -66,7 +79,6 @@ from utf.thirsty_lang.js_input import (
     file_chunk_limit,
     file_parts,
     list_canonical_directory,
-    read_file,
     read_file_bytes,
     read_file_chunk,
     read_limit,
@@ -89,13 +101,18 @@ from utf.thirsty_lang.js_stdlib import (
     NODE_MODULES,
     GuestOperationError,
     json_response,
+    json_value_reply,
 )
 from utf.thirsty_lang.lexer import is_identifier_spelling
 from utf.thirsty_lang.node_file_output import (
     BUDGET_ENV,
+    FILE_INPUT_STOP_STATUS,
     FILE_OUTPUT_STOP_STATUS,
+    NodeFileInputBudgetError,
+    NodeFileInputBudgetExceeded,
     NodeFileOutputBudgetError,
     NodeFileOutputBudgetExceeded,
+    read_node_file_input,
     reserve_file_output,
 )
 from utf.thirsty_lang.proof_obligations import derive_context_schema
@@ -106,6 +123,7 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationOutcomeUnavailable,
     require_unprotected_audit_destination,
 )
+from utf.thirsty_lang.task_scope import TaskCancelled, TaskScope
 from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
@@ -142,7 +160,13 @@ _TZ_INSTANT_OPERATIONS: dict[str, Callable[[int, str], str | int]] = {
     timezone_tools.OFFSET_OP: timezone_tools.offset_seconds,
 }
 _TZ_OPERATIONS = {*_TZ_INSTANT_OPERATIONS, timezone_tools.RESOLVE_OP}
+_URL_OPERATIONS: dict[str, Callable[[object], object]] = {
+    url_tools.PARSE_OP: url_tools.parse_http,
+    url_tools.ENCODE_OP: url_tools.encode_component,
+    url_tools.DECODE_OP: url_tools.decode_component,
+}
 _DATA_IMPORTS = {
+    **dict.fromkeys(_URL_OPERATIONS, url_tools.MODULE),
     **dict.fromkeys(_TZ_OPERATIONS, timezone_tools.MODULE),
     **dict.fromkeys(_CASING_OPERATIONS, casing_tools.MODULE),
     **dict.fromkeys(_GRAPHEME_OPERATIONS, grapheme_tools.MODULE),
@@ -155,6 +179,8 @@ _DATA_IMPORTS = {
     **dict.fromkeys(_CSV_OPERATIONS, csv_codec.MODULE),
     **dict.fromkeys(PATH_LEXICAL, PATH_MODULE),
 }
+_CHUNK_READS = {READ_FILE_CHUNK, READ_FILE_LINE_CHUNK}
+_FILE_READS = {"read-file", "read-bytes", *_CHUNK_READS}
 _FILE_WRITES = {
     "write-file": WRITE_TARGET_PREFIX,
     "write-bytes": WRITE_BYTES_TARGET_PREFIX,
@@ -170,6 +196,10 @@ _PRIVATE_OPS = (
     *_FILE_WRITES,
     "governed-call",
     "validate-governed-context",
+    dns_tools.LOOKUP_OP,
+    *async_dns.OPS,
+    https_tools.GET_OP,
+    https_tools.POST_OP,
 )
 
 
@@ -177,8 +207,8 @@ class _OutputDeadline(TimeoutError):
     """Execution expired before a filesystem change could occur."""
 
 
-class _SnapshotDeadline(TimeoutError):
-    """Execution expired while evaluating a bounded in-memory SQL query."""
+class _DataDeadline(TimeoutError):
+    """Execution expired within an admitted data adapter."""
 
 
 class _DelimitedExpression(SafeExpr):
@@ -299,7 +329,13 @@ def validate_js_policy(
 
 
 def _serve(
-    stdin: BinaryIO, stdout: BinaryIO, stderr: TextIO, *, private_json: bool = False
+    stdin: BinaryIO,
+    stdout: BinaryIO,
+    stderr: TextIO,
+    *,
+    private_json: bool = False,
+    private_session: bool = False,
+    tasks: TaskScope[tuple[str, ...]] | None = None,
 ) -> int:
     deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
 
@@ -309,9 +345,9 @@ def _serve(
             return True
         return False
 
-    def snapshot_checkpoint() -> None:
+    def data_checkpoint() -> None:
         if expired():
-            raise _SnapshotDeadline
+            raise _DataDeadline
 
     if expired():
         return 124
@@ -358,6 +394,8 @@ def _serve(
                 raise ValueError("expected an effect bound array")
             bound = checked_effects(request["effects"])
         if op == "write":
+            if private_session:
+                raise ValueError("stdout requires the direct publication transport")
             keys.add("text")
         elif op in ("import", "source-import"):
             keys.add("module")
@@ -365,12 +403,18 @@ def _serve(
                 keys.add("source_integrity")
         elif private_json and op not in CLOCK_TARGETS and op != UUID4:
             keys.add("value")
-            if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
+            if op in _FILE_READS:
                 keys.add("limit")
-                if op == READ_FILE_CHUNK:
+                if op in _CHUNK_READS:
                     keys.add("offset")
             elif op == "read-env":
                 keys.add("fallback")
+            elif op in {dns_tools.LOOKUP_OP, async_dns.BEGIN_OP}:
+                keys.add("timeout")
+            elif op in {https_tools.GET_OP, https_tools.POST_OP}:
+                keys.update({"peer", "timeout", "limit"})
+                if op == https_tools.POST_OP:
+                    keys.update({"hex", "media_type"})
             elif op == "write-file":
                 keys.add("text")
             elif op == "write-bytes":
@@ -478,6 +522,46 @@ def _serve(
                 action, target = "read", path_read_target(op, pathname_args[0])
             else:
                 action, target = "import", PATH_MODULE
+        elif op in {dns_tools.LOOKUP_OP, async_dns.BEGIN_OP}:
+            if op == async_dns.BEGIN_OP and tasks is None:
+                raise ValueError("DNS tasks require a verified Node session")
+            try:
+                dns_name = dns_tools.canonical_name(request["value"])
+                dns_timeout = dns_tools.checked_timeout(request["timeout"])
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = dns_tools.MODULE if op == dns_tools.LOOKUP_OP else async_dns.MODULE
+            action, target = "network", dns_tools.TARGET_PREFIX + dns_name
+        elif op in {async_dns.JOIN_OP, async_dns.CANCEL_OP}:
+            if tasks is None:
+                raise ValueError("DNS tasks require a verified Node session")
+            ticket = request["value"]
+            if type(ticket) is not str:
+                raise ValueError("Invalid DNS task ticket")
+            try:
+                target = tasks.target(ticket, subject=authority)
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = async_dns.MODULE
+            action = "network"
+        elif op in {https_tools.GET_OP, https_tools.POST_OP}:
+            try:
+                if op == https_tools.POST_OP:
+                    https_request = https_tools.prepare_post(
+                        request["value"], request["peer"], https_tools.decode_upload(request["hex"]),
+                        request["media_type"], request["timeout"], request["limit"],
+                    )
+                else:
+                    https_request = https_tools.prepare_get(
+                        request["value"], request["peer"], request["timeout"], request["limit"]
+                    )
+            except ValueError as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+            operation_module = https_tools.MODULE
+            action, target = "network", https_request.policy_target
         elif op in _DATA_IMPORTS:
             action, target = "import", _DATA_IMPORTS[op]
         elif op in CLOCK_TARGETS:
@@ -498,18 +582,18 @@ def _serve(
         elif op in READ_TARGETS:
             operation_module, prefix = READ_TARGETS[op]
             action = "read"
-            if op in {"read-file", "read-bytes", READ_FILE_CHUNK}:
+            if op in _FILE_READS or op == CHECK_FILE_LINES:
                 try:
                     parts = file_parts(request["value"])
                 except ValueError:
-                    if op != READ_FILE_CHUNK:
+                    if op not in _CHUNK_READS and op != CHECK_FILE_LINES:
                         raise
                     print("Invalid file chunk path", file=stderr)
                     return GUEST_OPERATION_FAILED
-                if op == READ_FILE_CHUNK:
+                if op in _CHUNK_READS:
                     offset = decode_file_chunk_offset(request["offset"])
                     limit = file_chunk_limit(request["limit"])
-                else:
+                elif op != CHECK_FILE_LINES:
                     limit = read_limit(request["limit"])
                 target = prefix + "/".join(parts)
                 try:
@@ -559,6 +643,17 @@ def _serve(
     except (ValueError, RecursionError, SafeExpr.ParseError):
         print("Invalid governed Node broker setup", file=stderr)
         return 1
+
+    if op == async_dns.CANCEL_OP:
+        assert tasks is not None
+        if expired():
+            return 124
+        tasks.cancel(ticket, subject=authority)
+        if expired():
+            return 124
+        stdout.write(b"true")
+        stdout.flush()
+        return 0
 
     if (
         bound is not None
@@ -751,6 +846,52 @@ def _serve(
             except (TypeError, ValueError) as error:
                 print(f"Casing operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
+        elif op in {async_dns.BEGIN_OP, async_dns.JOIN_OP}:
+            assert tasks is not None
+            try:
+                if op == async_dns.BEGIN_OP:
+                    response = async_dns.start(tasks, dns_name, dns_timeout, subject=authority)
+                    output = json.dumps(response).encode("ascii")
+                else:
+                    output = json_value_reply(list(tasks.join(ticket, data_checkpoint, subject=authority)))
+            except (_DataDeadline, TaskCancelled):
+                return 124
+            except TimeoutError:
+                print("DNS lookup timed out", file=stderr)
+                return GUEST_OPERATION_FAILED
+            except (OSError, ValueError) as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op == dns_tools.LOOKUP_OP:
+            try:
+                output = json_value_reply(
+                    dns_tools.lookup(dns_name, dns_timeout, checkpoint=data_checkpoint)
+                )
+            except _DataDeadline:
+                return 124
+            except TimeoutError:
+                print("DNS lookup timed out", file=stderr)
+                return GUEST_OPERATION_FAILED
+            except (OSError, ValueError):
+                print("DNS lookup failed", file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in {https_tools.GET_OP, https_tools.POST_OP}:
+            try:
+                reply = https_tools.dispatch_prepared(https_request, checkpoint=data_checkpoint)
+                status, body = reply["status"], reply["body"]
+                assert isinstance(status, int) and isinstance(body, bytes)
+                output = json.dumps([status, body.hex()]).encode("ascii")
+            except _DataDeadline:
+                return 124
+            except (OSError, ValueError) as error:
+                print(str(error), file=stderr)
+                return GUEST_OPERATION_FAILED
+        elif op in _URL_OPERATIONS:
+            try:
+                output = json_value_reply(_URL_OPERATIONS[op](request["value"]))
+            except (TypeError, ValueError) as error:
+                print(f"URL operation failed: {error}", file=stderr)
+                return GUEST_OPERATION_FAILED
         elif op == "normalize-text":
             try:
                 normalized = normalize(request["value"], request["form"])
@@ -767,8 +908,8 @@ def _serve(
                 return GUEST_OPERATION_FAILED
         elif op == SQLITE_SNAPSHOT_OPERATION:
             try:
-                output = snapshot_response(request["value"], snapshot_checkpoint)
-            except _SnapshotDeadline:
+                output = snapshot_response(request["value"], data_checkpoint)
+            except _DataDeadline:
                 return 124
             except (TypeError, ValueError) as error:
                 print(str(error), file=stderr)
@@ -798,12 +939,27 @@ def _serve(
         elif op in READ_TARGETS:
             try:
                 data: str | bool | list[str]
-                if op == "read-file":
-                    data = text_input(read_file(parts, limit, root=input_root))
-                elif op == "read-bytes":
-                    data = read_file_bytes(parts, limit, root=input_root).hex()
-                elif op == READ_FILE_CHUNK:
-                    data = read_file_chunk(parts, offset, limit, root=input_root).hex()
+                if op in _FILE_READS:
+                    if budget_path is None and "THIRSTY_JS_PYTHON" in os.environ:
+                        raise NodeFileInputBudgetError("Node file input budget unavailable")
+                    payload_reader = (
+                        partial(read_node_file_input, budget_path)
+                        if budget_path is not None else None
+                    )
+                    if op in _CHUNK_READS:
+                        raw_payload = read_file_chunk(
+                            parts, offset, limit, root=input_root, payload_reader=payload_reader
+                        )
+                    else:
+                        raw_payload = read_file_bytes(
+                            parts, limit, root=input_root, payload_reader=payload_reader
+                        )
+                    data = (
+                        text_input(raw_payload.decode("utf-8"))
+                        if op == "read-file" else raw_payload.hex()
+                    )
+                elif op == CHECK_FILE_LINES:
+                    data = True
                 elif op == "read-env":
                     data = text_input(os.environ.get(env_key, fallback))
                 elif op == "file-exists":
@@ -811,6 +967,11 @@ def _serve(
                 else:
                     data = list_canonical_directory(metadata_path, bounded=True)
                 output = json.dumps(data, ensure_ascii=True).encode("ascii")
+            except NodeFileInputBudgetExceeded:
+                return FILE_INPUT_STOP_STATUS
+            except NodeFileInputBudgetError as error:
+                print(str(error), file=stderr)
+                return 1
             except (OSError, ValueError):
                 print("Governed Node input read failed", file=stderr)
                 return GUEST_OPERATION_FAILED
@@ -930,6 +1091,22 @@ def _serve(
 def main() -> int:
     try:
         arguments = sys.argv[1:]
+        if arguments == ["--private-session"]:
+            deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
+
+            def check_background() -> None:
+                if deadline and monotonic_ns() >= deadline:
+                    raise TaskCancelled("Task cancelled by Node deadline")
+
+            tasks: TaskScope[tuple[str, ...]] = TaskScope(check_background)
+            try:
+                return serve_session(
+                    sys.stdin.buffer,
+                    sys.stdout.buffer,
+                    partial(_serve, private_json=True, private_session=True, tasks=tasks),
+                )
+            finally:
+                tasks.close()
         if arguments not in ([], ["--private-json"]):
             raise ValueError("unknown Node broker mode")
         return _serve(
