@@ -690,14 +690,14 @@ function __zip(...values) {
   }
   return result;
 }
-function __distinct(values, loc, keyOf, reserveResult = false) {
+function __distinct(values, loc, keyOf) {
   const first = new Map();
   for (const item of values) {
     __step(loc);
     const key = keyOf(item);
     if (first.has(key)) continue;
     if (first.size >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
-    if (reserveResult) __reserveSequenceUnits(1);
+    __reserveSequenceUnits(1);
     first.set(key, item);
   }
   return first;
@@ -780,7 +780,7 @@ function __collections() {
     ['set', __stdlibFunction((values = []) => __makeSet(__sequence(values), 'set'), 0, 1)],
     ['flatten', __stdlibFunction(__flatten, 1)],
     ['zip', __stdlibFunction(__zip, 0, Infinity)],
-    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique', __collectionKeys(), true).values()), 1)],
+    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique', __collectionKeys()).values()), 1)],
     ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
     ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],
     ['set_difference', __stdlibFunction((left, right) => __setOperation(left, right, 'difference'), 2)],

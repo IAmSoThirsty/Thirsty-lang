@@ -1146,6 +1146,32 @@ Numeric duplicates keep the first representative. The expression
 `c.set([true, 1])` satisfies `Set[Bool]` and fails `Set[Int]`. Use a list of
 serializable values to send set members across a JSON or policy boundary.
 
+### Ordered set costs
+
+Every new ordered set spends one unit of the shared sequence allowance
+per distinct member. Building a new set from an existing set costs one
+unit per retained member again. Union, intersection and difference
+charge the members of the result. Members excluded by the operation
+and repeated values use no additional result slots.
+
+~~~thirsty
+import "thirst::collections" as c
+drink left = c.set([1, 1, 2])
+drink right = {n for n in [2, 3, 3]}
+drink both = c.set_union(left, right)
+drink common = c.set_intersection(left, right)
+drink only_left = c.set_difference(left, right)
+pour size(both)
+pour size(common)
+pour size(only_left)
+~~~
+
+The two inputs cost two units each. The results cost three, one and
+one, for a total of nine. With `--max-total-sequence-units 9` the example
+prints 3, 1 and 1 on separate lines. With eight units it stops before
+printing. Both runs need a policy allowing the import and standard
+output, plus the host authority to print.
+
 ### Testing membership
 
 ```thirsty

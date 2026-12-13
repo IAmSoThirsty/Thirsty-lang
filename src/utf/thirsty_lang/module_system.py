@@ -1025,7 +1025,6 @@ class _OrderedSet:
         values=(),
         *,
         populate: Callable[[Callable[[Any], None]], None] | None = None,
-        reserve_result: bool = False,
     ):
         ordered: dict[Any, None] = {}
 
@@ -1036,8 +1035,7 @@ class _OrderedSet:
                 return
             if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS:
                 raise ValueError("Sequence resource limit exceeded")
-            if reserve_result:
-                charge_sequence_result(1)
+            charge_sequence_result(1)
             ordered[value] = None
 
         for value in values:
@@ -1159,7 +1157,7 @@ def _make_collections_module() -> dict:
         return stable_sort(_collection_snapshot(sequence(values)), reverse, key)
 
     def unique(values) -> list:
-        return list(_OrderedSet(sequence(values), reserve_result=True))
+        return list(_OrderedSet(sequence(values)))
 
     def flatten(values) -> list:
         # Bound visits as well as output: shared empty lists can expand exponentially.

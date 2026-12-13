@@ -430,6 +430,11 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [ordered set results](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-costs)
+spend the shared sequence allowance on both hosts. See
+`test_ordered_set_result_budget.py` for aliases, distinct members,
+comprehension projection order, imports and terminal stops.
+
 M4 [binary integer fields](GENERAL_PURPOSE_LANGUAGE.md#binary-integer-fields)
 reserve encoded bytes on both hosts after validation. See
 `test_binary_result_budget.py` for exact allowances, failure order,

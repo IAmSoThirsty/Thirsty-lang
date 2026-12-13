@@ -475,6 +475,21 @@ input to either codec spends no result units. The individual ceiling is
 1,000,000 bytes for encoded output or decoder input. A supplementary
 character uses four bytes in UTF-8 and two result units when decoded.
 
+[Ordered sets](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-costs) reserve one
+unit immediately before retaining a new member. The constructor, set
+comprehensions and set algebra use the same rule. Each candidate still
+costs a visit and any applicable key traversal steps. Invalid keys and
+duplicates leave the result allowance unchanged. An error after a
+successful insertion leaves its cost spent. `unique` charges each
+distinct member once.
+
+In a set comprehension each selected row spends a comprehension entry
+before projection. After projection the host validates the key, checks
+membership and the individual size ceiling, then reserves a result slot
+for a distinct member. A short result allowance stops the run before
+insertion. Earlier projection effects remain visible and later
+projections never run.
+
 [Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
 reserve one slot per key or value for `keys` and `values`. For `items`
 each entry needs three slots, one in the result list and two in the
