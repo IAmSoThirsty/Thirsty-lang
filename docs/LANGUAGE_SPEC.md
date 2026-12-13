@@ -426,6 +426,17 @@ Dynamic `Any` retains runtime/native-key behavior. An annotation is
 retained for later assignment checks even without an initializer. A delayed
 typed binding begins as `none` in the Core runtime. The checker requires a
 definite assignment before a typed read.
+
+On the reference and governed Node hosts a declared scalar, nominal or
+collection type applies to the initializer and every subsequent assignment
+to that binding. The host evaluates the right-hand side once, then checks
+the value before installing or replacing the binding. A failed write raises
+a type error and preserves the previous binding. Effects already performed
+while evaluating the expression remain. This rule applies to captured
+assignments and values passed through `Any`. An explicit `Any` destination
+remains dynamic. Integer values can satisfy `Float` and booleans cannot
+satisfy `Int`.
+
 The local development checker reports `E026` for unresolved annotation names
 and unrecognized generic constructors in checked source. Bare built-in
 wrappers use `Any` for omitted arguments, such as `Reservoir[Any]` for

@@ -4052,11 +4052,32 @@ continuation. The checker assumes loops can be skipped. A nested function's
 body establishes assignments for its own reads. The enclosing code can
 establish its own assignment or check an immutable snapshot for `none`.
 
-The reference and governed Node hosts enforce supported scalar, nominal,
-and collection contracts on writes to typed bindings declared without
-initializers. This covers writes through captured mutable bindings and
-dynamic values. In strict mode, each
-declaration requires an initializer. On the reference host, a successful
+### Checking initializers and captured writes
+
+The reference and governed Node hosts apply a binding's declared type to
+its initializer and later writes. This includes a write from a function
+that captures a mutable binding. The host evaluates the input once before
+checking its type. A rejected value leaves the previous binding in place.
+Any effects from evaluating the input have already occurred.
+
+```thirsty
+drink mut limit: Int = 5
+glass change(value: Any) {
+    limit = value
+}
+spillage { change("wrong") } error { pour "rejected" }
+pour limit
+change(8)
+pour limit
+```
+
+The program prints `rejected`, `5` and `8`. The `Any` parameter accepts the
+string, then the assignment to `limit` fails. The handler runs and the
+previous integer is still available. The next call supplies an integer and
+changes the binding. The same check applies to nominal values. Two structs
+with identical fields still have distinct declaration identities.
+
+In strict mode, each declaration requires an initializer. On the reference host, a successful
 `sip` into a mutable String binding establishes its assignment after the
 host admits the stdin read.
 

@@ -100,6 +100,10 @@ checker, a type system, and a formatter.
   distinct types. The checker verifies the input for every callable and joins
   the possible results with the fallback for the selected operator. See
   [Choosing a pipeline stage](GENERAL_PURPOSE_LANGUAGE.md#choosing-a-pipeline-stage).
+- **Typed bindings** check initializers and writes on the reference and
+  governed Node hosts. A rejected dynamic value leaves the old binding
+  unchanged, including inside a closure. See
+  [checking initializers and captured writes](GENERAL_PURPOSE_LANGUAGE.md#checking-initializers-and-captured-writes).
 - **Typed callbacks:** `Callable[Arg, Result]` checks producer signatures and
   positional calls. On the reference and governed Node hosts, annotations also
   validate dynamic bindings, arguments, returns, and nested collection writes.

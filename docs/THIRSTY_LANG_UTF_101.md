@@ -515,7 +515,11 @@ bypass handlers and finalizers.
 
 Compiled variable declarations and assignments use checked bindings. Both
 hosts evaluate the assigned value before the receiver and index. The runtime
-checks writes to a typed collection even through an `Any` alias.
+checks writes to a typed collection even through an `Any` alias. A declared
+type also applies to the initializer and later assignments. Passing a string
+through `Any` into a mutable `Int` binding raises a type error and leaves
+the previous integer in place. The [captured write example](GENERAL_PURPOSE_LANGUAGE.md#checking-initializers-and-captured-writes)
+shows this behavior on both hosts.
 
 M3.5 rejects duplicate parameter names with E010 in functions, lambdas, morphs,
 and methods. Runtime binders raise `TypeError` before parameter binding,

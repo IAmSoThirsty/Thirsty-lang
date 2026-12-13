@@ -2933,7 +2933,8 @@ def _emit_js_module(
         elif isinstance(stmt, DeclareVariable):
             annotation = stmt.annotation
             descriptor = stmt.binding_type if annotation is not None else None
-            field = stmt.initializer is None and annotation is not None
+            # An explicit scalar or nominal type applies from the first write.
+            field = annotation is not None
         else:
             descriptor = (
                 checked.resolve_annotation(stmt, annotation)

@@ -267,11 +267,11 @@ and omitted type arguments retain compatibility defaults. This is gradual
 typing, not a whole-program type-soundness claim.
 
 Known dictionary key types are checked on reads and writes; Any keys remain a
-dynamic boundary. Declared types survive declarations without initializers in
-the checker, while Core runtime values still begin as none. The increment does
-not provide definite-assignment analysis or add general runtime enforcement of
-variable/function annotations. Existing struct construction and field-write
-validation remains active; mutation through aliases can escape those checks.
+dynamic boundary. The checker tracks assignment on continuing paths. In Core,
+a declaration without an initializer begins as `none`. The reference and
+governed Node hosts check explicitly typed initializers and later writes,
+including captured assignments through `Any`. The checks preserve an existing
+binding when an incoming value fails its declared contract.
 
 Connected repairs ensure malformed struct/interface parsing makes progress and
 standalone cascade statements check their operands. Shadow's Boolean/numeric
