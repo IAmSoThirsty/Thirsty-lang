@@ -1919,9 +1919,24 @@ def dump_toml(data: dict) -> str:
 
 def _make_tscgb_module() -> dict:
     """thirst::tscgb — Verified, single-frame UTF-8 encoding and decoding."""
-    from utf.tscg_b.core import decode_text, encode_text
+    from utf.tscg_b import core
 
-    return {"encode": encode_text, "decode": decode_text}
+    def step() -> None:
+        checkpoint_execution(step=True)
+
+    def encode(text: str) -> bytes:
+        payload = core._text_payload(text)
+        _charge_scan(len(text))
+        charge_sequence_result(core.MIN_FRAME_SIZE + len(payload))
+        _charge_scan(core.HEADER_SIZE + len(payload))
+        return core._pack_payload(payload, core.FLAG_NONE)
+
+    def decode(data: bytes | list[int]) -> str:
+        text = core._decode_text(data, step)
+        charge_sequence_result(text_tools.utf16_units(text))
+        return text
+
+    return {"encode": encode, "decode": decode}
 
 
 def _make_toml_module() -> dict:

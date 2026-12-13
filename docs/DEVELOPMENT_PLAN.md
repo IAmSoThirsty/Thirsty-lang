@@ -430,6 +430,11 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [TSCG-B text frames](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames)
+share the sequence and step budgets across both hosts. The standalone codec
+retains its wire format and signatures. See `test_tscgb_result_budget.py`
+for input and checksum steps, verified text, exact limits and publication.
+
 M4 [JSON result costs](GENERAL_PURPOSE_LANGUAGE.md#json-result-costs)
 cover ordinary and schema-checked decoding, plus exact ASCII serialization
 on both hosts. The private broker enforces the remaining allowance.

@@ -3136,6 +3136,14 @@ SHA-256 before returning the UTF-8 text. Leading U+FEFF, whitespace and
 other valid Unicode scalars are preserved. A truncated frame, trailing
 bytes, invalid text or integrity failure raises a data error.
 
+The [shared sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+counts the complete frame and the decoded text separately. The example
+uses 52 bytes for the frame (44 fixed bytes plus eight UTF-8 bytes) and
+seven UTF-16 units for the text. With `--max-total-sequence-units 59`
+it prints `water λ`. At 58 units decoding stops before output.
+An empty text still produces a 44-byte frame. Decoding that frame
+costs zero result units. A rejected frame consumes no result units.
+
 CRC32 and SHA-256 detect corruption. Workflows requiring authenticity
 still need a separately verified signature.
 

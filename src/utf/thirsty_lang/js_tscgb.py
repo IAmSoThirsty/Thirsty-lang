@@ -48,9 +48,13 @@ function __tscgbDigest(bytes) {
 
 function __encodeTscgb(text) {
   if (typeof text !== 'string') throw new TypeError('TSCG-B text must be a string');
-  if (text.length > __tscgbMaxPayload || __textSize(text) > __tscgbMaxPayload) {
+  // Validate without debiting steps or silently replacing lone surrogates.
+  if (text.length > __tscgbMaxPayload || Buffer.byteLength(text, 'utf8') > __tscgbMaxPayload) {
     throw new RangeError('TSCG-B payload exceeds 65535 bytes');
   }
+  if (/[\ud800-\udfff]/u.test(text)) throw new TypeError('TSCG-B text contains an invalid Unicode scalar');
+  const size = __textSize(text);
+  __reserveSequenceUnits(__tscgbMinimumSize + size);
   const payload = Buffer.from(text, 'utf8');
   const payloadEnd = __tscgbHeaderSize + payload.length;
   const digestStart = payloadEnd + __tscgbCrcSize;
@@ -110,6 +114,7 @@ function __decodeTscgb(value) {
     throw new Error('Invalid UTF-8 in TSCG-B payload');
   }
   if (frame[5] !== __tscgbFlags) throw new Error('TSCG-B text frames require zero flags');
+  __reserveSequenceUnits(text.length);
   return text;
 }
 """

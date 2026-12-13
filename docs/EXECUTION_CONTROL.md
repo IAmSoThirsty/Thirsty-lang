@@ -390,6 +390,18 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[TSCG-B text frames](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames)
+charge one unit per encoded byte, including the 44 bytes of overhead.
+Encoding first checks scalar validity and the 65,535-byte payload limit.
+It then spends a step per started block of 256 input code points and
+reserves the full frame before the checksum scan. Decoding spends a step
+per started block of 256 input octets inspected. Both operations spend
+another step per started block of 256 header and payload bytes for CRC32.
+On decode, only an exact, structurally valid frame reaches that scan.
+The host charges the decoded UTF-16 units only after both integrity checks,
+strict UTF-8 decoding and the zero-flags check. A malformed frame leaves
+the result allowance intact. Steps already spent remain spent.
+
 [JSON decoding](GENERAL_PURPOSE_LANGUAGE.md#json-result-costs) charges
 array elements, object key and value slots and decoded UTF-16 text.
 Each input must contain valid Unicode scalars and fit in 1 MiB of UTF-8
