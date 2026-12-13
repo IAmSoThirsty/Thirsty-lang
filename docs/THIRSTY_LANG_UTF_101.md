@@ -488,8 +488,8 @@ to infer its parameter types. This applies to a direct pipeline stage as well.
 Explicit `Any` and unannotated parameters of stored callables retain gradual
 typing. Only annotations establish runtime callable contracts.
 
-Runtime calls require the exact positional argument count for functions,
-lambdas, morphs, governed functions, methods, and fountain initializers.
+Functions, lambdas, morphs, governed functions, methods and fountain
+initializers require a value for each parameter without a default.
 Both hosts support `morph` as a named transform with typed, named, and default
 arguments, lexical capture, and an explicit or final-statement result. Morphs
 can be imported from local source modules and run under the ordinary call
@@ -676,6 +676,12 @@ A fountain name can serve as an instance type. For example,
 instance type. Both hosts enforce declaration identity in typed bindings,
 arguments, results, and collection writes.
 
+A direct call, `new` or a pipeline through an immutable constructor alias
+checks the initializer's parameter types, names and defaults. `Account(3)`
+reports E030 because `Account` takes no caller arguments. Both hosts check
+dynamic inputs before running field defaults. See the
+[ticket example](GENERAL_PURPOSE_LANGUAGE.md#checking-fountain-constructor-arguments).
+
 Source methods support explicit leading `self` and implicit `this`. Explicit
 leading `this` is a host-created AST convention only; the parser rejects the
 reserved keyword as a source parameter. A remaining method parameter named
@@ -717,8 +723,8 @@ known aliases can also resolve nominal instance annotations. Ordinary calls and
 enum takes one argument whose variant value is checked at runtime. Constructor
 values cannot satisfy instance annotations. Calling a known instance, including
 through `new`, reports E031. Struct field access requires an instance and enum
-variant access requires the constructor or its known alias. Fountain types and
-unknown foreign values retain their existing gradual limits.
+variant access requires the constructor or its known alias. Fountain member
+access and unknown foreign values remain gradual.
 
 ### 7.6 Error and asynchronous structure
 

@@ -589,17 +589,17 @@ through immutable local aliases.
 
 ### Runtime arity
 
-Runtime positional arity is exact for ordinary functions, lambdas, morphs,
-governed functions, bound fountain methods, and fountain constructors. Missing
-or excess arguments raise `TypeError` before parameter binding, body execution,
+Runtime calls must supply the required parameters of functions, lambdas, morphs,
+governed functions, bound fountain methods and fountain constructors. Missing
+required or excess arguments raise `TypeError` before binding, body execution,
 contract predicates, or function-policy evaluation. Caller expressions still
 evaluate once in their existing order before entering the callable; an arity
 error does not undo argument effects. Fountain initialization checks the explicit
 argument count before field defaults, excludes a leading `self` receiver, and
 requires zero arguments when no initializer exists. The implicit `this` receiver
 continues to work. Struct construction retains its exact field-count check.
-This does not add default or named arguments or validate foreign Python callable
-signatures on behalf of the host.
+Named arguments bind to the corresponding declared parameters. Omitted optional
+arguments use their defaults. Foreign Python signatures depend on host metadata.
 
 M3.5 also rejects duplicate parameter names: the checker reports E010 for
 functions, lambdas, morphs, and methods; runtime binders raise `TypeError`
@@ -2011,6 +2011,41 @@ A fountain uses identity equality and displays as `<Name fountain>`.
 Field names must be unique within a fountain. Annotated fields check
 assignments, including when the value is dynamic. An unset field starts at `none`.
 Use a policy-bound Node build to compile fountains.
+
+## Checking fountain constructor arguments
+
+A stable factory carries the parameter types from its own declaration. The
+checker excludes the receiver, matches named inputs to parameters and honors
+defaults. You can call the factory directly, use `new` or pass a single value
+through a pipeline. The same checks follow immutable aliases and stable source
+module exports. A function can refer to a later fountain whose parameter
+type names an immutable alias declared before that fountain. The alias
+stays local to the declaration during this check. It does not become
+available to ordinary expressions earlier in the program.
+
+~~~thirsty
+fountain Ticket {
+    number: Int = 0
+    glass init(self, base: Int, offset: Int = 1) {
+        this.number = base + offset
+    }
+}
+drink issue = Ticket
+drink first: Ticket = new Ticket(offset: 3, base: 4)
+drink nextTicket = 9 |> issue
+pour first.number
+pour nextTicket.number
+~~~
+
+The first ticket prints `7` because the names select the parameters even in
+reverse order. The pipeline prints `10` because the omitted offset defaults to
+one. Calling `issue()` reports E030. Passing `"9" |> issue` reports E021.
+An unknown argument such as `issue(cost: 2)` reports E901.
+
+The checker keeps explicit `Any` and mutable factory references dynamic.
+Both runtime hosts still check the actual inputs before evaluating field
+defaults. A factory stored behind a callable annotation follows that
+annotation's own contract. Field access and detached methods remain gradual.
 
 ## Named fountain instance types
 

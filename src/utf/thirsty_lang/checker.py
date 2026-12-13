@@ -609,12 +609,18 @@ class Checker:
                 else:
                     self._alias_declarations[id(stmt)] = alias
                     self._type_aliases[stmt.name] = alias
+        # An earlier function body can construct a later fountain. Its initializer
+        # sees the immutable aliases available where the fountain is declared.
+        # Keep those aliases separate from the ordinary expression scope.
+        factory_scope = Scope(self.scope)
         for stmt in stmts:
-            if isinstance(stmt, EnumDecl) and not stmt.payloads:
+            if isinstance(stmt, (ImportStmt, VariableDecl)):
+                self._record_factory_alias(factory_scope, stmt)
+            elif isinstance(stmt, EnumDecl) and not stmt.payloads:
                 self._check_enum_decl(stmt)
                 self._prechecked_nominals.add(id(stmt))
-            elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
-                # Populate forward field information provisionally. The actual
+            elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl, ClassDecl)):
+                # Populate forward fields and initializer signatures provisionally. The actual
                 # declaration is checked again in source order, after preceding
                 # constructor aliases exist. Report its diagnostics there once.
                 diagnostics = self.errors
@@ -624,6 +630,11 @@ class Checker:
                         self._check_enum_decl(stmt)
                     elif isinstance(stmt, StructDecl):
                         self._check_struct_decl(stmt)
+                    elif isinstance(stmt, ClassDecl):
+                        if id(stmt) in nominals:
+                            self._bind_fountain_signature(
+                                stmt, forward_scope=factory_scope
+                            )
                     else:
                         self._check_interface_decl(stmt)
                 finally:
@@ -912,6 +923,7 @@ class Checker:
         *,
         deferred: bool = False,
         provisional: bool = False,
+        forward_scope: Scope | None = None,
     ) -> Type:
         primitive = {
             "int": "Int",
@@ -926,7 +938,7 @@ class Checker:
         def resolve_leaf(leaf: str) -> Type | None:
             if self._reject_pending_capture(leaf, node, deferred=deferred):
                 return ErrorType()
-            info = self.scope.lookup(leaf)
+            info = (forward_scope or self.scope).lookup(leaf)
             value_type = info.get("type") if info else None
             if info and info.get("unresolved_source_type"):
                 return AnyType()
@@ -1208,6 +1220,7 @@ class Checker:
         stmt: FunctionDecl | GovernedFunctionDecl | MorphDef,
         *,
         member_scope: Scope | None = None,
+        resolved_parameters: list[Type] | None = None,
     ):
         # A fountain's members are reached through the receiver at runtime.
         # Keep their declaration names out of the method's lexical environment.
@@ -1232,10 +1245,12 @@ class Checker:
                 return
         # Runtime contracts resolve signature types in the defining environment
         # when called, before parameters are bound.
-        param_types = [
-            self._resolve_type(ptype, stmt, deferred=True) if ptype else AnyType()
-            for _, ptype in stmt.params
-        ]
+        param_types = resolved_parameters
+        if param_types is None:
+            param_types = [
+                self._resolve_type(ptype, stmt, deferred=True) if ptype else AnyType()
+                for _, ptype in stmt.params
+            ]
         generator = isinstance(stmt, GeneratorDecl)
         annotation = None if isinstance(stmt, MorphDef) else stmt.return_type
         ret_type = (
@@ -1441,6 +1456,73 @@ class Checker:
                 )
         return valid
 
+    def _record_factory_alias(
+        self, scope: Scope, stmt: ImportStmt | VariableDecl
+    ) -> None:
+        """Follow only stable nominal names and source exports, without evaluation."""
+        descriptor: Type | None = None
+        if isinstance(stmt, ImportStmt):
+            name = stmt.alias or stmt.module_path
+            if self._source_imports is not None:
+                descriptor = self._source_imports.get(id(stmt))
+        else:
+            if stmt.is_mut or stmt.var_type is not None:
+                return
+            name = stmt.name
+            expr = stmt.init_expr
+            if isinstance(expr, Identifier):
+                binding = scope.lookup(expr.name)
+                if binding and not binding.get("is_mut"):
+                    descriptor = binding.get("type")
+            elif isinstance(expr, MemberAccess) and isinstance(expr.obj, Identifier):
+                binding = scope.lookup(expr.obj.name)
+                namespace = binding.get("type") if binding else None
+                if isinstance(namespace, ModuleType):
+                    descriptor = namespace.exports.get(expr.member)
+        if isinstance(
+            descriptor, (ConstructorType, FountainConstructorType, ModuleType)
+        ):
+            scope.declare(
+                name, {"type": descriptor, "is_mut": False, "kind": "variable"}
+            )
+
+    def _bind_fountain_signature(
+        self, stmt: ClassDecl, *, forward_scope: Scope | None = None
+    ) -> list[Type]:
+        """Bind before checking fields and methods, including recursive calls."""
+        factory = self.scope.bindings[stmt.name]["type"]
+        initializer = next((m for m in stmt.methods if m.name == "init"), None)
+        if initializer is None:
+            factory.signature = FunctionType([], factory.instance_type, param_names=())
+            return []
+
+        params = initializer.params
+        resolved = [
+            (
+                self._resolve_type(
+                    annotation,
+                    initializer,
+                    deferred=True,
+                    provisional=forward_scope is not None,
+                    forward_scope=forward_scope,
+                )
+                if annotation
+                else AnyType()
+            )
+            for _, annotation in params
+        ]
+        offset = 1 if params and params[0][0] in ("self", "this") else 0
+        names = tuple(name for name, _ in params[offset:])
+        # Invalid receiver defaults are diagnosed on the method itself.
+        required = max(0, len(names) - len(initializer.defaults))
+        factory.signature = FunctionType(
+            resolved[offset:],
+            factory.instance_type,
+            param_names=names,
+            required=required,
+        )
+        return resolved
+
     def _check_class_decl(self, stmt: ClassDecl):
         from utf.thirsty_lang.iteration_protocol import require_iterator_method
 
@@ -1450,8 +1532,11 @@ class Checker:
                 iterator_method = require_iterator_method(stmt)
             except ValueError as error:
                 self._unsupported(stmt, str(error))
+        initializer_types = None
         if self._declare_nominal(stmt) is None:
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+        else:
+            initializer_types = self._bind_fountain_signature(stmt)
         members = Scope()
         self.enter_scope(deferred=True)
         for field_spec in stmt.fields:
@@ -1497,7 +1582,13 @@ class Checker:
                     )
                 except ValueError as error:
                     self._unsupported(method, str(error))
-            self._check_function_decl(method, member_scope=members)
+            self._check_function_decl(
+                method,
+                member_scope=members,
+                resolved_parameters=(
+                    initializer_types if method.name == "init" else None
+                ),
+            )
             if iterator_method is not None and method is iterator_method:
                 signature = members.bindings[iterator_method.name]["type"]
                 if isinstance(signature, FunctionType) and not isinstance(
@@ -2832,7 +2923,9 @@ class Checker:
                 for item in callee_type.alternatives
             )
         elif isinstance(callee_type, FountainConstructorType):
-            return callee_type.instance_type
+            if callee_type.signature is None:
+                return callee_type.instance_type
+            signatures = (callee_type.signature,)
         elif isinstance(callee_type, (AnyType, TaskType)):
             return AnyType()
         elif isinstance(callee_type, ErrorType):

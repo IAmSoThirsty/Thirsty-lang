@@ -341,8 +341,8 @@ ambiguous nominal aliases and Task/cascade operands remained `Any`; runtime
 cascade awaited its result while the checker described `Task[T]`. M3.5 addresses
 those recorded constructor and cascade gaps below.
 
-The runtime requires exact positional arity for ordinary functions, lambdas,
-morphs, governed functions, bound fountain methods, and fountain construction.
+The runtime checks required arguments and accepts declared defaults for functions,
+lambdas, morphs, governed functions, bound methods and fountain constructors.
 Struct construction retains its existing exact field count. The checks precede
 callee parameter binding, body execution, contract predicates, and function-policy
 evaluation; fountain construction checks before field defaults. Existing caller
@@ -376,9 +376,10 @@ nominal annotations still describe instances. Known calls, `new`, and pipes use
 the same signature checks, including every possible function/constructor
 alternative. Struct parameters follow declared fields; enum constructors take
 one argument and validate the variant value at runtime. Known noncallable calls
-and `new` report E031. Instance pipe fallbacks remain unchanged. Fountains and
-unknown/foreign values retain their existing gradual typing; this is not a
-complete object-type or source callable-annotation system.
+and `new` report E031. Instance pipe fallbacks remain unchanged. A stable
+fountain constructor now checks the explicit parameters of its initializer
+in declaration scope, including names and defaults. Bound methods, mutable
+factory aliases and unknown foreign values still require runtime checks.
 
 `cascade expression` is checked as the awaited expression's result, including
 known returned callbacks and nested collection types, rather than `Task[T]`.
@@ -945,7 +946,7 @@ uses the same commands at the compiler's guest statement locations.
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
 | Filtering and projection required temporary loops or standard-library callbacks | Reservoir, dictionary and ordered set comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
 | Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Mixed callable and noncallable choices retain all known types. Inference for stored callables and quantified generics require separate follow-up. |
-| Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
+| Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Stable fountain constructors check initializer signatures in development. Member access remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |
 | Governed predicates could reorder a dictionary or split shared collections without changing the policy hash | Fixed at checkpoints in local development | Both hosts compare order and sharing during projection. See `test_governed_container_integrity.py`. |

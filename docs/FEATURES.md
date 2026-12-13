@@ -114,14 +114,15 @@ checker, a type system, and a formatter.
   noncallable calls/`new` report E031. Instance pipe fallbacks remain unchanged.
   Cascade infers the actual awaited result, including known returned callbacks,
   instead of `Task[T]`; invalid dynamic callees reject after once-only operand
-  evaluation. Explicit/host Task descriptors, fountains and unknown foreign
-  values retain gradual limits. See the
+  evaluation. Immutable fountain factories check the initializer's explicit
+  arguments, including names and defaults. Bound methods, host Task descriptors
+  and unknown foreign values retain gradual limits. See the
   [value-identity contract](GENERAL_PURPOSE_LANGUAGE.md#value-identity-m35).
 - **Runtime arity in M3.4:** ordinary/lambda/morph/governed functions, bound
-  methods, and fountain constructors reject missing or excess positional
-  arguments before callee bodies, contracts, or field defaults. Caller argument
-  expressions still evaluate before the check. Structs retain exact field counts;
-  default/named arguments and foreign Python signature enforcement remain open.
+  methods, and fountain constructors reject missing required or excess arguments
+  before callee bodies, contracts, or field defaults. Caller expressions still
+  evaluate before the check. Named and default arguments are supported. Structs
+  require every field. Foreign Python signatures remain the host's responsibility.
 - **Parameter binding in M3.5:** duplicate names report E010 across functions,
   lambdas, morphs, and methods. Runtime binders reject them before binding,
   contracts, or bodies; initializer guards also precede field defaults. Source

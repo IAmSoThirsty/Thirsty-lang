@@ -498,15 +498,16 @@ must satisfy every alternative's arity and parameter types; the result type
 joins the alternatives' returns. There is no overload dispatch. Arity and
 argument mismatches report E030 and E021 respectively.
 
-Runtime calls require exact positional arity for ordinary functions, lambdas,
-morphs, governed functions, bound fountain methods, and fountain constructors.
+Runtime calls to ordinary functions, lambdas, morphs, governed functions,
+bound methods and fountain constructors must supply every required parameter.
+Parameters with defaults may be omitted.
 Argument expressions retain their source evaluation order before callable entry.
 The arity check then precedes parameter binding, body/contract execution, and
 function-policy evaluation. Fountain construction checks before field defaults;
 a leading `self` receiver is implicit in the caller's argument count, and no
-initializer means zero arguments. Missing or excess arguments raise `TypeError`.
-Struct construction keeps its existing exact field-count contract. These rules
-do not add default/named arguments or a foreign-callable signature guarantee.
+initializer means zero arguments. Missing required arguments and excess
+arguments raise `TypeError`. Struct construction requires every declared field.
+Foreign callables depend on host signature metadata.
 
 M3.5 rejects duplicate parameters in functions, lambdas, morphs, and methods
 with E010. Runtime binders raise `TypeError` before binding, contracts, or body
@@ -568,8 +569,14 @@ Struct signatures follow declared field order/types and return their nominal
 instance type. Enum signatures take one argument and return their enum type;
 variant-value validity is checked at runtime. The existing `new name(args)`
 form and ordinary calls use the same known-signature rules. Known noncallables
-report E031; dynamic invalid calls raise `TypeError`. Fountains and unresolved
-foreign values retain their existing gradual typing.
+report E031; dynamic invalid calls raise `TypeError`. A fountain name, an immutable constructor alias, or a
+stable source-module export checks arguments against the initializer declared
+in its defining scope. Ordinary calls, `new`, and the three pipeline operators
+use that signature. A leading receiver is implicit. The checker reports E030
+for an invalid argument count, E021 for incompatible inputs and E901 for an
+invalid named binding within the accepted count. The result is the declared
+instance type. Values obtained through mutable storage, explicit `Any` or
+unresolved foreign bindings remain gradual.
 
 `FunctionUnionType` alternatives may be functions or constructors. Calls and
 known `|`/`|>`/`->` invocations must satisfy every possible signature and join

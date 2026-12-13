@@ -227,9 +227,10 @@ class FountainType(Type):
 
 @dataclass
 class FountainConstructorType(AnyType):
-    """A known fountain factory with the existing runtime argument checks."""
+    """A stable factory. Its initializer types belong to the defining scope."""
 
     instance_type: FountainType
+    signature: "FunctionType | None" = field(default=None, repr=False, compare=False)
 
 
 # === Type Variables ===
