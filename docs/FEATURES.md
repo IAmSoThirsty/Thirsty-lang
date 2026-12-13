@@ -119,7 +119,9 @@ checker, a type system, and a formatter.
   Cascade infers the actual awaited result, including known returned callbacks,
   instead of `Task[T]`; invalid dynamic callees reject after once-only operand
   evaluation. Immutable fountain factories check the initializer's explicit
-  arguments, including names and defaults. Bound methods, host Task descriptors
+  arguments, including names and defaults. At a typed value boundary the checker
+  distinguishes the constructor from the instance it creates and checks a
+  constructor used as a callback. Bound methods, host Task descriptors
   and unknown foreign values retain gradual limits. See the
   [value-identity contract](GENERAL_PURPOSE_LANGUAGE.md#value-identity-m35).
 - **Runtime arity in M3.4:** ordinary/lambda/morph/governed functions, bound

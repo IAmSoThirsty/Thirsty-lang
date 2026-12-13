@@ -586,7 +586,17 @@ in its defining scope. Ordinary calls, `new`, and the three pipeline operators
 use that signature. A leading receiver is implicit. The checker reports E030
 for an invalid argument count, E021 for incompatible inputs and E901 for an
 invalid named binding within the accepted count. The result is the declared
-instance type. Values obtained through mutable storage, explicit `Any` or
+instance type.
+
+As a value, a known fountain constructor is distinct from its instances.
+For example, `drink a: Item = Item` reports E021 and
+`drink a: Item = Item()` constructs the required value. A return or yield
+that supplies a constructor where an instance is required reports E023.
+The checker also checks direct projections under the lexical bindings of
+a fresh reservoir or dictionary comprehension. A callback annotation must
+match the number of explicit initializer inputs, accept the factory's
+`Any` callback result and promise only arguments the factory accepts.
+Values obtained through mutable storage, explicit `Any` or
 unresolved foreign bindings remain gradual.
 
 `FunctionUnionType` alternatives may be functions or constructors. Calls and

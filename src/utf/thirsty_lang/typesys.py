@@ -844,7 +844,7 @@ def is_assignable(source: Type, target: Type, *, gradual: bool = True) -> bool:
     """Check assignment compatibility, optionally requiring evidence from Any."""
     if isinstance(target, AnyType):
         return True
-    if isinstance(source, AnyType):
+    if isinstance(source, AnyType) and not isinstance(source, FountainConstructorType):
         return gradual
     if isinstance(source, (FunctionUnionType, ValueChoiceType)):
         return all(
@@ -854,6 +854,15 @@ def is_assignable(source: Type, target: Type, *, gradual: bool = True) -> bool:
         return any(
             is_assignable(source, item, gradual=gradual) for item in target.alternatives
         )
+    if isinstance(source, FountainConstructorType):
+        if not isinstance(target, FunctionType):
+            return False
+        if source.signature is None:
+            return gradual
+        # A direct call constructs an instance. Both hosts expose an Any result
+        # when the same factory is passed through a callable contract.
+        callback = replace(source.signature, return_type=AnyType())
+        return is_assignable(callback, target, gradual=False)
     if isinstance(source, ConstructorType):
         if isinstance(target, ConstructorType):
             return _same_type(source.instance_type, target.instance_type)
@@ -972,6 +981,8 @@ def type_to_string(t: Type) -> str:
         return "Bytes"
     elif isinstance(t, VoidType):
         return "Void"
+    elif isinstance(t, FountainConstructorType):
+        return f"Constructor[{type_to_string(t.instance_type)}]"
     elif isinstance(t, AnyType):
         return "Any"
     elif isinstance(t, ErrorType):

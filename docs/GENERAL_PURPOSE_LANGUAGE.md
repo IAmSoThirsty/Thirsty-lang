@@ -545,7 +545,7 @@ runtime. Use an explicit result declaration when the caller requires a concrete
 type, including on lambdas. Untyped inputs accept any value. An annotation may
 contain other callable annotations, typed containers, or nominal types.
 
-On the reference host, a bound fountain method's signature starts with the first
+On both hosts, a bound fountain method's signature starts with the first
 explicit argument after the receiver. A fountain constructor with at most one
 initializer has result type `Any` in a callable annotation.
 
@@ -2041,6 +2041,33 @@ The first ticket prints `7` because the names select the parameters even in
 reverse order. The pipeline prints `10` because the omitted offset defaults to
 one. Calling `issue()` reports E030. Passing `"9" |> issue` reports E021.
 An unknown argument such as `issue(cost: 2)` reports E901.
+
+## Passing a factory as a value
+
+`Item` creates an instance when called. Passing `Item` itself to a
+parameter of type `Item` reports E021 with `Constructor[Item]` in the
+diagnostic. For a zero-argument factory use `Callable[Any]` to pass the
+factory, then check the result as it enters the typed binding.
+
+~~~thirsty
+fountain Item {}
+drink Factory = Item
+glass create(make: Callable[Any]) -> Item {
+    drink value: Item = make()
+    return value
+}
+drink first: Item = create(Factory)
+drink second: Item = Factory()
+pour [first, second]
+~~~
+
+With stdout allowed both hosts print `[<Item fountain>, <Item fountain>]`.
+The callback contract uses the initializer's explicit parameter types
+and an `Any` result on both hosts. A direct call through the immutable
+alias has the declared instance type. In `[Factory for Factory in [first]]`
+the loop variable supplies the instance. In `[Factory for n in [1]]`
+the outer name supplies the constructor. Only the first expression can
+initialize a `Reservoir[Item]` directly.
 
 The checker keeps explicit `Any` and mutable factory references dynamic.
 Both runtime hosts still check the actual inputs before evaluating field

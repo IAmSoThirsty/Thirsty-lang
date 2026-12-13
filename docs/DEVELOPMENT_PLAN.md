@@ -378,7 +378,11 @@ alternative. Struct parameters follow declared fields; enum constructors take
 one argument and validate the variant value at runtime. Known noncallable calls
 and `new` report E031. Instance pipe fallbacks remain unchanged. A stable
 fountain constructor now checks the explicit parameters of its initializer
-in declaration scope, including names and defaults. Bound methods, mutable
+in declaration scope, including names and defaults. Direct factory reads,
+stable aliases and source exports carry their constructor identity into
+typed assignments, inputs, returns, yields and fresh collection checks.
+Callback checks use the initializer inputs and the runtime callback result
+`Any`. See `tests/test_fountain_signatures.py`. Bound methods, mutable
 factory aliases and unknown foreign values still require runtime checks.
 
 `cascade expression` is checked as the awaited expression's result, including

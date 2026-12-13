@@ -408,6 +408,7 @@ class Checker:
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
+        self._factory_reads: dict[int, FountainConstructorType] = {}
         self._alias_annotations = alias_annotations
         self._resolved_annotations = resolved_annotations
         self._callable_effects = callable_effects
@@ -477,6 +478,7 @@ class Checker:
         )
 
         self.errors = BoundedDiagnostics()
+        self._factory_reads.clear()
         if self._resolved_annotations is not None:
             self._resolved_annotations.clear()
         if self._callable_effects is not None:
@@ -810,7 +812,7 @@ class Checker:
                         make_error(
                             "E023",
                             span=stmt.span,
-                            found=type_to_string(actual),
+                            found=type_to_string(self._value_type(stmt.value, actual)),
                             expected=type_to_string(expected),
                         )
                     )
@@ -1065,7 +1067,7 @@ class Checker:
                     make_error(
                         "E021",
                         span=stmt.span,
-                        found=type_to_string(expr_type),
+                        found=type_to_string(self._value_type(init, expr_type)),
                         expected=type_to_string(expected),
                     )
                 )
@@ -1352,15 +1354,36 @@ class Checker:
                 make_error(
                     "E021",
                     span=default.span,
-                    found=type_to_string(actual),
+                    found=type_to_string(self._value_type(default, actual)),
                     expected=type_to_string(expected),
                 )
             )
 
         return actual
 
+    def _value_type(self, expr: Expr | None, actual: Type) -> Type:
+        """Recover stable factory reads only at the current value boundary.
+
+        Resolve the read in its lexical scope, including comprehension clauses.
+        Inferred mutable containers must never retain constructor identity.
+        """
+        if isinstance(expr, ReservoirComprehension) and isinstance(
+            actual, ReservoirType
+        ):
+            member = self._value_type(expr.projection, actual.inner_type)
+            return ReservoirType(member) if member is not actual.inner_type else actual
+        if isinstance(expr, DictComprehension) and isinstance(actual, DictType):
+            key = self._value_type(expr.key, actual.key_type)
+            value = self._value_type(expr.value, actual.value_type)
+            if key is not actual.key_type or value is not actual.value_type:
+                return DictType(key, value)
+        if isinstance(actual, AnyType) and expr is not None:
+            return self._factory_reads.get(id(expr), actual)
+        return actual
+
     def _is_expr_assignable(self, expr: Expr, actual: Type, expected: Type) -> bool:
         """Contextual construction may widen fresh values, never shared children."""
+        actual = self._value_type(expr, actual)
         if isinstance(expected, ValueChoiceType):
             if not isinstance(
                 expr,
@@ -1450,7 +1473,7 @@ class Checker:
                     make_error(
                         "E021",
                         span=element.span,
-                        found=type_to_string(element_actual),
+                        found=type_to_string(self._value_type(element, element_actual)),
                         expected=type_to_string(element_expected),
                     )
                 )
@@ -1552,7 +1575,9 @@ class Checker:
                         make_error(
                             "E021",
                             span=default_expr.span,
-                            found=type_to_string(actual),
+                            found=type_to_string(
+                                self._value_type(default_expr, actual)
+                            ),
                             expected=type_to_string(t),
                         )
                     )
@@ -2109,7 +2134,7 @@ class Checker:
                 make_error(
                     "E023",
                     span=stmt.span,
-                    found=type_to_string(actual),
+                    found=type_to_string(self._value_type(value, actual)),
                     expected=type_to_string(expected),
                 )
             )
@@ -2182,7 +2207,7 @@ class Checker:
                     make_error(
                         "E021",
                         span=stmt.span,
-                        found=type_to_string(actual),
+                        found=type_to_string(self._value_type(stmt.value, actual)),
                         expected=type_to_string(target_type),
                     )
                 )
@@ -2617,6 +2642,9 @@ class Checker:
                 return ErrorType()
             if isinstance(expr.index, StringLiteral):
                 member = MemberAccess(expr.span, expr.obj, expr.index.value)
+                factory = self._fountain_constructor_reference(member)
+                if factory is not None:
+                    self._factory_reads[id(expr)] = factory
                 return self._check_member_type(collection_type, member)
             return AnyType()
         if isinstance(collection_type, QuenchedType):
@@ -2637,7 +2665,7 @@ class Checker:
                     make_error(
                         "E021",
                         span=expr.index.span,
-                        found=type_to_string(index_type),
+                        found=type_to_string(self._value_type(expr.index, index_type)),
                         expected=type_to_string(collection_type.key_type),
                     )
                 )
@@ -2989,7 +3017,7 @@ class Checker:
                         make_error(
                             "E021",
                             span=arg.span,
-                            found=type_to_string(actual),
+                            found=type_to_string(self._value_type(arg, actual)),
                             expected=type_to_string(expected_type),
                         )
                     )
@@ -3371,11 +3399,11 @@ class Checker:
                 self.errors.append(Diagnostic("E011", msg, expr.span, "error"))
                 return ErrorType()
             descriptor = self._read_type(info)
-            return (
-                AnyType()
-                if isinstance(descriptor, FountainConstructorType)
-                else descriptor
-            )
+            if isinstance(descriptor, FountainConstructorType):
+                if not info.get("is_mut"):
+                    self._factory_reads[id(expr)] = descriptor
+                return AnyType()
+            return descriptor
         elif isinstance(expr, TypeTest):
             tested_type = self._check_expr(expr.value)
             before = len(self.errors)
@@ -3612,6 +3640,10 @@ class Checker:
                 expr,
                 result_ok=binding.get("result_ok") if binding else None,
             )
+            if isinstance(member_type, AnyType):
+                factory = self._fountain_constructor_reference(expr)
+                if factory is not None:
+                    self._factory_reads[id(expr)] = factory
             if self._expression_instructions is not None:
                 self._expression_instructions[id(expr)] = MemberInstruction(
                     expr.obj, expr.member, object_type, member_type

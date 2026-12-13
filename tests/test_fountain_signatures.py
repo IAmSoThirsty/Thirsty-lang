@@ -216,3 +216,106 @@ spillage { "bad" |> current } error { pour "denied pipe" }
         *compile_program(tmp_path, source),
         output="denied type\ndenied arity\ndenied pipe\n",
     )
+
+
+ITEM = """fountain Item {}
+drink Factory = Item
+fountain Bin { glass init(self, item: Item) {} }
+glass consume(value: Item) {}
+"""
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "drink item: Item = Item",
+        "drink mut cell: Item = Item()\ncell = Factory",
+        "drink count: Int = Factory",
+        "Bin(Factory)",
+        "consume(value: Item)",
+        "Factory |> Bin",
+        "Factory |> consume",
+        "glass bad(value: Item = Factory) {}",
+        "fountain Table { drink cell: Item = Factory }",
+        "drink items: Reservoir[Item] = [Factory]",
+        'drink index: Dict[String, Item] = {"first": Item}',
+        'drink index: Dict[String, Item] = {}\nindex["first"] = Factory',
+        "drink index: Dict[String, Int] = {}\ndrink v = index[Factory]",
+        "drink items: Reservoir[Item] = [Factory for i in [1]]",
+        'drink index: Dict[String, Item] = {"first": Factory for i in [1]}',
+        "drink bad: Callable[Int, Any] = Factory",
+        "drink bad: Callable[Item] = Factory",
+    ],
+)
+def test_factory_value_rejected_at_typed_boundary(statement):
+    _, _, errors = inspect_source(ITEM + statement)
+    assert errors and all(error.code == "E021" for error in errors)
+    assert "Constructor[Item]" in errors[0].message
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "glass bad() -> Item { return Factory }",
+        "glass* bad() -> Unfold[Item] { yield Item }",
+    ],
+)
+def test_factory_value_rejected_on_return_or_yield(statement):
+    _, _, errors = inspect_source(ITEM + statement)
+    assert [e.code for e in errors] == ["E023"]
+    assert "Constructor[Item]" in errors[0].message
+
+
+@pytest.mark.parametrize(
+    "value", ["pkg.Factory", 'pkg["Factory"]', "Alias", "other.Factory"]
+)
+def test_source_factory_values_are_checked_before_artifact_emission(tmp_path, value):
+    write(tmp_path / "models.thirsty", "fountain Unit {}\ndrink Factory = Unit\n")
+    text = (
+        'import "models.thirsty" as pkg\n'
+        "drink other = pkg\ndrink Alias = other.Factory\n"
+        f"drink value: Alias = {value}\n"
+    )
+    source = write(tmp_path / "main.thirsty", text)
+    policy = write(tmp_path / "policy.tarl", "when true => DENY\n")
+    launch(
+        tmp_path, "build", source, "--policy", policy, code=1, error="Constructor[Unit]"
+    )
+    assert not source.with_suffix(".js").exists()
+    assert not source.with_suffix(".manifest.json").exists()
+
+
+def test_factory_callback_checks_definition_scope_and_input_variance():
+    _, _, errors = inspect_source(
+        ITEM + "glass f() {\n"
+        "fountain Item {}\n"
+        "drink bad: Callable[Item, Any] = Bin\n"
+        "drink tooWide: Callable[Any, Any] = Bin\n}"
+    )
+    assert [e.code for e in errors] == ["E021", "E021"]
+    assert all("Constructor[Bin]" in e.message for e in errors)
+
+
+def test_factory_checks_preserve_shadowing_callbacks_and_dynamic_storage(tmp_path):
+    source = ITEM + """drink make: Callable[Any] = Factory
+drink pack: Callable[Item, Any] = Bin
+drink item: Item = make()
+pack(item)
+glass accept(Factory: Item) { drink valid: Item = Factory }
+accept(Item())
+drink values: Reservoir[Item] = [Factory for Factory in [Item()]]
+drink mut selected = Item
+selected = Bin
+drink stored = [Item for n in [1]]
+stored[0] = Bin
+drink a: Bin = selected(item)
+drink b: Bin = stored[0](item)
+drink erased: Any = Item
+spillage { Bin(erased) } error { pour "denied" }
+pour values[0]
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, source),
+        output="denied\n<Item fountain>\n",
+    )

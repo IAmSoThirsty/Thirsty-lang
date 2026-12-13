@@ -680,6 +680,11 @@ A fountain name can serve as an instance type. For example,
 instance type. Both hosts enforce declaration identity in typed bindings,
 arguments, results, and collection writes.
 
+Use `Account()` to supply an account and `Account` to pass the factory.
+For example, `drink account: Account = Account` reports E021 because the
+value is `Constructor[Account]`. The [factory example](GENERAL_PURPOSE_LANGUAGE.md#passing-a-factory-as-a-value)
+shows how to accept a factory and check the instance it returns.
+
 A direct call, `new` or a pipeline through an immutable constructor alias
 checks the initializer's parameter types, names and defaults. `Account(3)`
 reports E030 because `Account` takes no caller arguments. Both hosts check
