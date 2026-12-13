@@ -1147,6 +1147,24 @@ returns `False`. A mutable or excessively nested key raises a recoverable
 error even when the collection is empty. A lookup leaves the collection and
 its iteration order unchanged.
 
+### Combining collections
+
+To find every distinct identifier in two paired columns, zip the rows,
+flatten the pairs, then keep the first occurrence of each identifier.
+
+~~~thirsty
+import "thirst::collections" as c
+drink pairs = c.zip([1, 2, 9], [1, 3])
+drink identifiers = c.flatten(pairs)
+pour c.unique(identifiers)
+~~~
+
+This prints `[1, 2, 3]`. The shortest column ends after two rows, so
+`9` never enters the result. With `--max-total-sequence-units 13`, the
+rows use six slots (two rows and four cells), the flattened list uses
+four, and the three distinct identifiers use the rest. With twelve
+units, the host stops before printing. Empty results cost zero.
+
 ### Portable collection behavior
 
 Both hosts preserve first occurrence order for unique values and set union.

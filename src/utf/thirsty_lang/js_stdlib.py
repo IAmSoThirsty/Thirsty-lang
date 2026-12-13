@@ -638,7 +638,10 @@ function __flatten(values) {
       if (active.has(nested)) throw new TypeError('Cannot flatten a cyclic sequence');
       active.add(nested);
       stack.push([nested, nested[Symbol.iterator]()]);
-    } else result.push(value);
+    } else {
+      __reserveSequenceUnits(1);
+      result.push(value);
+    }
   }
   return result;
 }
@@ -648,6 +651,7 @@ function __zip(...values) {
   let rows = Infinity;
   for (const items of inputs) rows = Math.min(rows, items.size ?? items.length);
   if (rows > Math.floor(__sequenceLimit / inputs.length)) throw new RangeError('Zip cell limit exceeded');
+  __reserveSequenceUnits(rows * (1 + inputs.length));
   const cursors = inputs.map(items => items[Symbol.iterator]());
   const result = [];
   for (let index = 0; index < rows; index++) {
@@ -660,13 +664,14 @@ function __zip(...values) {
   }
   return result;
 }
-function __distinct(values, loc, keyOf = __collectionKeys()) {
+function __distinct(values, loc, keyOf, reserveResult = false) {
   const first = new Map();
   for (const item of values) {
     __step(loc);
     const key = keyOf(item);
     if (first.has(key)) continue;
     if (first.size >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+    if (reserveResult) __reserveSequenceUnits(1);
     first.set(key, item);
   }
   return first;
@@ -742,7 +747,7 @@ function __collections() {
     ['set', __stdlibFunction((values = []) => __makeSet(__sequence(values), 'set'), 0, 1)],
     ['flatten', __stdlibFunction(__flatten, 1)],
     ['zip', __stdlibFunction(__zip, 0, Infinity)],
-    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique').values()), 1)],
+    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique', __collectionKeys(), true).values()), 1)],
     ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
     ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],
     ['set_difference', __stdlibFunction((left, right) => __setOperation(left, right, 'difference'), 2)],

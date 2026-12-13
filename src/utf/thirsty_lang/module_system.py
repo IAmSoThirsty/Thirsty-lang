@@ -1028,14 +1028,19 @@ class _OrderedSet:
         values=(),
         *,
         populate: Callable[[Callable[[Any], None]], None] | None = None,
+        reserve_result: bool = False,
     ):
         ordered: dict[Any, None] = {}
 
         def add(value: Any) -> None:
             checkpoint_execution(step=True)
             _hashable_guest(value)
-            if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS and value not in ordered:
+            if value in ordered:
+                return
+            if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS:
                 raise ValueError("Sequence resource limit exceeded")
+            if reserve_result:
+                charge_sequence_result(1)
             ordered[value] = None
 
         for value in values:
@@ -1152,7 +1157,7 @@ def _make_collections_module() -> dict:
         return stable_sort(_collection_snapshot(sequence(values)), reverse, key)
 
     def unique(values) -> list:
-        return list(_OrderedSet(sequence(values)))
+        return list(_OrderedSet(sequence(values), reserve_result=True))
 
     def flatten(values) -> list:
         # Bound visits as well as output: shared empty lists can expand exponentially.
@@ -1178,6 +1183,7 @@ def _make_collections_module() -> dict:
                 active.add(id(value))
                 stack.append((id(value), iter(value)))
             else:
+                charge_sequence_result(1)
                 result.append(value)
         return result
 
@@ -1188,6 +1194,8 @@ def _make_collections_module() -> dict:
         rows = min(len(items) for items in inputs)
         if rows > MAX_SEQUENCE_RESULT_UNITS // len(inputs):
             raise ValueError("Zip cell limit exceeded")
+        # Each row occupies one list slot and one tuple slot per input.
+        charge_sequence_result(rows * (1 + len(inputs)))
         cursors = [iter(items) for items in inputs]
         result = []
         for _ in range(rows):

@@ -333,6 +333,13 @@ either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
 
+In `thirst::collections`, `zip` reserves one list slot per row and one
+tuple slot per cell before copying the shortest input length. With no
+inputs the result is empty. `flatten` charges one slot per emitted leaf,
+including repeat visits to shared branches. `unique` charges one slot per
+distinct member in first occurrence order. They share the cumulative
+sequence allowance. A later error does not refund previous charges.
+
 Collection sums in `thirst::collections` start with integer zero and
 add each element to the running total from left to right. Inputs may be
 reservoirs, tuples, byte sequences or ordered sets. Only finite `Int` and

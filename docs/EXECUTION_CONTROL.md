@@ -390,6 +390,15 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[Combining collections](GENERAL_PURPOSE_LANGUAGE.md#combining-collections)
+also spends this allowance. After checking all inputs and the cell limit,
+`zip` reserves the row count times the number of inputs plus one slot per
+row. That covers both the list and each row tuple. `flatten` charges each
+leaf just before appending it. `unique` charges each distinct member
+before retaining its first occurrence. Neither empty branches nor
+duplicate members spend result slots. Traversal still consumes steps.
+Recoverable errors such as cycles leave earlier charges spent.
+
 [Collection transforms](GENERAL_PURPOSE_LANGUAGE.md#collection-transforms)
 use the same allowance. Both `map` and `group_by` reserve one slot per
 input item before copying. Each grouped value occupies one list slot.

@@ -559,6 +559,11 @@ operand kinds. Selection keeps the first tied argument without converting
 it. Integer magnitude checks also apply to indirect calls to `abs`.
 See `tests/test_portable_extrema.py`.
 
+[Combining collections](GENERAL_PURPOSE_LANGUAGE.md#combining-collections)
+charges both hosts for zip rows and cells, flattened leaves and first
+occurrences retained by `unique`. The operations share one cumulative
+allowance. See `tests/test_collection_combination_budget.py`.
+
 [Collection sums](GENERAL_PURPOSE_LANGUAGE.md#collection-sums) check every
 integer operand and running total on both ordinary hosts. Each visited item
 spends a step. See `tests/test_collection_sum_limits.py`.
