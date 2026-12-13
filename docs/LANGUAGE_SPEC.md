@@ -369,6 +369,14 @@ sequence units per entry respectively before copying. An item is an
 immutable two-element tuple. Building a dictionary from pairs consumes
 one execution step per visited pair plus any nested key traversal.
 
+Each successful standard-library import creates a fresh dictionary in
+the module's declared export order. Governed Node omits unsupported
+members and preserves the relative order of the remaining functions.
+The same order governs `keys`, `values`, `items` and dictionary display.
+A copied function retains its action and target checks. Mutating one
+dictionary leaves earlier snapshots and later imports independent.
+Source-file namespaces keep their separate read-only rules.
+
 In `thirst::collections`, `zip` reserves one list slot per row and one
 tuple slot per cell before copying the shortest input length. With no
 inputs the result is empty. `flatten` charges one slot per emitted leaf,

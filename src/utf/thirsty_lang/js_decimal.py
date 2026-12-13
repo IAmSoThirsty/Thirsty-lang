@@ -154,10 +154,6 @@ function __medianDecimal(values, places, mode) {
 function __decimalModule() {
   return new Map([
     ['parse', __stdlibFunction(__parseDecimal, 1)],
-    ['sum', __stdlibFunction(values =>
-      __makeDecimal(__sumDecimalCoefficients(__decimalSampleCoefficients(values)), __decimalScale), 1)],
-    ['mean', __stdlibFunction(__meanDecimal, 3)],
-    ['median', __stdlibFunction(__medianDecimal, 3)],
     ['from_int', __stdlibFunction(value => {
       if (typeof value !== 'bigint') throw new TypeError('Expected an Int');
       return __makeDecimal(value, 0);
@@ -181,6 +177,10 @@ function __decimalModule() {
       const decimal = __expectDecimal(__quantizeDecimal(value, scale, rounding));
       return __renderDecimal(decimal.coefficient * __decimalPow(scale - decimal.scale), scale);
     }, 3)],
+    ['sum', __stdlibFunction(values =>
+      __makeDecimal(__sumDecimalCoefficients(__decimalSampleCoefficients(values)), __decimalScale), 1)],
+    ['mean', __stdlibFunction(__meanDecimal, 3)],
+    ['median', __stdlibFunction(__medianDecimal, 3)],
   ]);
 }
 """

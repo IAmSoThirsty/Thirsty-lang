@@ -860,35 +860,65 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.1 standard library registers 17 namespaces:
+The reference host registers 36 standard modules. Governed Node shares
+29 of them. These names use the `thirst::` prefix shown above.
 
-```text
-thirst::time          thirst::crypto       thirst::reservoir
-thirst::fs            thirst::path         thirst::json
-thirst::http          thirst::env          thirst::process
-thirst::log           thirst::test         thirst::collections
-thirst::net           thirst::sqlite       thirst::yaml
-thirst::toml          thirst::tscgb
+| Shared modules | Names |
+|---|---|
+| Collections and iteration | `collections`, `iter`, `range`, `reservoir` |
+| Numbers and time | `decimal`, `statistics`, `time`, `timezone` |
+| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `tscgb` |
+| Files and host data | `fs`, `file_chunks`, `file_lines`, `path`, `env`, `sqlite` |
+| Networking and tasks | `url`, `dns`, `async_dns`, `https`, `async_https`, `https_stream`, `tasks` |
+| Cryptography | `crypto` |
+
+The reference host also provides `http`, `process`, `log`, `test`, `net`,
+`yaml` and `toml`. Four shared modules have smaller Node dictionaries.
+Node omits `time.sleep`, `fs.write_file`, `env.set`, `env.all` and the live
+SQLite calls `connect`, `query`, `execute` and `close`. Both hosts expose
+`sqlite.query_snapshot` and the two atomic file writers.
+
+Each import creates a fresh dictionary. The shared entries retain their
+relative order. Select a function by name when writing portable code.
+The following example requires permission to import both modules and
+write to stdout.
+
+```thirsty
+import "thirst::collections" as c
+import "thirst::decimal" as dec
+pour c.keys(dec)
+drink ops = c.dict(c.items(dec))
+drink convert = ops["from_int"]
+pour convert(23)
 ```
 
-Global built-ins are:
+The first line lists the decimal functions in order, starting with
+`parse`, `from_int` and `to_int`. The second prints `23`. A copied
+function retains its permission checks.
 
-```text
-length     contains    split       abs
-min        max         push        pop
-size       get         flood       condense
-evaporate  strain      transmute   distill
-```
+Both hosts provide the global functions `length`, `contains`, `split`,
+`abs`, `min`, `max`, `push`, `pop`, `size` and `get`. The reference
+registry also includes `flood`, `condense` and `evaporate`. It reserves
+`strain`, `transmute` and `distill` as unsupported built-in calls.
 
 ### 8.2 Sensitive capability map
 
-Governed mode wraps the functions currently declared in
-`SENSITIVE_STDLIB_CAPABILITIES`:
+The reference host classifies 61 functions in
+`SENSITIVE_STDLIB_CAPABILITIES`. A grant to import a module permits
+access to its dictionary. Calling a protected function requires the
+applicable action and target.
 
 | Namespace | Mapped actions |
 |---|---|
 | `thirst::fs` | `read_file`, `read_bytes`, `exists`, `list_dir` as `read`. `write_file`, `write_file_atomic`, `write_bytes_atomic`, `mkdir`, `remove` as `write`. |
-| `thirst::file_chunks` | `read` requires a file-specific `read` grant for each positioned binary read. |
+| `thirst::file_chunks`, `thirst::file_lines` | Each module's `read` requires a file-specific `read` grant. |
+| `thirst::time` | `now`, `epoch_ms` require `read`. `sleep` requires `execute`. |
+| `thirst::crypto` | `random_bytes`, `uuid4` require `read`. |
+| `thirst::path` | `absolute`, `relative` require `read`. |
+| `thirst::dns`, `thirst::async_dns` | `lookup` and the asynchronous `begin`, `join` use `network`. |
+| `thirst::https`, `thirst::https_stream` | `get` on either module and `https.post` use `network`. |
+| `thirst::async_https` | `begin_get`, `begin_post`, `join` use `network`. |
+| `thirst::tasks` | `join`, `ready`, `wait_any`, `wait_all` recheck the network authority associated with the tasks. |
 | `thirst::http` | `get`, `post`, `put`, `delete` as `network` |
 | `thirst::net` | TCP/UDP connect, listen/bind, accept, send, receive, and close as `network` |
 | `thirst::env` | `get`, `all` as `read`; `set` as `write` |
@@ -897,10 +927,10 @@ Governed mode wraps the functions currently declared in
 | `thirst::test` | `describe`, `it` as `write` |
 | `thirst::sqlite` | `connect`, `execute`, `close` as `write`; `query` as `read` |
 
-This table is a boundary, not a claim that every callable in all 17 namespaces
-is mediated. The interpreter additionally wraps time reads/sleep and crypto
-randomness/UUID for effect checks. A production embedding must inspect every
-additional host adapter it exposes and route external effects through the broker.
+Other classified exports have no ambient host capability. For example,
+`tasks.cancel` retires an existing task without reading its result.
+Embeddings must review additional adapters and route external effects
+through the broker.
 
 Guarded removal on the reference and Node hosts opens exactly one named file
 or empty directory under the applicable host rules. The Node policy grants

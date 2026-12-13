@@ -1077,6 +1077,23 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 | `group_by(fn, values)` | Ordered dictionary of lists keyed by a callback result |
 | `sum(values)` | Sum finite Int/Float values; bool and non-finite results are rejected |
 
+### Standard module dictionaries
+
+An import binds a new dictionary. For example, `keys` on `thirst::tasks`
+returns `join`, `ready`, `cancel`, `wait_any` and `wait_all` in that order
+on both hosts. The matching entries of `values` and `items` refer to the
+same functions. Looking one up through a copy preserves its permission
+checks. Use names when selecting operations across hosts. A member
+available only on the reference host can shift later positions.
+
+The [module inventory](THIRSTY_LANG_UTF_101.md#81-imports) lists the
+shared modules and the reference-only members. For file writes, use
+`write_file_atomic` or `write_bytes_atomic` with a permitted target.
+Rebuild ordinary governed JavaScript and renew any artifact signatures
+after upgrading from the earlier Node export order.
+
+### Collection limits
+
 Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
 Native dictionaries have a [1,000,000-key ceiling](EXECUTION_CONTROL.md#dictionary-capacity).

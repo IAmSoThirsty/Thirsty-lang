@@ -40,7 +40,6 @@ function __requireTask(value, tag) {
 """
 
 
-
 _OBSERVATION_CAPTURE = f"""  const ready = __captureMode(() => {{
     if (__pure) throw new Error('Network tasks are not allowed in a pure module');
     return __broker('{READY_OP}', {{value: ticket, kind: tag}});
@@ -54,12 +53,17 @@ _OBSERVATION_CAPTURE = f"""  const ready = __captureMode(() => {{
 
 
 def task_runtime(operations: bool) -> str:
-    return RUNTIME.replace("/*__TASK_READY_CAPTURE__*/", _OBSERVATION_CAPTURE if operations else "").replace(
-        "/*__TASK_OBSERVATION_MEMBERS__*/", ", ready, waitEntry" if operations else "",
+    return RUNTIME.replace(
+        "/*__TASK_READY_CAPTURE__*/", _OBSERVATION_CAPTURE if operations else ""
+    ).replace(
+        "/*__TASK_OBSERVATION_MEMBERS__*/",
+        ", ready, waitEntry" if operations else "",
     )
 
 
-REPLY_OPS = f"op === '{READY_OP}' || op === '{WAIT_ANY_OP}' || op === '{WAIT_ALL_OP}' || "
+REPLY_OPS = (
+    f"op === '{READY_OP}' || op === '{WAIT_ANY_OP}' || op === '{WAIT_ALL_OP}' || "
+)
 REPLY_TYPES = f"""      if (op === '{READY_OP}' || op === '{WAIT_ALL_OP}') {{
         if (typeof value !== 'boolean') throw new Error('Invalid task readiness reply');
         return value;
@@ -87,7 +91,11 @@ JOIN_ASSIGN = f"""  if (source === '{_JOIN_SIGNATURE}') {{
 
 
 def operations_runtime(callables: bool) -> str:
-    signature = f"__callableSignatures.set(__taskJoin, '{_JOIN_SIGNATURE}');\n" if callables else ""
+    signature = (
+        f"__callableSignatures.set(__taskJoin, '{_JOIN_SIGNATURE}');\n"
+        if callables
+        else ""
+    )
     return f"""
 const __taskJoin = __stdlibFunction(value => __call(__requireTask(value).join, [], 'Task join'), 1);
 {signature}const __taskWait = op => __stdlibFunction((timeout, ...values) => {{
@@ -106,11 +114,11 @@ const __taskJoin = __stdlibFunction(value => __call(__requireTask(value).join, [
 __stdlib.set('{MODULE}', () => new Map([
   ['join', __taskJoin],
   ['ready', __stdlibFunction(value => __call(__requireTask(value).ready, [], 'Task readiness'), 1)],
-  ['wait_any', __taskWait('{WAIT_ANY_OP}')],
-  ['wait_all', __taskWait('{WAIT_ALL_OP}')],
   ['cancel', __stdlibFunction(value => {{
     const task = __requireTask(value);
     return __broker(task.cancelOp, {{value: task.ticket}});
   }}, 1)],
+  ['wait_any', __taskWait('{WAIT_ANY_OP}')],
+  ['wait_all', __taskWait('{WAIT_ALL_OP}')],
 ]));
 """
