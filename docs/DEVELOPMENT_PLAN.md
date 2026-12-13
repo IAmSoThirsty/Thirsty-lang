@@ -116,9 +116,9 @@ verification record determines whether integration passed.
 | Struct/interface parser errors could repeat without consuming input; standalone cascade calls missed statement checking | Fixed in current M3.2 implementation: ensure parser progress on malformed declaration members and check cascade operands/arguments as statements. Regression tests cover diagnostics and valid execution. |
 | A declaration without an initializer lost its annotation in the checker | M3.2 retained the write type. Local definite-assignment analysis now includes none in the read type until a write is established, with runtime enforcement on subsequent writes to those typed bindings. |
 | Z3 could equate Boolean true with integer 1 and admit stale assurance | Fixed in current M3.2 implementation: preserve Boolean/numeric result distinctions and reject invalid Boolean operations in modeled paths. Advance Shadow engine to 0.4.0 and convergence methods v4; older engines require explicit historical integrity verification and reanalysis for current assurance. |
-| Callable common-type joining could conceal different arities or erase a narrower known alternative through Any compatibility | Fixed in M3.4: flatten known alternatives and deduplicate exact descriptors; require every possible signature at direct and known pipe/pipeline calls. Keep mixed callable/noncallable heterogeneous joins explicitly gradual. |
+| Callable common-type joining could conceal different arities or erase a narrower known alternative through Any compatibility | Fixed in M3.4: flatten known alternatives and deduplicate exact descriptors; require every possible signature at direct and known pipe/pipeline calls. A mixed stage retains known alternatives, checks the callable inputs and includes the fallback result in the join. |
 | Runtime call binding used zip, silently dropping excess arguments or leaving missing parameters unbound | Fixed in M3.4: exact positional arity before parameter binding, body/contract evaluation, and fountain defaults. Caller argument expressions retain their existing evaluation order. `test_callable_arity.py` covers the repair; named arguments and trailing data-expression defaults now have explicit binding on both hosts. |
-| TypeVariable descriptors with different names could assign or join as the same type | Fixed in M3.4: compare names consistently; different names do not assign and join to Any. This does not implement quantified generic functions. |
+| TypeVariable descriptors with different names could assign or join as the same type | Fixed in M3.4: compare names consistently; different names remain incompatible and join as a value choice. This does not implement quantified generic functions. |
 | Pipe fallback typing treated nominal constructors as noncallable, rejecting valid calls and accepting incorrect result annotations | Fixed in M3.4: direct struct/enum constructor names retain nominal return types; struct fields supply argument checks. Explicit instances keep fallback behavior. Ambiguous nominal aliases remain Any until constructor identity has its own descriptor. |
 
 ## General Purpose Language
@@ -359,13 +359,14 @@ iterator once, and preserves sequencing, per-iteration scope, exceptions,
 returns, cascades, and governance denials. Host `__getitem__` sequence objects
 now iterate through the native protocol instead of being silently skipped.
 
-This increment does not complete M3. Lambda signature inference, unresolved
-annotation diagnostics, mutable alias validation, source generics, guest
-iterators/generators/comprehensions, and broader tooling remain open. Mixed
-callable/noncallable joins retain `Any`. Host iterator methods remain trusted
-Python code; global resource limits and cancellation remain M4. Consult the
-separate M3.4 verification record for current integration results, without
-reusing M3.1-M3.3 totals. Robotics remains deferred.
+The M3.4 verification record covers its original increment. Current behavior
+also includes checked lambda returns, direct argument inference, runtime
+checks on typed aliases, generators and comprehensions. A known mixed
+callable and noncallable choice retains both alternatives. Direct calls,
+protected branches and operator-specific results are exercised in
+`tests/test_mixed_callable_choices.py`. E030 uses a concise callee label
+and preserves the source span. Host iterator methods remain trusted Python
+code. Broader resource accounting remains in M4. Robotics remains deferred.
 
 ### M3.5 value identity and governed native values
 
@@ -943,7 +944,7 @@ uses the same commands at the compiler's guest statement locations.
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
 | Filtering and projection required temporary loops or standard-library callbacks | Reservoir, dictionary and ordered set comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
-| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Inference for stored callables, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
+| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Mixed callable and noncallable choices retain all known types. Inference for stored callables and quantified generics require separate follow-up. |
 | Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |

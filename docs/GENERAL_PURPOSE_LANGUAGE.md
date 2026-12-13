@@ -479,14 +479,47 @@ right value after evaluating both operands. An unknown callable remains dynamic.
 
 M3.4 initially checked direct nominal constructor names and kept ambiguous
 constructor aliases and Task/cascade operands gradual. The M3.5 rules below
-replaces those constructor and awaited-result limitations with explicit types.
+replace those constructor and awaited-result limitations with explicit types.
 
-The descriptor API also compares `TypeVariable` names consistently: equal
-names match, different names do not assign and join to `Any`. This is descriptor
-consistency, with no quantified generic functions or whole-program type-soundness
-guarantee. Source callable annotations are described below.
-Mixed callable/noncallable heterogeneous joins and unknown values still become
-`Any`; container mutation through aliases can still escape annotation checks.
+The descriptor API compares `TypeVariable` names. Equal names match. Different
+names are incompatible for assignment and their join preserves both descriptors
+in `ValueChoice`. Quantified generic functions remain separate work.
+
+### Choosing a pipeline stage
+
+A collection can contain a function and an ordinary value. A read with a
+variable index or a loop binding retains both possibilities. Calling the read
+directly produces E031 when a known alternative cannot be called. A type test
+can rule out that alternative for an immutable local binding.
+
+~~~thirsty
+glass triple(n: Int) -> Int { return n * 3 }
+drink stages = [triple, "text"]
+for selected in stages {
+    drink piped: Int = 4 |> selected
+    pour piped
+    pour 4 -> selected
+    thirsty (selected is String) {
+        pour selected + "!"
+    } hydrated {
+        pour selected(4)
+    }
+}
+~~~
+
+The function iteration prints `12` three times. The string iteration prints
+`4`, `text` and `text!`. With a noncallable stage, `|` and `|>` keep the
+input and `->` selects the stage itself. The first result can be assigned to
+`Int`. The arrow result can be either `Int` or `String`.
+
+Every possible callable must accept the input. A wrong argument type produces
+E021. A wrong number of arguments produces E030. Its message uses a name or
+an expression category. It omits the function body and subscript keys. The
+CLI can still display the source line at the error location.
+
+An explicit `Any` can defer a callability check to the host. Both hosts fail
+at the call if the actual value is a string. A mutable binding can change after
+a guard, so the checker keeps its alternatives.
 
 ### Source callable annotations
 
@@ -629,8 +662,9 @@ Known ordinary calls, `new`, `|`/`|>`, and `->` check the same signatures.
 `FunctionUnionType` may retain function and constructor alternatives; every
 alternative must accept the argument count and types, and returns are joined.
 This remains one selected callable, without overload dispatch. Instance pipe
-fallbacks remain unchanged. Fountain types, explicit `Any`, foreign values, and
-mixed callable/noncallable joins retain their documented gradual limits.
+fallbacks remain unchanged. A [mixed pipeline stage](#choosing-a-pipeline-stage)
+retains the result of each possible path. Explicit `Any` and unknown foreign
+values can still defer checks to the host.
 
 The type of `cascade expression` is now the expression's awaited result. For
 example, cascading a known `Int`-returning function yields `Int`; a known

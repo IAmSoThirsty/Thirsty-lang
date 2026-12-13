@@ -37,7 +37,7 @@ ERROR_CODES = {
     "E025": "Type mismatch: iteration requires an iterable, got {found}",
     "E026": "Unresolved type annotation: {detail}",
     # Call errors (E030-E039)
-    "E030": "Call arity mismatch: {name} expects {expected} arguments but got {got}",
+    "E030": "Call arity mismatch for {name} (expected {expected}, got {got})",
     "E031": "Cannot call value of non-callable type {found}",
     # Import errors (E040-E049)
     "E040": "Module not found: '{module}'",

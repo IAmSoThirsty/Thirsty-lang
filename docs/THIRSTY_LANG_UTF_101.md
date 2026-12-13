@@ -829,10 +829,12 @@ In Tier 1, `^` and `||` require Boolean operands. The pipe tokens `|>` and bare
 check the left operand as one argument against every possible signature and
 infer the joined return type. M3.5 retains struct/enum constructor identity
 through aliases and known function/constructor alternatives; every possible
-signature must accept the call. Mixed callable/noncallable joins remain gradual.
-Existing
-noncallable fallbacks remain: pipes return the left operand, while `->` returns
-the right operand. Consult the grammar for the exact parse forms.
+signature must accept the call. A stage that can be a function or a string
+retains both choices. Use `is String` on an immutable binding and call the
+function in the `hydrated` branch. A direct call before narrowing reports E031.
+With the string selected, `|` and `|>` return the input and `->` returns the
+string. The result type includes this fallback. See the example under
+[Choosing a pipeline stage](GENERAL_PURPOSE_LANGUAGE.md#choosing-a-pipeline-stage).
 
 ## 8. Modules, standard library, and project files
 

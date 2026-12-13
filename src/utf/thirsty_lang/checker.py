@@ -246,6 +246,27 @@ def _plain_read(expr: Expr) -> bool:
     return isinstance(expr, Identifier) or _closed_literal(expr)
 
 
+def _callee_label(callee: Expr | str) -> str:
+    """Identify the call without serializing source expressions into diagnostics."""
+    if isinstance(callee, str):
+        return callee
+    if isinstance(callee, Identifier):
+        return callee.name
+    if isinstance(callee, MemberAccess):
+        if isinstance(callee.obj, Identifier):
+            return f"{callee.obj.name}.{callee.member}"
+        return callee.member
+    if isinstance(callee, Subscript):
+        if isinstance(callee.obj, Identifier):
+            return f"{callee.obj.name}[...]"
+        return "indexed value"
+    if isinstance(callee, GeneratorExpr):
+        return "anonymous generator"
+    if isinstance(callee, LambdaExpr):
+        return "anonymous function"
+    return "selected callable"
+
+
 def _alternatives(value: Type) -> tuple[Type, ...]:
     return value.alternatives if isinstance(value, ValueChoiceType) else (value,)
 
@@ -2842,7 +2863,7 @@ class Checker:
                         make_error(
                             "E030",
                             span=call.span,
-                            name=str(callee),
+                            name=_callee_label(callee),
                             expected=(
                                 maximum
                                 if minimum == maximum

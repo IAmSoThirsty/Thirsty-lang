@@ -523,10 +523,15 @@ With a known function or callable choice on the right, both `left | right` and
 `left -> right` are checked as calls with one argument and use the callable's
 result type. Both operands evaluate once, left to right. Their noncallable
 fallbacks remain distinct: `|` returns the left value and `->` the right value.
-Unknown callables remain dynamic. `TypeVariable` descriptors match by name;
-different names do not assign and join to `Any`. Callable annotation syntax,
-lambda signature inference, and quantified generics are not introduced.
-Mixed callable/noncallable common types still fall back to `Any`.
+Unknown callables remain dynamic. `TypeVariable` descriptors match by name.
+Different names are incompatible for assignment and join as a `ValueChoice`.
+Source `Callable` annotations and inference for directly invoked lambdas are
+supported. Quantified generic functions remain open.
+
+A known callable joined with a known noncallable retains both alternatives.
+Calling the mixed value directly reports E031. A proven type guard can narrow
+an immutable binding before invocation. The E030 message names the binding or
+expression category and omits nested expressions. The span identifies the call.
 
 The initial M3.4 constructor and cascade pipe fallbacks are superseded by the
 M3.5's value-identity rules below. Historical M3.4 evidence remains
@@ -571,7 +576,9 @@ known `|`/`|>`/`->` invocations must satisfy every possible signature and join
 their returns. Exact nominal-aware deduplication and callable variance still
 apply. A constructor is callable without becoming interchangeable with an
 instance. Noncallable pipe fallbacks remain: `|`/`|>` returns the left operand,
-`->` the right operand. Mixed callable/noncallable joins remain `Any`.
+`->` the right operand. For a mixed stage, the checker joins the callable
+results with the appropriate fallback type. It checks the input against
+every known callable alternative. See [choosing a pipeline stage](GENERAL_PURPOSE_LANGUAGE.md#choosing-a-pipeline-stage).
 
 `cascade expression` has the type of its awaited expression, including nested
 collections and known returned callable choices; it does not wrap that type in

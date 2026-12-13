@@ -90,13 +90,16 @@ checker, a type system, and a formatter.
   alternatives with exact, nominal-aware deduplication; calls must satisfy
   every alternative, including known `|` and `->` calls. Results join the
   possible return types. This represents a selected callable, not overload
-  dispatch. Type-variable descriptors consistently match by name. Callable
-  annotation syntax, lambda inference, mixed callable/noncallable joins, and
-  complete type soundness remain outside this increment. See the
+  dispatch. Type-variable descriptors match by name. Different names retain
+  both alternatives in a value choice. See the
   [callable and iteration contract](GENERAL_PURPOSE_LANGUAGE.md#callable-consistency-and-iteration-m34)
   and [separate verification record](operations/M3_CALLABLE_ITERATION_VERIFICATION.md).
   M3.4's constructor-alias and cascade-result limitations are addressed by
   the M3.5 implementation below; its historical evidence remains unchanged.
+- **Mixed pipeline stages:** A function and an ordinary value keep their
+  distinct types. The checker verifies the input for every callable and joins
+  the possible results with the fallback for the selected operator. See
+  [Choosing a pipeline stage](GENERAL_PURPOSE_LANGUAGE.md#choosing-a-pipeline-stage).
 - **Typed callbacks:** `Callable[Arg, Result]` checks producer signatures and
   positional calls. On the reference and governed Node hosts, annotations also
   validate dynamic bindings, arguments, returns, and nested collection writes.
@@ -111,8 +114,8 @@ checker, a type system, and a formatter.
   noncallable calls/`new` report E031. Instance pipe fallbacks remain unchanged.
   Cascade infers the actual awaited result, including known returned callbacks,
   instead of `Task[T]`; invalid dynamic callees reject after once-only operand
-  evaluation. Explicit/host Task descriptors, fountains, mixed callable/noncallable
-  joins, and unknown foreign values retain gradual limits. See the
+  evaluation. Explicit/host Task descriptors, fountains and unknown foreign
+  values retain gradual limits. See the
   [value-identity contract](GENERAL_PURPOSE_LANGUAGE.md#value-identity-m35).
 - **Runtime arity in M3.4:** ordinary/lambda/morph/governed functions, bound
   methods, and fountain constructors reject missing or excess positional
