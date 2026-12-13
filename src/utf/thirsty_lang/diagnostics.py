@@ -21,6 +21,7 @@ ERROR_CODES = {
     "E001": "Unrecognized character '{char}'",
     "E002": "Unterminated string literal",
     "E003": "Unterminated block comment",
+    "E004": r"Invalid escape in @ string. Use a supported escape or \u{H} with 1-6 hex digits for a Unicode scalar.",
     # Binding errors (E010-E019)
     "E010": "Duplicate binding: '{name}' already defined in this scope",
     "E011": "Unknown identifier: '{name}'",

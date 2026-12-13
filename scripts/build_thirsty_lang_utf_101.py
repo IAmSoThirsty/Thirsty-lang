@@ -776,7 +776,25 @@ def inline_markup(value: str, source: Path) -> str:
     )
 
 
-def wrap_code(raw: str, width: int = 100) -> str:
+def wrap_code(raw: str, width: int = 100, *, language: str = "") -> str:
+    if language.lower() == "thirsty":
+        # Courier uses WinAnsi. Normalizing prose or inserting a visual line
+        # break inside a string can change the program a reader copies.
+        for number, line in enumerate(raw.split("\n"), 1):
+            if len(line) > width:
+                raise ValueError(
+                    f"Thirsty example line {number} exceeds {width} columns. "
+                    "Break the source at a token boundary."
+                )
+            for char in line:
+                if not char.isprintable() or not char.encode("cp1252", "ignore"):
+                    raise ValueError(
+                        f"Thirsty example line {number} contains U+{ord(char):04X} "
+                        f"outside the PDF code font. In a string use "
+                        f'@"\\u{{{ord(char):X}}}".'
+                    )
+        return raw
+
     lines: list[str] = []
     for line in normalize_text(raw).splitlines() or [""]:
         if len(line) <= width:
@@ -916,7 +934,13 @@ class MarkdownRenderer:
                     else language.upper()
                 )
                 flows.append(Paragraph(html.escape(label), self.styles["CodeLabel"]))
-                flows.append(CodeBlock(wrap_code("\n".join(code)), self.styles["Code"]))
+                try:
+                    rendered_code = wrap_code("\n".join(code), language=language)
+                except ValueError as exc:
+                    raise ValueError(
+                        f"{source}:{index - len(code) + 1}: {exc}"
+                    ) from exc
+                flows.append(CodeBlock(rendered_code, self.styles["Code"]))
                 index += 1
                 continue
             heading_match = re.match(r"^(#{1,6})\s+(.+?)\s*$", line)

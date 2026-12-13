@@ -1251,9 +1251,7 @@ result
     ast = parser.parse()
 
     # Check errors
-    errors = []
-    errors.extend(lexer.errors)
-    errors.extend(parser.errors)
+    errors = parser.errors.copy()
     errors.extend(check_ast(ast, mode=args.thirst_level, allow_ungoverned=unsafe_core))
 
     if errors:
@@ -1613,9 +1611,7 @@ def _cmd_repl(args, resources):
                 parse_failed=ast.parse_failed,
             )
 
-            errors = []
-            errors.extend(lexer.errors)
-            errors.extend(parser.errors)
+            errors = parser.errors.copy()
             errors.extend(
                 check_ast(
                     checking_ast, mode=args.thirst_level, allow_ungoverned=unsafe_core
@@ -4937,7 +4933,7 @@ from utf.thirsty_lang.interpreter import Interpreter
 lexer = Lexer(SRC)
 parser = Parser(lexer.lex())
 ast = parser.parse()
-diagnostics = [*lexer.errors, *parser.errors, *check_ast(ast)]
+diagnostics = [*parser.errors, *check_ast(ast)]
 if any(item.severity == "error" for item in diagnostics) or ast.parse_failed:
     raise RuntimeError("Thirsty-Lang source validation failed; execution refused")
 with Interpreter(allow_ungoverned=ALLOW_UNGOVERNED) as interpreter:

@@ -225,6 +225,22 @@ KEYWORDS = {
 }
 
 
+def quote_string(value: str, quote: str = '"') -> str:
+    """Render decoded values in the source grammar, including contract annotations."""
+    escapes = {"\n": r"\n", "\t": r"\t", "\0": r"\0", "\\": "\\\\", quote: "\\" + quote}
+    prefix = ""
+    parts: list[str] = []
+    for character in value:
+        if character in escapes:
+            parts.append(escapes[character])
+        elif character.isprintable():
+            parts.append(character)
+        else:
+            prefix = "@"
+            parts.append(r"\r" if character == "\r" else f"\\u{{{ord(character):X}}}")
+    return prefix + quote + "".join(parts) + quote
+
+
 @dataclass
 class Token:
     type: TokenType
@@ -234,6 +250,13 @@ class Token:
     # EOF retains lexical failures even when callers copy the token list.
     # Keep the original four positional constructor arguments unchanged.
     lexical_errors: tuple[Diagnostic, ...] = field(default=(), kw_only=True)
+    source_end: tuple[int, int] | None = field(
+        default=None, kw_only=True, compare=False
+    )
+
+    @property
+    def end(self) -> tuple[int, int]:
+        return self.source_end or (self.line, self.col + len(self.lexeme))
 
     def __repr__(self):
         return f"Token({self.type.name}, '{self.lexeme}', L{self.line}:{self.col})"

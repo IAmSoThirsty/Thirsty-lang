@@ -86,7 +86,7 @@ from utf.thirsty_lang.diagnostics import DiagnosticBundle
 from utf.thirsty_lang.effect_bounds import format_effects
 from utf.thirsty_lang.frontend import parse_source
 from utf.thirsty_lang.lexer import SourceLayout
-from utf.thirsty_lang.token import Token, TokenType
+from utf.thirsty_lang.token import Token, TokenType, quote_string
 
 INDENT = "    "
 
@@ -283,7 +283,8 @@ def format_stmt(node: Stmt, indent: int = 0) -> str:
 
     elif isinstance(node, ImportStmt):
         alias = f" as {node.alias}" if node.alias else ""
-        return f"{prefix}import '{node.module_path}'{alias}"
+        path = quote_string(node.module_path, "'")
+        return f"{prefix}import {path}{alias}"
 
     elif isinstance(node, ExprStmt):
         return f"{prefix}{_format_expression_at_statement_start(node.expr)}"
@@ -513,13 +514,7 @@ def format_expr(node: Expr, precedence: int = 0) -> str:
         return str(node.value)
 
     elif isinstance(node, StringLiteral):
-        escaped = (
-            node.value.replace("\\", "\\\\")
-            .replace('"', '\\"')
-            .replace("\n", "\\n")
-            .replace("\t", "\\t")
-        )
-        return f'"{escaped}"'
+        return quote_string(node.value)
 
     elif isinstance(node, BoolLiteral):
         return "true" if node.value else "false"

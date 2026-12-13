@@ -272,6 +272,26 @@ A list passed on its own stays a list. For example, `min([4, 2])` returns
 These builtins work in functions with an empty effect bound. Printing the
 result still requires permission to write to standard output.
 
+### Writing Unicode scalar values
+
+Use an @ immediately before a single or double quote to enter a character
+by its Unicode code point. The digits are hexadecimal. This example needs
+only permission to write to stdout.
+
+~~~thirsty
+drink drop = @"\u{1F4A7}"
+drink accent = @'\u{301}'
+pour length(drop)
+pour length("e" + accent)
+pour length(@"\u{E9}")
+~~~
+
+Both hosts print 1, 2 and 1. The last two strings have different code
+points even when they look alike. The lexer does not normalize them.
+A doubled backslash keeps the following escape literal. For example,
+`@"\\u{41}"` produces six characters, beginning with a backslash.
+Keep ordinary quotes when you want existing string escape behavior.
+
 ### Comparing strings
 
 Strings compare by Unicode code point, from left to right. The first
@@ -1420,10 +1440,15 @@ before the next source or the final projection.
 
 ~~~thirsty
 drink groups: Reservoir[Reservoir[Int]] = [[1, 2], [3, 4], [5, 6]]
-drink values: Reservoir[Int] = [value * 10 for group in groups thirsty group[0] > 1 for value in group thirsty value % 2 == 0]
+drink values: Reservoir[Int] = [
+    value * 10 for group in groups thirsty group[0] > 1
+    for value in group thirsty value % 2 == 0
+]
 pour values
 
-drink lookup: Dict[String, Int] = {prefix + label: 1 for prefix in ["a", "b"] for label in ["1", "2"]}
+drink lookup: Dict[String, Int] = {
+    prefix + label: 1 for prefix in ["a", "b"] for label in ["1", "2"]
+}
 for key in lookup { pour key }
 ~~~
 
@@ -2092,7 +2117,7 @@ A semicolon after a transfer keeps it separate from a following expression.
 
 ```thirsty
 drink mut copies = 0
-times "+٣" {
+times @"+\u{663}" {
     copies = copies + 1
 }
 pour copies
@@ -2908,7 +2933,9 @@ the containing object's path.
 ~~~thirsty
 import "thirst::json" as json
 
-drink schema = '{"type":"object","properties":{"name":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0}},"required":["name","count"],"additionalProperties":false}'
+drink schema = '{"type":"object","properties":{' +
+    '"name":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0}},' +
+    '"required":["name","count"],"additionalProperties":false}'
 drink input = json.parse_checked('{"name":"inventory","count":4}', schema)
 pour json.get(input, "count")
 ~~~
@@ -3047,7 +3074,7 @@ glass round_trip(message: String) -> String effects [] {
     return frames.decode(frame)
 }
 
-pour round_trip("water λ")
+pour round_trip(@"water \u{3BB}")
 ```
 
 With `import thirst::tscgb` and `write stdout` allowed, both hosts print
@@ -4068,7 +4095,7 @@ Import `thirst::casing` to convert text with an explicit Unicode casing profile.
 ```thirsty
 import "thirst::casing" as casing
 
-pour casing.lower("Iİ", "tr")
+pour casing.lower(@"I\u{130}", "tr")
 pour casing.upper("Straße", "und")
 ```
 
@@ -4097,8 +4124,10 @@ Indic conjuncts, and emoji joined with a zero-width joiner.
 
 ~~~thirsty
 import "thirst::grapheme" as grapheme
-drink total: Int = grapheme.count("é👩‍👩‍👧‍👦🇺🇸")
-drink parts: Reservoir[String] = grapheme.split("é👩‍👩‍👧‍👦🇺🇸")
+drink family = @"\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+drink sample = @"e\u{301}" + family + @"\u{1F1FA}\u{1F1F8}"
+drink total: Int = grapheme.count(sample)
+drink parts: Reservoir[String] = grapheme.split(sample)
 ~~~
 
 The example counts three clusters. Split returns the original spelling of
@@ -4234,7 +4263,9 @@ sorting and charges one more step before returning.
 
 ~~~thirsty
 import "thirst::decimal" as decimal
-drink readings: Reservoir[Decimal] = [decimal.parse("1.2"), decimal.parse("1.6"), decimal.parse("5")]
+drink readings: Reservoir[Decimal] = [
+    decimal.parse("1.2"), decimal.parse("1.6"), decimal.parse("5")
+]
 pour decimal.format(decimal.mean(readings, 2, "half_even"), 2, "half_even")
 pour decimal.format(decimal.median(readings, 2, "half_even"), 2, "half_even")
 ~~~
@@ -4363,7 +4394,7 @@ file target for each action.
 ```thirsty
 import "thirst::fs" as fs
 import "thirst::tscgb" as frames
-drink report = frames.encode("water λ")
+drink report = frames.encode(@"water \u{3BB}")
 fs.write_bytes_atomic("report.tscgb", report)
 pour frames.decode(fs.read_bytes("report.tscgb"))
 ```

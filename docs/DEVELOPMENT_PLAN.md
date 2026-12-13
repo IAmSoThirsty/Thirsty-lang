@@ -430,6 +430,13 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M3 and M4 share [Unicode scalar escapes](GENERAL_PURPOSE_LANGUAGE.md#writing-unicode-scalar-values)
+through the source lexer. The formatter, editor diagnostics and both hosts
+preserve exact decoded values, including governed effect targets. UTF 101
+uses portable source spelling for examples outside the PDF code font.
+This covers scalar literals. Grapheme operations remain explicit library
+calls and strings retain their original normalization.
+
 The [permission report](GENERAL_PURPOSE_LANGUAGE.md#permission-report) covers
 M5 and M7 with schema-checked input, ordered set comparison, dictionary
 updates and a policy restricted to two imports and console I/O. The reference

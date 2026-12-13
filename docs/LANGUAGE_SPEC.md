@@ -115,6 +115,24 @@ and portable enforcement remain open requirements in the development plan.
 | `:` | COLON | Type annotation |
 | `,` | COMMA | Separator |
 
+### Unicode scalar escapes
+
+An `@` immediately followed by a single or double quote introduces a
+strict string literal. Both hosts receive the same decoded `String`. Each
+`\u{H}` escape consumes one to six ASCII hexadecimal digits between braces
+and denotes one scalar from U+0000 through U+10FFFF, excluding U+D800
+through U+DFFF. Hexadecimal letters are case insensitive. Leading zeros
+count toward the six-digit limit. Escapes are decoded once, without
+normalization. `\n`, `\r`, `\t`, `\0`, `\\`, `\"` and `\'` are also valid.
+
+Unknown escapes and invalid scalar values report `E004` before execution
+or compilation. An unterminated string reports `E002`. Ordinary quoted
+strings retain their behavior, so `"\u{41}"` contains `u{41}` while
+`@"\u{41}"` contains `A`. The formatter may print the decoded characters
+when the resulting source has the same meaning. Imports, contracts and
+exact effect targets use the decoded value. Spelling a target with escapes
+does not grant permission to use it.
+
 ### Syntax Examples
 
 ```thirsty

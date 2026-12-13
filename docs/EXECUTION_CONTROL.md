@@ -135,7 +135,7 @@ Save this as `stdout-budget.thirsty`.
 
 ~~~thirsty
 pour "é"
-pour "💧"
+pour @"\u{1F4A7}"
 pour ""
 ~~~
 
