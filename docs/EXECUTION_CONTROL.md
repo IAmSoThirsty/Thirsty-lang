@@ -390,6 +390,13 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[Binary integer fields](GENERAL_PURPOSE_LANGUAGE.md#binary-integer-fields)
+spend a step per started block of 256 bytes after the argument types, order
+and width pass validation. Encoding checks the integer range next and
+reserves one result unit per output byte before allocating the field.
+A range error leaves the result allowance intact and retains any spent
+steps. Decoding spends steps without charging for the scalar result.
+
 [TSCG-B text frames](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames)
 charge one unit per encoded byte, including the 44 bytes of overhead.
 Encoding first checks scalar validity and the 65,535-byte payload limit.

@@ -4581,7 +4581,12 @@ drink temperature: Int = binary.decode_int(wire, "big", true)
 pour temperature
 ```
 
-Each conversion charges the current execution budget for every 256-byte block.
+Both hosts spend a step per started block of 256 bytes in either direction.
+After checking that the integer fits, `encode_int` reserves the entire field
+from the [shared sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
+An invalid field consumes no result units. Decoding returns an integer and
+costs no additional result units. With `--max-total-sequence-units 2` the
+example prints `-258`. At one unit it stops before creating the field.
 Import authorization covers access to the namespace. File reads, file writes,
 and stdout use their own policy authorizations.
 

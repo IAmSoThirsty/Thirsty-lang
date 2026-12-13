@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from utf.thirsty_lang.execution import checkpoint_execution
+from utf.thirsty_lang.execution import charge_sequence_result, checkpoint_execution
 
 MODULE = "thirst::binary"
 MAX_WIDTH = 4096
@@ -37,6 +37,7 @@ def encode_int(value: int, width: int, order: str, signed: bool) -> bytes:
     upper = 1 << (8 * width - int(signed))
     if not (-upper if signed else 0) <= value < upper:
         raise ValueError("Integer does not fit the requested binary field")
+    charge_sequence_result(width)
     encoded = value.to_bytes(width, byte_order, signed=signed)
     checkpoint_execution()
     return encoded

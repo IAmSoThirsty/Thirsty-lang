@@ -430,6 +430,11 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [binary integer fields](GENERAL_PURPOSE_LANGUAGE.md#binary-integer-fields)
+reserve encoded bytes on both hosts after validation. See
+`test_binary_result_budget.py` for exact allowances, failure order,
+shared spending across codecs and atomic publication.
+
 M4 [TSCG-B text frames](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames)
 share the sequence and step budgets across both hosts. The standalone codec
 retains its wire format and signatures. See `test_tscgb_result_budget.py`
