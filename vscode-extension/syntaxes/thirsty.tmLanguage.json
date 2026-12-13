@@ -280,8 +280,40 @@
         }
       ]
     },
+    "scalar-escapes": {
+      "patterns": [
+        {
+          "name": "constant.character.escape.thirsty",
+          "match": "\\\\(?:[ntr0\\\\'\"]|u\\{(?!0{0,2}[dD][89a-fA-F][0-9a-fA-F]{2}\\})(?:[0-9a-fA-F]{1,5}|0[0-9a-fA-F]{5}|10[0-9a-fA-F]{4})\\})"
+        },
+        {
+          "name": "invalid.illegal.escape.thirsty",
+          "match": "\\\\.?"
+        }
+      ]
+    },
     "strings": {
       "patterns": [
+        {
+          "name": "string.quoted.double.unicode.thirsty",
+          "begin": "@\"",
+          "end": "\"",
+          "patterns": [
+            {
+              "include": "#scalar-escapes"
+            }
+          ]
+        },
+        {
+          "name": "string.quoted.single.unicode.thirsty",
+          "begin": "@'",
+          "end": "'",
+          "patterns": [
+            {
+              "include": "#scalar-escapes"
+            }
+          ]
+        },
         {
           "name": "string.quoted.double.thirsty",
           "begin": "\"",

@@ -430,6 +430,41 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [binary integer fields](GENERAL_PURPOSE_LANGUAGE.md#binary-integer-fields)
+reserve encoded bytes on both hosts after validation. See
+`test_binary_result_budget.py` for exact allowances, failure order,
+shared spending across codecs and atomic publication.
+
+M4 [TSCG-B text frames](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames)
+share the sequence and step budgets across both hosts. The standalone codec
+retains its wire format and signatures. See `test_tscgb_result_budget.py`
+for input and checksum steps, verified text, exact limits and publication.
+
+M4 [JSON result costs](GENERAL_PURPOSE_LANGUAGE.md#json-result-costs)
+cover ordinary and schema-checked decoding, plus exact ASCII serialization
+on both hosts. The private broker enforces the remaining allowance.
+See `test_json_result_budget.py` for nested data, schema failure, exact
+limits and atomic publication after a successful policy decision.
+
+M4 [CSV result costs](GENERAL_PURPOSE_LANGUAGE.md#csv-result-costs)
+cover decoded tables and serialized records on both hosts. The broker
+checks the remaining allowance before sending the result to Node.
+See `test_csv_result_budget.py` for exact limits, recoverable input
+errors and the distinction between a budget stop and denied publication.
+
+M4 [Unicode result costs](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
+extend the run-wide sequence allowance to trimming, normalization, locale
+casing and grapheme splitting. Both hosts account for UTF-16 expansion
+and contraction. The private broker checks a bounded reply allowance and
+Node charges the actual returned units. See `test_unicode_result_budget.py`.
+
+M3 and M4 share [Unicode scalar escapes](GENERAL_PURPOSE_LANGUAGE.md#writing-unicode-scalar-values)
+through the source lexer. The formatter, editor diagnostics and both hosts
+preserve exact decoded values, including governed effect targets. UTF 101
+uses portable source spelling for examples outside the PDF code font.
+This covers scalar literals. Grapheme operations remain explicit library
+calls and strings retain their original normalization.
+
 The [permission report](GENERAL_PURPOSE_LANGUAGE.md#permission-report) covers
 M5 and M7 with schema-checked input, ordered set comparison, dictionary
 updates and a policy restricted to two imports and console I/O. The reference
@@ -558,6 +593,26 @@ run on the reference and governed Node hosts. Direct calls check arity and
 operand kinds. Selection keeps the first tied argument without converting
 it. Integer magnitude checks also apply to indirect calls to `abs`.
 See `tests/test_portable_extrema.py`.
+
+[Collection conversions](GENERAL_PURPOSE_LANGUAGE.md#converting-text-and-binary-data)
+share the total allowance across tuples, lists, Bytes and strict UTF-8
+on both hosts. Both account for the same traversal steps and distinguish
+UTF-8 byte counts from UTF-16 output sizes. See
+`tests/test_collection_conversion_budget.py`.
+
+[Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
+reserve their complete result before copying. The dictionary constructor
+charges each visited pair on both hosts. See
+`tests/test_dictionary_projection_budget.py`.
+
+[Combining collections](GENERAL_PURPOSE_LANGUAGE.md#combining-collections)
+charges both hosts for zip rows and cells, flattened leaves and first
+occurrences retained by `unique`. The operations share one cumulative
+allowance. See `tests/test_collection_combination_budget.py`.
+
+[Collection sums](GENERAL_PURPOSE_LANGUAGE.md#collection-sums) check every
+integer operand and running total on both ordinary hosts. Each visited item
+spends a step. See `tests/test_collection_sum_limits.py`.
 
 [Scalar string comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-strings)
 and string selection now meter the examined prefix on both ordinary hosts.

@@ -272,6 +272,26 @@ A list passed on its own stays a list. For example, `min([4, 2])` returns
 These builtins work in functions with an empty effect bound. Printing the
 result still requires permission to write to standard output.
 
+### Writing Unicode scalar values
+
+Use an @ immediately before a single or double quote to enter a character
+by its Unicode code point. The digits are hexadecimal. This example needs
+only permission to write to stdout.
+
+~~~thirsty
+drink drop = @"\u{1F4A7}"
+drink accent = @'\u{301}'
+pour length(drop)
+pour length("e" + accent)
+pour length(@"\u{E9}")
+~~~
+
+Both hosts print 1, 2 and 1. The last two strings have different code
+points even when they look alike. The lexer does not normalize them.
+A doubled backslash keeps the following escape literal. For example,
+`@"\\u{41}"` produces six characters, beginning with a backslash.
+Keep ordinary quotes when you want existing string escape behavior.
+
 ### Comparing strings
 
 Strings compare by Unicode code point, from left to right. The first
@@ -1030,6 +1050,24 @@ Replacing a key at capacity preserves its position. Adding another key
 raises a recoverable error. Use comprehensions to build lists and dictionaries.
 A generator declared with `glass*` produces values on demand with `yield`.
 
+### Collection sums
+
+~~~thirsty
+import "thirst::collections" as c
+drink payments = [9, 5, -2]
+pour c.sum(payments)
+pour c.sum(c.tuple([1, 2.5]))
+~~~
+
+The program prints `12` and `3.5`. Integer inputs preserve an exact
+integer sum. An empty input gives integer zero. The first float changes
+the running total to floating point, so input order can affect rounding.
+Use the decimal module for exact decimal sums.
+
+Each addition respects the [integer limit](EXECUTION_CONTROL.md#integer-arithmetic-limits).
+With a four-bit limit, `c.sum([9, 7, -1])` stops at 16 before reaching
+the last item. The final value alone cannot establish that a sum fits.
+
 ### Collection transforms
 
 ~~~thirsty
@@ -1128,6 +1166,73 @@ Both dictionaries and sets use the same key comparisons. A valid missing key
 returns `False`. A mutable or excessively nested key raises a recoverable
 error even when the collection is empty. A lookup leaves the collection and
 its iteration order unchanged.
+
+### Converting text and binary data
+
+A byte count, a character count and a text allocation can differ. This
+example decodes the four bytes of a wave symbol, encodes the character
+again, then copies its bytes into a tuple and a list.
+
+~~~thirsty
+import "thirst::collections" as c
+drink wave = c.decode_utf8([240, 159, 140, 138])
+drink packet = c.encode_utf8(wave)
+drink parts = c.tuple(packet)
+drink octets = c.to_list(parts)
+pour size(octets)
+pour length(wave)
+~~~
+
+The program prints `4` and `1`. The UTF-8 bytes, tuple and list each
+use four units. The decoded character uses two UTF-16 units. With
+`--max-total-sequence-units 14` both hosts finish. With 13 they stop
+before either output. Calling `c.bytes(octets)` would cost four more
+units. Use `decode_utf8` directly on a list of byte values when the
+intermediate Bytes value is unnecessary.
+
+Only integers from 0 to 255 are valid bytes. Decoding rejects malformed
+UTF-8 and preserves an initial byte order mark. Tuple and list conversion
+copies the outer sequence in iteration order and retains shared children.
+See [conversion limits](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
+
+### Dictionary snapshots
+
+Use `keys`, `values` and `items` when you need a list in dictionary
+insertion order. The lists keep their original order after the dictionary
+changes. A nested list still refers to the same child in either container.
+
+~~~thirsty
+import "thirst::collections" as c
+drink stock = {"tea": 3, "water": 5}
+drink pairs = c.items(stock)
+drink copy = c.dict(pairs)
+pour c.keys(copy)
+pour c.values(copy)
+~~~
+
+This prints `['tea', 'water']` and `[3, 5]`. For two entries, the items
+list and its two pairs cost six sequence units. The keys and values
+cost two more each. Reconstructing the dictionary spends a step per
+input pair and checks dictionary capacity. It creates no sequence result.
+A duplicate key stops construction with a recoverable error.
+
+### Combining collections
+
+To find every distinct identifier in two paired columns, zip the rows,
+flatten the pairs, then keep the first occurrence of each identifier.
+
+~~~thirsty
+import "thirst::collections" as c
+drink pairs = c.zip([1, 2, 9], [1, 3])
+drink identifiers = c.flatten(pairs)
+pour c.unique(identifiers)
+~~~
+
+This prints `[1, 2, 3]`. The shortest column ends after two rows, so
+`9` never enters the result. With `--max-total-sequence-units 13`, the
+rows use six slots (two rows and four cells), the flattened list uses
+four, and the three distinct identifiers use the rest. With twelve
+units, the host stops before printing. Empty results cost zero.
 
 ### Portable collection behavior
 
@@ -1335,10 +1440,15 @@ before the next source or the final projection.
 
 ~~~thirsty
 drink groups: Reservoir[Reservoir[Int]] = [[1, 2], [3, 4], [5, 6]]
-drink values: Reservoir[Int] = [value * 10 for group in groups thirsty group[0] > 1 for value in group thirsty value % 2 == 0]
+drink values: Reservoir[Int] = [
+    value * 10 for group in groups thirsty group[0] > 1
+    for value in group thirsty value % 2 == 0
+]
 pour values
 
-drink lookup: Dict[String, Int] = {prefix + label: 1 for prefix in ["a", "b"] for label in ["1", "2"]}
+drink lookup: Dict[String, Int] = {
+    prefix + label: 1 for prefix in ["a", "b"] for label in ["1", "2"]
+}
 for key in lookup { pour key }
 ~~~
 
@@ -2007,7 +2117,7 @@ A semicolon after a transfer keeps it separate from a following expression.
 
 ```thirsty
 drink mut copies = 0
-times "+٣" {
+times @"+\u{663}" {
     copies = copies + 1
 }
 pour copies
@@ -2823,7 +2933,9 @@ the containing object's path.
 ~~~thirsty
 import "thirst::json" as json
 
-drink schema = '{"type":"object","properties":{"name":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0}},"required":["name","count"],"additionalProperties":false}'
+drink schema = '{"type":"object","properties":{' +
+    '"name":{"type":"string","minLength":1},"count":{"type":"integer","minimum":0}},' +
+    '"required":["name","count"],"additionalProperties":false}'
 drink input = json.parse_checked('{"name":"inventory","count":4}', schema)
 pour json.get(input, "count")
 ~~~
@@ -2879,6 +2991,36 @@ limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate
 object keys, invalid Unicode scalars and non-finite numbers. Both hosts
 use the same validator under the existing `import thirst::json` permission.
 The operation can run inside `effects []`.
+
+### JSON result costs
+
+Parsing charges one slot for each array element and two slots for each
+object member, plus the UTF-16 length of every decoded string and key.
+The root has no enclosing slot. Empty arrays, empty objects, numbers,
+booleans and null used alone cost zero result units. Schema checking
+charges only the document that passed validation. A rejected document
+spends no result units.
+
+~~~thirsty
+import "thirst::json" as json
+drink cost_data = json.parse_checked('{"k":["a",2]}', '{"type":"object"}')
+pour json.stringify(cost_data)
+~~~
+
+Allow the JSON import and standard output. At
+`--max-total-sequence-units 21` this prints `{"k": ["a", 2]}`.
+Parsing costs six units for the key and value slots, two array elements
+and two characters. Serialization costs another fifteen, including the
+spaces and punctuation. Twenty units stop execution before output.
+A supplementary character takes two units when decoded and twelve in
+the ASCII JSON escape pair, plus the surrounding quotes when serialized.
+
+Both hosts enforce the portable limits on ordinary JSON input and output
+as well as schema-checked documents. Text is limited to 1 MiB, with
+100,000 value nodes, a maximum depth of 64 from root depth zero and
+4,300 decimal digits per integer. Invalid Unicode scalars are rejected.
+These bounds also apply to reference programs that previously used larger
+values. The HTTP module uses the same encoder for JSON request bodies.
 
 ### Portable CSV records
 
@@ -2948,6 +3090,27 @@ Both runs print `1` and publish `approved.csv` with the header and
 leaves any existing report intact. The CSV functions only process in-memory
 values. The file read and atomic publication require their own exact grants.
 
+### CSV result costs
+
+Each decoded row and field costs one sequence unit. The field contents
+cost their decoded length in UTF-16 units. Delimiters and surrounding
+quotes disappear during parsing. A doubled quote becomes one character.
+Serialization charges the exact UTF-16 length of the output, including
+commas, added quotes and CRLF. Both operations share the run's allowance.
+
+~~~thirsty
+import "thirst::csv" as csv
+drink cost_rows = csv.parse(@"a,\u{1F4A7}")
+pour size(csv.stringify(cost_rows))
+~~~
+
+With the CSV import and standard output allowed, this prints `5` at
+`--max-total-sequence-units 12`. Parsing uses six units for one row,
+two fields and three units of text. The five characters in the output
+use six more units because the water drop occupies two. At eleven units,
+execution stops before printing. An empty document costs zero. A blank
+line costs two units for the row and its empty field.
+
 ### Portable TSCG-B text frames
 
 Both the reference interpreter and governed Node host support `thirst::tscgb`.
@@ -2962,7 +3125,7 @@ glass round_trip(message: String) -> String effects [] {
     return frames.decode(frame)
 }
 
-pour round_trip("water λ")
+pour round_trip(@"water \u{3BB}")
 ```
 
 With `import thirst::tscgb` and `write stdout` allowed, both hosts print
@@ -2972,6 +3135,14 @@ list of integer octets. It verifies the exact length, header, CRC32 and
 SHA-256 before returning the UTF-8 text. Leading U+FEFF, whitespace and
 other valid Unicode scalars are preserved. A truncated frame, trailing
 bytes, invalid text or integrity failure raises a data error.
+
+The [shared sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+counts the complete frame and the decoded text separately. The example
+uses 52 bytes for the frame (44 fixed bytes plus eight UTF-8 bytes) and
+seven UTF-16 units for the text. With `--max-total-sequence-units 59`
+it prints `water λ`. At 58 units decoding stops before output.
+An empty text still produces a 44-byte frame. Decoding that frame
+costs zero result units. A rejected frame consumes no result units.
 
 CRC32 and SHA-256 detect corruption. Workflows requiring authenticity
 still need a separately verified signature.
@@ -3212,7 +3383,7 @@ for the units and the effect boundary.
 Governed Node accepts top-level imports of `thirst::json`,
 `thirst::collections`, `thirst::fs` and `thirst::env`. Each import requires
 an `import` grant for its exact namespace. JSON provides `parse`,
-`stringify`, `get` and `set`. Parsing and
+`parse_checked`, `stringify`, `get` and `set`. Parsing and
 rendering use the reference JSON codec through a private pipe and retain large
 integers, float identity and object key order. JSON text is limited to 1 MiB,
 with a value limit of 100,000 nodes and 64 levels of nesting. The private JSON
@@ -3976,6 +4147,29 @@ They refuse more than 30 consecutive nonstarters after the chosen
 decomposition to bound canonical reordering work.
 
 
+### Unicode result costs
+
+All three namespaces below share one sequence allowance. The example
+prints `2` with `--max-total-sequence-units 9`. With eight units both
+hosts stop before printing.
+
+~~~thirsty
+import "thirst::text" as t
+import "thirst::casing" as c
+import "thirst::grapheme" as g
+drink clean = t.trim(" ß ")
+drink label = t.normalize(c.upper(clean, "und"))
+pour size(g.split(label))
+~~~
+
+Trimming leaves one UTF-16 unit. Uppercasing produces `SS` and costs two.
+Normalization costs two more even though the characters stay the same.
+Splitting costs two list slots plus two text units. Use `g.count(label)`
+to count clusters without allocating a list or spending the four split
+units. A supplementary character takes two UTF-16 units even when it forms
+one cluster. The [execution limits](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+apply across functions and imports.
+
 ### Locale-aware Unicode casing
 
 Import `thirst::casing` to convert text with an explicit Unicode casing profile.
@@ -3983,7 +4177,7 @@ Import `thirst::casing` to convert text with an explicit Unicode casing profile.
 ```thirsty
 import "thirst::casing" as casing
 
-pour casing.lower("Iİ", "tr")
+pour casing.lower(@"I\u{130}", "tr")
 pour casing.upper("Straße", "und")
 ```
 
@@ -4012,8 +4206,10 @@ Indic conjuncts, and emoji joined with a zero-width joiner.
 
 ~~~thirsty
 import "thirst::grapheme" as grapheme
-drink total: Int = grapheme.count("é👩‍👩‍👧‍👦🇺🇸")
-drink parts: Reservoir[String] = grapheme.split("é👩‍👩‍👧‍👦🇺🇸")
+drink family = @"\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
+drink sample = @"e\u{301}" + family + @"\u{1F1FA}\u{1F1F8}"
+drink total: Int = grapheme.count(sample)
+drink parts: Reservoir[String] = grapheme.split(sample)
 ~~~
 
 The example counts three clusters. Split returns the original spelling of
@@ -4149,7 +4345,9 @@ sorting and charges one more step before returning.
 
 ~~~thirsty
 import "thirst::decimal" as decimal
-drink readings: Reservoir[Decimal] = [decimal.parse("1.2"), decimal.parse("1.6"), decimal.parse("5")]
+drink readings: Reservoir[Decimal] = [
+    decimal.parse("1.2"), decimal.parse("1.6"), decimal.parse("5")
+]
 pour decimal.format(decimal.mean(readings, 2, "half_even"), 2, "half_even")
 pour decimal.format(decimal.median(readings, 2, "half_even"), 2, "half_even")
 ~~~
@@ -4278,7 +4476,7 @@ file target for each action.
 ```thirsty
 import "thirst::fs" as fs
 import "thirst::tscgb" as frames
-drink report = frames.encode("water λ")
+drink report = frames.encode(@"water \u{3BB}")
 fs.write_bytes_atomic("report.tscgb", report)
 pour frames.decode(fs.read_bytes("report.tscgb"))
 ```
@@ -4383,7 +4581,12 @@ drink temperature: Int = binary.decode_int(wire, "big", true)
 pour temperature
 ```
 
-Each conversion charges the current execution budget for every 256-byte block.
+Both hosts spend a step per started block of 256 bytes in either direction.
+After checking that the integer fits, `encode_int` reserves the entire field
+from the [shared sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
+An invalid field consumes no result units. Decoding returns an integer and
+costs no additional result units. With `--max-total-sequence-units 2` the
+example prints `-258`. At one unit it stops before creating the field.
 Import authorization covers access to the namespace. File reads, file writes,
 and stdout use their own policy authorizations.
 

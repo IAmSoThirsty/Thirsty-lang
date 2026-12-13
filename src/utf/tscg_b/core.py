@@ -6,6 +6,7 @@ Binary frame format with magic bytes, CRC32, SHA-256, and stream decoding.
 import hashlib
 import struct
 import zlib
+from collections.abc import Callable
 from typing import Any
 
 from utf.tscg.core import ALL_SYMBOLS, OPCODE_TO_SYMBOL
@@ -83,6 +84,11 @@ def pack_text(text: str, flags: int = FLAG_NONE) -> bytes:
     - crc32: 4 bytes big-endian
     - sha256: 32 bytes
     """
+    return _pack_payload(_text_payload(text), flags)
+
+
+def _text_payload(text: str) -> bytes:
+    """Bound UTF-8 conversion before allocating a frame."""
     if not isinstance(text, str):
         raise TypeError("TSCG-B text must be a string")
     if len(text) > MAX_PAYLOAD_SIZE:
@@ -91,11 +97,11 @@ def pack_text(text: str, flags: int = FLAG_NONE) -> bytes:
     if len(text_bytes) > MAX_PAYLOAD_SIZE:
         raise ValueError("TSCG-B payload exceeds 65535 bytes")
 
-    # Build header
-    header = struct.pack("!4sBBH", MAGIC, VERSION, flags, len(text_bytes))
+    return text_bytes
 
-    # Payload is the raw text bytes
-    payload = text_bytes
+
+def _pack_payload(payload: bytes, flags: int) -> bytes:
+    header = struct.pack("!4sBBH", MAGIC, VERSION, flags, len(payload))
 
     # CRC32 of header + payload
     crc32_val = zlib.crc32(header + payload) & 0xFFFFFFFF
@@ -116,6 +122,12 @@ def unpack_frame(
     Returns dict with keys: magic, version, flags, payload_length, payload, crc32, sha256
     Raises ValueError on verification failure.
     """
+    return _unpack_frame(data, verify, exact_text, None)
+
+
+def _unpack_frame(
+    data: bytes, verify: bool, exact_text: bool, step: Callable[[], None] | None
+) -> dict[str, Any]:
     if len(data) < MIN_FRAME_SIZE:
         raise ValueError(
             f"Frame too short: {len(data)} bytes, minimum {MIN_FRAME_SIZE}"
@@ -153,7 +165,10 @@ def unpack_frame(
     stored_sha256 = data[sha256_start:sha256_end]
 
     if verify:
-        # Verify CRC32
+        # Only structurally complete frames reach the integrity scan.
+        if step is not None:
+            for _ in range(0, payload_end, 256):
+                step()
         computed_crc32 = zlib.crc32(data[:HEADER_SIZE] + payload) & 0xFFFFFFFF
         if computed_crc32 != stored_crc32:
             raise ValueError(
@@ -194,15 +209,30 @@ def encode_text(text: str) -> bytes:
 
 def decode_text(data: bytes | list[int]) -> str:
     """Verify exactly one unflagged UTF-8 text frame."""
+    return _decode_text(data, None)
+
+
+def _decode_text(data: bytes | list[int], step: Callable[[], None] | None) -> str:
+    """Share strict verification with the metered guest binding."""
     if type(data) not in (bytes, list):
         raise TypeError("TSCG-B frame must be bytes or a list of octets")
     if len(data) > MIN_FRAME_SIZE + MAX_PAYLOAD_SIZE:
         raise ValueError("TSCG-B text frame exceeds the maximum length")
     if isinstance(data, list):
-        if any(type(octet) is not int or not 0 <= octet <= 255 for octet in data):
-            raise ValueError("TSCG-B octets must be integers from 0 to 255")
-        data = bytes(data)
-    frame = unpack_frame(data, exact_text=True)
+        # Copy only checked octets, so the checksum covers the validated input.
+        snapshot = bytearray(len(data))
+        for index in range(len(snapshot)):
+            if step is not None and index % 256 == 0:
+                step()
+            octet = data[index]
+            if type(octet) is not int or not 0 <= octet <= 255:
+                raise ValueError("TSCG-B octets must be integers from 0 to 255")
+            snapshot[index] = octet
+        data = bytes(snapshot)
+    elif step is not None:
+        for _ in range(0, len(data), 256):
+            step()
+    frame = _unpack_frame(data, True, True, step)
     if frame["flags"] != FLAG_NONE:
         raise ValueError("TSCG-B text frames require zero flags")
     text: str = frame["text"]

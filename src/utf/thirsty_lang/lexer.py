@@ -4,6 +4,7 @@ Character-by-character tokenizer with source span tracking and error handling.
 """
 
 from dataclasses import dataclass, field
+from string import hexdigits
 from typing import TypeGuard
 
 from utf.thirsty_lang.diagnostics import Diagnostic, make_error
@@ -14,6 +15,9 @@ from utf.thirsty_lang.source_limits import (
     check_source_text,
 )
 from utf.thirsty_lang.token import KEYWORDS, Token, TokenType
+
+_ESCAPES = {"n": "\n", "t": "\t", "\\": "\\", '"': '"', "'": "'", "0": "\0"}
+_SCALAR_ESCAPES = {**_ESCAPES, "r": "\r"}
 
 
 def _identifier_start(character: str) -> bool:
@@ -118,15 +122,22 @@ class Lexer:
         self.col += 1
         return True
 
-    def _add_token(self, token_type: TokenType, lexeme: str | None = None):
+    def _add_token(
+        self,
+        token_type: TokenType,
+        lexeme: str | None = None,
+        *,
+        string_start: tuple[int, int] | None = None,
+    ) -> None:
         if len(self.tokens) == MAX_SOURCE_TOKENS:
             raise SourceLimitError(f"source exceeds {MAX_SOURCE_TOKENS} tokens")
         text = lexeme if lexeme is not None else self.source[self.start : self.current]
         if self.layout is not None:
             self.layout.token_offsets.append((self.start, self.current))
-        self.tokens.append(
-            Token(token_type, text, self.line, self.start - self.line_start + 1)
-        )
+        line, column = string_start or (self.line, self.start - self.line_start + 1)
+        # A string's decoded length cannot tell us where the closing quote was.
+        end = (self.line, self.current - self.line_start + 1) if string_start else None
+        self.tokens.append(Token(token_type, text, line, column, source_end=end))
 
     def _error(self, code: str, message: str):
         col = self.start - self.line_start + 1
@@ -174,6 +185,8 @@ class Lexer:
         handler = handlers.get(ch)
         if handler:
             handler()
+        elif ch == "@" and self._peek() in ('"', "'"):
+            self._string(self._advance(), scalar_escapes=True)
         elif ch.isdigit() or (ch == "0" and self._peek() in "xXbBoO"):
             self._number(ch)
         elif _identifier_start(ch):
@@ -328,37 +341,60 @@ class Lexer:
         text = self.source[self.start : self.current]
         self._add_token(TokenType.INT, text)
 
-    def _string(self, quote: str):
-        text_parts = []
-        while self._peek() != quote and not self._is_at_end():
-            if self._peek() == "\n":
-                self.line += 1
-                self.line_start = self.current + 1
-            if self._peek() == "\\":
-                self._advance()  # consume backslash
-                if self._is_at_end():
-                    break  # Report the incomplete string below, without indexing EOF.
-                esc = self._advance()
-                esc_map = {
-                    "n": "\n",
-                    "t": "\t",
-                    "\\": "\\",
-                    '"': '"',
-                    "'": "'",
-                    "0": "\0",
-                }
-                text_parts.append(esc_map.get(esc, esc))
+    def _scalar_escape(self) -> str | None:
+        """Read at most six ASCII hexadecimal digits after a backslash-u."""
+        if not self._match("{"):
+            return None
+        start = self.current
+        while self.current - start < 6 and self._peek() in hexdigits:
+            self._advance()
+        if self.current == start or not self._match("}"):
+            return None
+        value = int(self.source[start : self.current - 1], 16)
+        if value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+            return None
+        return chr(value)
+
+    def _string(self, quote: str, *, scalar_escapes: bool = False) -> None:
+        start = (self.line, self.start - self.line_start + 1)
+        text_parts: list[str] = []
+        while not self._is_at_end() and self._peek() != quote:
+            column = self.current - self.line_start + 1
+            ch = self._advance()
+            if ch != "\\":
+                if ch == "\n":
+                    self._handle_newline()
+                text_parts.append(ch)
+                continue
+            if self._is_at_end():
+                break
+            esc = self._advance()
+            if not scalar_escapes:
+                text_parts.append(_ESCAPES.get(esc, esc))
             else:
-                text_parts.append(self._advance())
+                decoded = (
+                    self._scalar_escape() if esc == "u" else _SCALAR_ESCAPES.get(esc)
+                )
+                if decoded is None:
+                    self.errors.append(
+                        make_error(
+                            "E004",
+                            span=(
+                                self.line,
+                                column,
+                                self.line,
+                                self.current - self.line_start + 1,
+                            ),
+                        )
+                    )
+                else:
+                    text_parts.append(decoded)
+            if esc == "\n":
+                self._handle_newline()
 
-        if self._is_at_end():
-            self._error("E002", "Unterminated string literal")
-            text = "".join(text_parts)
-        else:
-            self._advance()  # consume closing quote
-            text = "".join(text_parts)
-
-        self._add_token(TokenType.STRING, text)
+        if not self._match(quote):
+            self.errors.append(make_error("E002", span=(*start, *start)))
+        self._add_token(TokenType.STRING, "".join(text_parts), string_start=start)
 
     def get_errors(self) -> list[Diagnostic]:
         return self.errors

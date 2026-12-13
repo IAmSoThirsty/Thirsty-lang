@@ -8,8 +8,8 @@ from utf.thirsty_lang._grapheme_data import (
     GRAPHEME_BREAK,
     INDIC_CONJUNCT_BREAK,
 )
-from utf.thirsty_lang.execution import checkpoint_execution
-from utf.thirsty_lang.text_tools import MAX_PARTS, text_size
+from utf.thirsty_lang.execution import charge_sequence_result, checkpoint_execution
+from utf.thirsty_lang.text_tools import MAX_PARTS, text_size, utf16_units
 
 MODULE = "thirst::grapheme"
 SPLIT_OP = "grapheme-split"
@@ -109,11 +109,17 @@ def _ends(value: str) -> Iterator[int]:
 
 def split(value: str) -> list[str]:
     """Return the original text split into Unicode extended grapheme clusters."""
-    parts: list[str] = []
-    start = 0
+    ends: list[int] = []
     for end in _ends(value):
-        if len(parts) == MAX_PARTS:
+        if len(ends) == MAX_PARTS:
             raise ValueError("Text exceeds the grapheme part limit")
+        ends.append(end)
+    # Every scalar belongs to exactly one part. Check the complete result
+    # before creating any guest-visible strings, even for a single cluster.
+    charge_sequence_result(len(ends) + utf16_units(value))
+    start = 0
+    parts: list[str] = []
+    for end in ends:
         parts.append(value[start:end])
         start = end
     return parts

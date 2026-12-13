@@ -3,6 +3,7 @@ Thirsty-Lang Module System
 Import resolution, standard-library namespaces, and global builtins.
 """
 
+import codecs
 import json
 import operator
 import os
@@ -26,6 +27,7 @@ from utf.thirsty_lang import (
     grapheme_tools,
     https_stream,
     https_tools,
+    json_output,
     process_lifecycle,
     task_operations,
     text_tools,
@@ -43,7 +45,7 @@ from utf.thirsty_lang.file_lines import read_lines
 from utf.thirsty_lang.generator_cursor import managed_iteration
 from utf.thirsty_lang.governed_values import is_registered_enum_member
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
-from utf.thirsty_lang.json_schema import parse_checked_json
+from utf.thirsty_lang.json_schema import parse_checked_json, parse_json
 from utf.thirsty_lang.mutable_contracts import (
     check_dictionary_entry,
     check_dictionary_size,
@@ -571,7 +573,7 @@ def _make_json_module() -> dict:
     def reject_constant(value: str) -> object:
         raise ValueError(f"Invalid JSON constant: {value}")
 
-    def parse(s: str) -> object:
+    def decode(s: str) -> object:
         return json.loads(
             s,
             object_pairs_hook=_unique_json_object,
@@ -579,22 +581,14 @@ def _make_json_module() -> dict:
             parse_constant=reject_constant,
         )
 
+    def parse(s: str) -> object:
+        return parse_json(s, decode)
+
     def parse_checked(s: str, schema: str) -> object:
-        return parse_checked_json(s, schema, parse)
+        return parse_checked_json(s, schema, decode)
 
     def stringify(v: object) -> str:
-        def validate(value: object) -> None:
-            if isinstance(value, dict):
-                if any(not isinstance(key, str) for key in value):
-                    raise TypeError("JSON object keys must be strings")
-                for item in value.values():
-                    validate(item)
-            elif isinstance(value, (list, tuple)):
-                for item in value:
-                    validate(item)
-
-        validate(v)
-        return json.dumps(v, allow_nan=False)
+        return json_output.stringify(v)
 
     def get(d: dict, k: str, default=None) -> object:
         if type(k) is not str:
@@ -662,9 +656,12 @@ def _make_http_module() -> dict:
                 encoded = b""
             else:
                 stringify: Callable[[object], str] = _make_json_module()["stringify"]
-                encoded = stringify(data).encode("utf-8")
-                if len(encoded) > 1024 * 1024:
-                    raise ValueError("HTTP request body exceeds the 1 MiB limit")
+                try:
+                    encoded = stringify(data).encode("utf-8")
+                except json_output.JsonOutputTooLarge as error:
+                    raise ValueError(
+                        "HTTP request body exceeds the 1 MiB limit"
+                    ) from error
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=encoded, headers=headers, method=method)
         opener = urllib.request.build_opener(ExplicitRedirects())
@@ -1028,14 +1025,19 @@ class _OrderedSet:
         values=(),
         *,
         populate: Callable[[Callable[[Any], None]], None] | None = None,
+        reserve_result: bool = False,
     ):
         ordered: dict[Any, None] = {}
 
         def add(value: Any) -> None:
             checkpoint_execution(step=True)
             _hashable_guest(value)
-            if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS and value not in ordered:
+            if value in ordered:
+                return
+            if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS:
                 raise ValueError("Sequence resource limit exceeded")
+            if reserve_result:
+                charge_sequence_result(1)
             ordered[value] = None
 
         for value in values:
@@ -1067,22 +1069,27 @@ class _OrderedSet:
         return "set(" + repr(list(self.__values)) + ")"
 
 
-def _collection_snapshot(values: Any, *, reserve_result: bool = True) -> list[Any]:
-    """Fix traversal order, reserving fixed-size results before guest effects."""
+def _collection_items(values: Any, *, units_per_item: int = 1) -> Iterator[Any]:
+    """Reserve a fixed-size copy before its first visit, then meter each item."""
     size = len(values)
     if size > MAX_SEQUENCE_RESULT_UNITS:
         raise ValueError("Sequence resource limit exceeded")
-    if reserve_result:
-        charge_sequence_result(size)
-    snapshot: list[Any] = []
+    if units_per_item:
+        charge_sequence_result(size * units_per_item)
+    remaining = size
     for value in values:
         checkpoint_execution(step=True)
-        if len(snapshot) == size:
+        if not remaining:
             raise ValueError("Collection size changed while taking a snapshot")
-        snapshot.append(value)
-    if len(snapshot) != size:
+        remaining -= 1
+        yield value
+    if remaining:
         raise ValueError("Collection size changed while taking a snapshot")
-    return snapshot
+
+
+def _collection_snapshot(values: Any, *, units_per_item: int = 1) -> list[Any]:
+    """Fix traversal order before guest effects."""
+    return list(_collection_items(values, units_per_item=units_per_item))
 
 
 def _make_collections_module() -> dict:
@@ -1122,7 +1129,7 @@ def _make_collections_module() -> dict:
     def filter(fn: Callable[..., Any], values) -> list:
         callback(fn)
         result = []
-        for item in _collection_snapshot(sequence(values), reserve_result=False):
+        for item in _collection_snapshot(sequence(values), units_per_item=0):
             checkpoint_execution(step=True)
             if fn(item):
                 charge_sequence_result(1)
@@ -1132,7 +1139,7 @@ def _make_collections_module() -> dict:
     def reduce(fn: Callable[..., Any], values, init: object = no_initial) -> object:
         callback(fn)
         total = init
-        for item in _collection_snapshot(sequence(values), reserve_result=False):
+        for item in _collection_snapshot(sequence(values), units_per_item=0):
             if total is no_initial:
                 total = item
             else:
@@ -1152,7 +1159,7 @@ def _make_collections_module() -> dict:
         return stable_sort(_collection_snapshot(sequence(values)), reverse, key)
 
     def unique(values) -> list:
-        return list(_OrderedSet(sequence(values)))
+        return list(_OrderedSet(sequence(values), reserve_result=True))
 
     def flatten(values) -> list:
         # Bound visits as well as output: shared empty lists can expand exponentially.
@@ -1178,6 +1185,7 @@ def _make_collections_module() -> dict:
                 active.add(id(value))
                 stack.append((id(value), iter(value)))
             else:
+                charge_sequence_result(1)
                 result.append(value)
         return result
 
@@ -1188,6 +1196,8 @@ def _make_collections_module() -> dict:
         rows = min(len(items) for items in inputs)
         if rows > MAX_SEQUENCE_RESULT_UNITS // len(inputs):
             raise ValueError("Zip cell limit exceeded")
+        # Each row occupies one list slot and one tuple slot per input.
+        charge_sequence_result(rows * (1 + len(inputs)))
         cursors = [iter(items) for items in inputs]
         result = []
         for _ in range(rows):
@@ -1201,6 +1211,7 @@ def _make_collections_module() -> dict:
     def make_dict(pairs=()) -> dict:
         result: dict[Any, Any] = {}
         for pair in sequence(pairs):
+            checkpoint_execution(step=True)
             if not isinstance(pair, (list, tuple)) or len(pair) != 2:
                 raise ValueError("Dictionary entries must be key/value pairs")
             key, value = pair
@@ -1211,23 +1222,15 @@ def _make_collections_module() -> dict:
             result[key] = value
         return result
 
-    def snapshot(entries) -> list:
-        result: list[Any] = []
-        for entry in entries:
-            checkpoint_execution(step=True)
-            if len(result) >= MAX_SEQUENCE_RESULT_UNITS:
-                raise ValueError("Sequence resource limit exceeded")
-            result.append(entry)
-        return result
-
     def keys(value) -> list:
-        return snapshot(mapping(value))
+        return _collection_snapshot(mapping(value))
 
     def values(value) -> list:
-        return snapshot(mapping(value).values())
+        return _collection_snapshot(mapping(value).values())
 
     def items(value) -> list:
-        return snapshot(mapping(value).items())
+        # Each retained pair also owns two tuple slots.
+        return _collection_snapshot(mapping(value).items(), units_per_item=3)
 
     def has(value, key) -> bool:
         if type(value) is _OrderedSet:
@@ -1266,7 +1269,7 @@ def _make_collections_module() -> dict:
         return result
 
     def make_tuple(value=()) -> tuple:
-        return tuple(sequence(value))
+        return tuple(_collection_items(sequence(value)))
 
     def make_set(value=()) -> _OrderedSet:
         return _OrderedSet(sequence(value))
@@ -1293,22 +1296,57 @@ def _make_collections_module() -> dict:
         set_pair(left, right)
         return _OrderedSet(select_members(left, right, shared=False))
 
+    def checked_bytes(value, *, units_per_item: int) -> Iterator[int]:
+        for item in _collection_items(sequence(value), units_per_item=units_per_item):
+            if type(item) is not int or not 0 <= item <= 255:
+                raise ValueError("Bytes require integers from 0 to 255")
+            yield item
+
     def make_bytes(value=()) -> bytes:
-        items = sequence(value)
-        if any(type(item) is not int or not 0 <= item <= 255 for item in items):
-            raise ValueError("Bytes require integers from 0 to 255")
-        return bytes(items)
+        return bytes(checked_bytes(value, units_per_item=1))
 
     def encode_utf8(value: str) -> bytes:
         if not isinstance(value, str):
             raise TypeError("encode_utf8 requires a String")
+        size = 0
+        for index, point in enumerate(value):
+            checkpoint_execution(step=True)
+            code = ord(point)
+            if 0xD800 <= code <= 0xDFFF:
+                raise UnicodeEncodeError(
+                    "utf-8", value, index, index + 1, "surrogates not allowed"
+                )
+            size += 1 + (code >= 0x80) + (code >= 0x800) + (code >= 0x10000)
+            if size > MAX_SEQUENCE_RESULT_UNITS:
+                raise ValueError("Sequence resource limit exceeded")
+        charge_sequence_result(size)
+        # Match the Node host's per-byte copy cost before materializing the result.
+        for _ in range(size):
+            checkpoint_execution(step=True)
         return value.encode("utf-8")
 
     def decode_utf8(value) -> str:
-        return make_bytes(value).decode("utf-8", errors="strict")
+        # The input snapshot is private. Only returned text uses result units.
+        data = bytes(checked_bytes(value, units_per_item=0))
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+        units = 0
+        # Bound temporary text even when the caller has no allowance left.
+        for start in range(0, len(data), 4096):
+            stop = start + 4096
+            pending = len(decoder.getstate()[0])
+            try:
+                part = decoder.decode(data[start:stop], final=stop >= len(data))
+            except UnicodeDecodeError as exc:
+                offset = start - pending
+                raise UnicodeDecodeError(
+                    exc.encoding, data, offset + exc.start, offset + exc.end, exc.reason
+                ) from None
+            units += len(part.encode("utf-16-le")) // 2
+        charge_sequence_result(units)
+        return data.decode("utf-8", errors="strict")
 
     def to_list(value) -> list:
-        return list(sequence(value))
+        return _collection_snapshot(sequence(value))
 
     def kind(value: object) -> str:
         names = {
@@ -1340,11 +1378,14 @@ def _make_collections_module() -> dict:
     def sum(value) -> int | float:
         result: int | float = 0
         for item in sequence(value):
+            checkpoint_execution(step=True)
             if type(item) not in (int, float):
                 raise TypeError("sum requires finite Int or Float values")
             if type(item) is float and not math.isfinite(item):
                 raise ValueError("sum requires finite numbers")
+            check_integer_arithmetic(result, item)
             result += item
+            check_integer_arithmetic(result)
             if isinstance(result, float) and not math.isfinite(result):
                 raise ValueError("sum produced a non-finite result")
         return result
@@ -1878,9 +1919,24 @@ def dump_toml(data: dict) -> str:
 
 def _make_tscgb_module() -> dict:
     """thirst::tscgb — Verified, single-frame UTF-8 encoding and decoding."""
-    from utf.tscg_b.core import decode_text, encode_text
+    from utf.tscg_b import core
 
-    return {"encode": encode_text, "decode": decode_text}
+    def step() -> None:
+        checkpoint_execution(step=True)
+
+    def encode(text: str) -> bytes:
+        payload = core._text_payload(text)
+        _charge_scan(len(text))
+        charge_sequence_result(core.MIN_FRAME_SIZE + len(payload))
+        _charge_scan(core.HEADER_SIZE + len(payload))
+        return core._pack_payload(payload, core.FLAG_NONE)
+
+    def decode(data: bytes | list[int]) -> str:
+        text = core._decode_text(data, step)
+        charge_sequence_result(text_tools.utf16_units(text))
+        return text
+
+    return {"encode": encode, "decode": decode}
 
 
 def _make_toml_module() -> dict:

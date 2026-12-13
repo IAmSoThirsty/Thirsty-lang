@@ -1,5 +1,6 @@
 """Native dictionary capacity protects writes without blocking replacements."""
 
+import json
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from io import StringIO
@@ -7,7 +8,7 @@ from threading import Barrier
 
 import pytest
 
-from utf.thirsty_lang.module_system import STDLIB_MODULES
+from utf.thirsty_lang.module_system import STDLIB_MODULES, _unique_json_object
 from utf.thirsty_lang.mutable_contracts import (
     MAX_DICTIONARY_ENTRIES,
     checked_removal,
@@ -139,5 +140,13 @@ def test_reference_decoders_reject_oversized_tables(
         source = document.getvalue()
 
     parser = STDLIB_MODULES[namespace]()["parse"]
-    with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
-        parser(source)
+    if namespace == "thirst::json":
+        # The portable input ceiling binds before this many entries fit.
+        with pytest.raises(ValueError, match="byte limit"):
+            parser(source)
+        # Exercise the actual object hook independently of that earlier guard.
+        with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
+            json.loads(source, object_pairs_hook=_unique_json_object)
+    else:
+        with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
+            parser(source)

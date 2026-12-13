@@ -6,8 +6,7 @@ from utf.thirsty_lang.binary_codec import BYTES_PER_STEP, MAX_WIDTH, MODULE
 
 BINARY_RUNTIME = (
     f"\nconst __binaryMaxWidth = {MAX_WIDTH}n;\n"
-    f"const __binaryBytesPerStep = {BYTES_PER_STEP};\n"
-    + r"""
+    f"const __binaryBytesPerStep = {BYTES_PER_STEP};\n" + r"""
 function __binaryFormat(order, signed) {
   if (typeof order !== 'string' || typeof signed !== 'boolean') {
     throw new TypeError('Binary conversion requires a String byte order and Bool signedness');
@@ -37,6 +36,7 @@ function __binaryEncode(value, width, order, signed) {
   if (value < (signed ? -upper : 0n) || value >= upper) {
     throw new RangeError('Integer does not fit the requested binary field');
   }
+  __reserveSequenceUnits(length);
   const unsigned = value < 0n ? modulus + value : value;
   const octets = Buffer.from(unsigned.toString(16).padStart(2 * length, '0'), 'hex');
   if (order === 'little') octets.reverse();
@@ -53,8 +53,7 @@ function __binaryDecode(value, order, signed) {
   const unsigned = BigInt('0x' + octets.toString('hex'));
   return signed && octets[0] >= 128 ? unsigned - (1n << (8n * BigInt(length))) : unsigned;
 }
-"""
-    + f"\n__stdlib.set({json.dumps(MODULE)}, () => new Map([\n"
+""" + f"\n__stdlib.set({json.dumps(MODULE)}, () => new Map([\n"
     "  ['encode_int', __stdlibFunction(__binaryEncode, 4)],\n"
     "  ['decode_int', __stdlibFunction(__binaryDecode, 3)],\n"
     "]));\n"

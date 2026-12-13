@@ -115,6 +115,24 @@ and portable enforcement remain open requirements in the development plan.
 | `:` | COLON | Type annotation |
 | `,` | COMMA | Separator |
 
+### Unicode scalar escapes
+
+An `@` immediately followed by a single or double quote introduces a
+strict string literal. Both hosts receive the same decoded `String`. Each
+`\u{H}` escape consumes one to six ASCII hexadecimal digits between braces
+and denotes one scalar from U+0000 through U+10FFFF, excluding U+D800
+through U+DFFF. Hexadecimal letters are case insensitive. Leading zeros
+count toward the six-digit limit. Escapes are decoded once, without
+normalization. `\n`, `\r`, `\t`, `\0`, `\\`, `\"` and `\'` are also valid.
+
+Unknown escapes and invalid scalar values report `E004` before execution
+or compilation. An unterminated string reports `E002`. Ordinary quoted
+strings retain their behavior, so `"\u{41}"` contains `u{41}` while
+`@"\u{41}"` contains `A`. The formatter may print the decoded characters
+when the resulting source has the same meaning. Imports, contracts and
+exact effect targets use the decoded value. Spelling a target with escapes
+does not grant permission to use it.
+
 ### Syntax Examples
 
 ```thirsty
@@ -332,6 +350,37 @@ inspect a common prefix and stop at the first unequal pair or the end of
 either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
+
+In `thirst::collections`, `tuple`, `to_list` and `bytes` reserve one unit
+per element before copying a reservoir, tuple, byte sequence or ordered
+set. Each visited element spends one step. Empty conversions are free of
+result charges. Immutable input reuse still counts. Byte values must be
+integers in 0 through 255. A failed byte check leaves the reservation spent.
+
+`encode_utf8` counts UTF-8 output bytes. `decode_utf8` counts UTF-16 code
+units in the returned string. Both are strict and preserve U+FEFF. No
+implicit byte conversion is charged for the decoder's private input copy.
+An invalid encoding is recoverable. Exhaustion of the run's sequence
+allowance is terminal.
+
+The collection operations `keys`, `values` and `items` return shallow
+lists in dictionary insertion order. They reserve one, one and three
+sequence units per entry respectively before copying. An item is an
+immutable two-element tuple. Building a dictionary from pairs consumes
+one execution step per visited pair plus any nested key traversal.
+
+In `thirst::collections`, `zip` reserves one list slot per row and one
+tuple slot per cell before copying the shortest input length. With no
+inputs the result is empty. `flatten` charges one slot per emitted leaf,
+including repeat visits to shared branches. `unique` charges one slot per
+distinct member in first occurrence order. They share the cumulative
+sequence allowance. A later error does not refund previous charges.
+
+Collection sums in `thirst::collections` start with integer zero and
+add each element to the running total from left to right. Inputs may be
+reservoirs, tuples, byte sequences or ordered sets. Only finite `Int` and
+`Float` elements are accepted. A `Bool` or a non-finite result raises a
+recoverable error. Ordinary addition limits apply to every addition.
 
 Collection transforms in `thirst::collections` fix the callback input
 by taking a shallow snapshot of the reservoir, tuple, byte sequence or

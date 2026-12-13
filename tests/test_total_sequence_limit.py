@@ -39,7 +39,7 @@ def run_sequences(root, program, units, *, output="", stopped=False):
 
 
 def test_repetition_concatenation_and_combine_spend_one_allowance(tmp_path):
-    # 4 + 2 + 3 + 2 + 3 + 2 + 2 + 2 + 3 = 23 result units.
+    # Operators use 23 slots and the six single-item conversions use 6 more.
     program = """import "thirst::collections" as c
 drink x = "\U0001f4a7" * 2
 drink ys = 2 * [1]
@@ -53,8 +53,8 @@ drink combined = [1, 2] ^ [3]
 pour length(words)
 pour combined
 """
-    run_sequences(tmp_path, program, 23, output="2\n[1, 2, 3]\n")
-    run_sequences(tmp_path, program, 22, stopped=True)
+    run_sequences(tmp_path, program, 29, output="2\n[1, 2, 3]\n")
+    run_sequences(tmp_path, program, 28, stopped=True)
 
 
 @pytest.mark.parametrize(
@@ -64,10 +64,10 @@ pour combined
         ('3 * "\U0001f4a7"', 6),
         ("[1, 2] * 2", 4),
         ("[1] + [2]", 2),
-        ("c.tuple([1, 2]) * 2", 4),
-        ("2 * c.bytes([65, 66])", 4),
-        ("c.bytes([1]) + c.bytes([2])", 2),
-        ("c.tuple([1]) + c.tuple([2])", 2),
+        ("c.tuple([1, 2]) * 2", 6),
+        ("2 * c.bytes([65, 66])", 6),
+        ("c.bytes([1]) + c.bytes([2])", 4),
+        ("c.tuple([1]) + c.tuple([2])", 4),
         ("[1] ^ [2]", 2),
     ],
 )

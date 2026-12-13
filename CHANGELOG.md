@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.23] - 2026-12-12
+
+Development commits 211–220 after 0.9.1, ending at `f0f4acf9b7a66608ab2ee923395d61d0241d8c8e`. Local release tag `pypi-v0.9.23`.
+
+- Enforce ordinary integer and traversal limits in collection sums (`5943813e2c0f`)
+- Charge zip, flatten and unique results to the cumulative sequence limit on both hosts (`3a62dc8e4584`)
+- Bound dictionary projections and charge each visited constructor pair (`9a20878c591a`)
+- Bound sequence conversions and strict UTF-8 results on both governed hosts (`608c6e6b8dbc`)
+- Add strict Unicode scalar escapes and preserve executable manual examples (`5d6d070400f9`)
+- Enforce cumulative Unicode result limits across reference and Node hosts (`447daed61948`)
+- Enforce shared CSV result and execution limits on reference and Node hosts (`e81df3b093b9`)
+- Enforce shared JSON result budgets across reference and Node hosts (`7c871e94ee93`)
+- Meter TSCG-B frame bytes, decoded text and scan steps on both hosts (`a31bf288fa0c`)
+- Reserve fixed-width integer encodings against the shared byte allowance on both hosts (`f0f4acf9b7a6`)
+
 ## [0.9.22] - 2026-12-12
 
 Development commits 201–210 after 0.9.1, ending at `d42abe5043ec435d2fc90261ce2c4f9bc964b259`. Local release tag `pypi-v0.9.22`.

@@ -31,6 +31,7 @@ from build_thirsty_lang_utf_101 import (  # noqa: E402
     source_manifest,
     split_table_row,
     toc_story,
+    wrap_code,
 )
 from verify_thirsty_lang_utf_101 import validate_pdf  # noqa: E402
 
@@ -63,6 +64,24 @@ def test_inline_code_keeps_operators_and_markdown_literals_opaque():
         f"Use {mono}sequence * count</font> or <b>reverse with "
         f"{mono}count * sequence</font></b>. {mono}[x](/p) ~~ **</font>."
     )
+
+
+def test_thirsty_code_preserves_tokens_and_rejects_lossy_rendering():
+    example = 'pour @"\\u{1F4A7}"\n// café — unchanged'
+    assert wrap_code(example, language="thirsty") == example
+    assert wrap_code("x" * 100, language="THIRSTY") == "x" * 100
+    register_fonts()
+    renderer = MarkdownRenderer(make_styles())
+    for text, reason in [
+        ('pour "💧"', "U+1F4A7"),
+        ('pour "e\u0301"', "U+0301"),
+        ('pour "\u2028"', "U+2028"),
+        ('pour "' + "x" * 94 + '"', "exceeds 100"),
+    ]:
+        with pytest.raises(ValueError) as caught:
+            renderer.render_markdown("~~~thirsty\n" + text + "\n~~~", MANIFEST)
+        assert reason in str(caught.value)
+        assert f"{MANIFEST}:2:" in str(caught.value)
 
 
 def test_pdf_table_parser_preserves_pipe_operators_in_code_spans():
@@ -366,7 +385,7 @@ def test_adjacent_wide_tables_do_not_insert_a_blank_portrait_page(
 
 def test_manifest_is_complete_and_repository_confined():
     config = load_manifest(MANIFEST)
-    assert config.software_version == "0.9.22"
+    assert config.software_version == "0.9.23"
     assert len(config.documents) >= 14
     paths = {
         document.path.relative_to(ROOT).as_posix() for document in config.documents
@@ -495,7 +514,7 @@ def test_embedded_docs_report_the_package_version(tmp_path: Path):
         text=True,
     )
     generated = (output / "index.html").read_text(encoding="utf-8")
-    assert "v0.9.22" in generated
+    assert "v0.9.23" in generated
     assert "v1.0.0" not in generated
     assert "tarl-lsp" in generated
     assert "Documentation:" in completed.stdout

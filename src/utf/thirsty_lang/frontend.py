@@ -18,4 +18,5 @@ def parse_source(
     tokens = lexer.lex()
     parser = Parser(tokens)
     program = parser.parse()
-    return program, [*lexer.errors, *parser.errors], source, tokens
+    # The parser imports lexical diagnostics from the EOF token.
+    return program, parser.errors.copy(), source, tokens

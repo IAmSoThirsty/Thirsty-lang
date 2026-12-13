@@ -25,7 +25,13 @@ from utf.thirsty_lang.js_input import (
 from utf.thirsty_lang.js_path import PATH_MODULE, PATH_RUNTIME
 from utf.thirsty_lang.js_time import TIME_RUNTIME
 from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
-from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
+from utf.thirsty_lang.json_schema import (
+    JSON_INTEGER_DIGITS,
+    JSON_MAX_DEPTH,
+    JSON_MAX_NODES,
+    JSON_MAX_RESULT_UNITS,
+    JSON_TEXT_LIMIT,
+)
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
 from utf.thirsty_lang.sequences import (
     COLLECTION_KEY_BYTES_PER_STEP,
@@ -94,12 +100,12 @@ _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 
 def _json_value(value: object, *, encode: bool) -> object:
     """Translate exact JSON values without rounding integers or reordering maps."""
-    remaining = 100_000
+    remaining = JSON_MAX_NODES
 
     def visit(item: object, depth: int) -> object:
         nonlocal remaining
         remaining -= 1
-        if remaining < 0 or depth > 64:
+        if remaining < 0 or depth > JSON_MAX_DEPTH:
             raise ValueError("JSON value exceeds the Node depth or size limit")
         if item is None or type(item) in (bool, str):
             return item
@@ -155,6 +161,7 @@ def _json_value(value: object, *, encode: bool) -> object:
 
 
 GUEST_OPERATION_FAILED = 3
+SEQUENCE_STOP_STATUS = 78
 
 
 class GuestOperationError(ValueError):
@@ -200,7 +207,12 @@ def json_response(operation: str, value: object, schema: object = None) -> bytes
         except (ValueError, RecursionError) as error:
             raise GuestOperationError(str(error)) from error
     elif operation == "json-stringify":
-        text = codec["stringify"](_json_value(value, encode=False))
+        # Invalid wire tags are protocol failures. Invalid guest data is recoverable.
+        decoded = _json_value(value, encode=False)
+        try:
+            text = codec["stringify"](decoded)
+        except (ValueError, RecursionError) as error:
+            raise GuestOperationError(str(error)) from error
         if not isinstance(text, str):
             raise TypeError("Reference JSON codec returned a non-string result")
         if len(text.encode("utf-8")) > JSON_TEXT_LIMIT:
@@ -222,6 +234,9 @@ NODE_STDLIB = (
     TIME_RUNTIME
     + PATH_RUNTIME
     + f"const __textMaxBytes = {MAX_TEXT_BYTES}, __textMaxParts = {MAX_PARTS};\n"
+    + f"const __jsonMaxNodes = {JSON_MAX_NODES}, __jsonMaxDepth = {JSON_MAX_DEPTH};\n"
+    + f"const __jsonMaxResultUnits = {JSON_MAX_RESULT_UNITS};\n"
+    + f"const __jsonContentLimit = {JSON_TEXT_LIMIT};\n"
     + f"const __keyBytesPerStep = {COLLECTION_KEY_BYTES_PER_STEP};\n"
     + f"const __keyDepth = {MAX_COLLECTION_KEY_DEPTH}, __keyNodes = {MAX_COLLECTION_KEY_NODES};\n"
     + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
@@ -327,15 +342,26 @@ function __encodeUtf8(value) {
     size += Buffer.byteLength(point, 'utf8');
     if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
   }
+  __reserveSequenceUnits(size);
   return __immutable('bytes', __copySequence(Buffer.from(value, 'utf8'), 'encode_utf8', BigInt));
 }
 function __decodeUtf8(value) {
-  const input = Buffer.from(__copySequence(__sequence(value), 'decode_utf8', item => Number(__checkedByte(item))));
-  const text = input.toString('utf8');
-  // Decoding must not silently substitute replacement characters. Comparing
-  // with a re-encode also preserves a leading byte order mark.
-  if (!input.equals(Buffer.from(text, 'utf8'))) throw new TypeError('Invalid UTF-8 bytes');
-  return text;
+  const input = Buffer.from(__collectionSnapshot(value, false, item => Number(__checkedByte(item))));
+  // Validate across chunk boundaries and count UTF-16 units without retaining
+  // the entire string. A leading byte order mark is data on both hosts.
+  const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+  let units = 0;
+  try {
+    for (let start = 0; start < input.length; start += 4096) {
+      const end = start + 4096;
+      units += decoder.decode(input.subarray(start, end), {stream: end < input.length}).length;
+    }
+  } catch (error) {
+    if (error.code !== 'ERR_ENCODING_INVALID_ENCODED_DATA') throw error;
+    throw new TypeError('Invalid UTF-8 bytes');
+  }
+  __reserveSequenceUnits(units);
+  return input.toString('utf8');
 }
 // Use one identity table for both operands of an operation. Only integer IDs
 // enter a composite signature, so strings cannot impersonate a tuple or set.
@@ -561,7 +587,7 @@ function __transform(fn, values, collect, reserveResult = true) {
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
-function __collectionSnapshot(values, reserveResult = true) {
+function __collectionSnapshot(values, reserveResult = true, transform = null) {
   const input = __sequence(values);
   const size = input.size ?? input.length;
   if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
@@ -570,7 +596,7 @@ function __collectionSnapshot(values, reserveResult = true) {
   for (const value of input) {
     __step('collection snapshot');
     if (snapshot.length === size) throw new RangeError('Collection size changed while taking a snapshot');
-    snapshot.push(value);
+    snapshot.push(transform === null ? value : transform(value));
   }
   if (snapshot.length !== size) throw new RangeError('Collection size changed while taking a snapshot');
   return snapshot;
@@ -638,7 +664,10 @@ function __flatten(values) {
       if (active.has(nested)) throw new TypeError('Cannot flatten a cyclic sequence');
       active.add(nested);
       stack.push([nested, nested[Symbol.iterator]()]);
-    } else result.push(value);
+    } else {
+      __reserveSequenceUnits(1);
+      result.push(value);
+    }
   }
   return result;
 }
@@ -648,6 +677,7 @@ function __zip(...values) {
   let rows = Infinity;
   for (const items of inputs) rows = Math.min(rows, items.size ?? items.length);
   if (rows > Math.floor(__sequenceLimit / inputs.length)) throw new RangeError('Zip cell limit exceeded');
+  __reserveSequenceUnits(rows * (1 + inputs.length));
   const cursors = inputs.map(items => items[Symbol.iterator]());
   const result = [];
   for (let index = 0; index < rows; index++) {
@@ -660,13 +690,14 @@ function __zip(...values) {
   }
   return result;
 }
-function __distinct(values, loc, keyOf = __collectionKeys()) {
+function __distinct(values, loc, keyOf, reserveResult = false) {
   const first = new Map();
   for (const item of values) {
     __step(loc);
     const key = keyOf(item);
     if (first.has(key)) continue;
     if (first.size >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+    if (reserveResult) __reserveSequenceUnits(1);
     first.set(key, item);
   }
   return first;
@@ -711,17 +742,24 @@ function __mergeMaps(source, additions, overwrite) {
   }
   return result;
 }
+function __dictionarySnapshot(value, kind) {
+  const data = __mapping(value);
+  if (data.size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+  __reserveSequenceUnits(data.size * (kind === 'items' ? 3 : 1));
+  if (kind === 'items') return __copySequence(data, kind, pair => __immutable('tuple', pair));
+  return __copySequence(kind === 'keys' ? data.keys() : data.values(), kind);
+}
 function __collections() {
   return new Map([
     ['kind', __stdlibFunction(__kind, 1)],
-    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __copySequence(__sequence(values), 'tuple')), 0, 1)],
-    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __copySequence(__sequence(values), 'bytes', __checkedByte)), 0, 1)],
+    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __collectionSnapshot(values)), 0, 1)],
+    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __collectionSnapshot(values, true, __checkedByte)), 0, 1)],
     ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
     ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
-    ['to_list', __stdlibFunction(values => __copySequence(__sequence(values), 'to_list'), 1)],
-    ['keys', __stdlibFunction(value => __copySequence(__mapping(value).keys(), 'keys'), 1)],
-    ['values', __stdlibFunction(value => __copySequence(__mapping(value).values(), 'values'), 1)],
-    ['items', __stdlibFunction(value => __copySequence(__mapping(value), 'items', pair => __immutable('tuple', pair)), 1)],
+    ['to_list', __stdlibFunction(values => __collectionSnapshot(values), 1)],
+    ['keys', __stdlibFunction(value => __dictionarySnapshot(value, 'keys'), 1)],
+    ['values', __stdlibFunction(value => __dictionarySnapshot(value, 'values'), 1)],
+    ['items', __stdlibFunction(value => __dictionarySnapshot(value, 'items'), 1)],
     ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
     ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
     ['has', __stdlibFunction(__collectionHas, 2)],
@@ -742,7 +780,7 @@ function __collections() {
     ['set', __stdlibFunction((values = []) => __makeSet(__sequence(values), 'set'), 0, 1)],
     ['flatten', __stdlibFunction(__flatten, 1)],
     ['zip', __stdlibFunction(__zip, 0, Infinity)],
-    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique').values()), 1)],
+    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique', __collectionKeys(), true).values()), 1)],
     ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
     ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],
     ['set_difference', __stdlibFunction((left, right) => __setOperation(left, right, 'difference'), 2)],
@@ -800,21 +838,33 @@ function __collections() {
   ]);
 }
 function __encodeJson(value) {
-  let remaining = 100000;
+  let remaining = __jsonMaxNodes, contentLeft = __jsonContentLimit;
   let wire = __jsonWireLimit;
   const active = new Set();
   function reserve(bytes) {
     wire -= bytes;
     if (wire < 0) throw new RangeError('JSON request exceeds the Node transport limit');
   }
+  function content(length) {
+    contentLeft -= length;
+    if (contentLeft < 0) throw new RangeError('JSON text exceeds the 1 MiB limit');
+  }
   function text(value) {
     if (typeof value !== 'string') throw new TypeError('JSON object keys must be strings');
+    content(value.length);
     // One UTF-16 unit can become a six-byte JSON escape. Reserve before encoding it.
     reserve(6 * value.length + 2);
+    let scanned = 0;
+    for (const char of value) {
+      if ((scanned++ & 255) === 0) __step('JSON text');
+      const code = char.codePointAt(0);
+      if (code >= 0xd800 && code <= 0xdfff) throw new TypeError('JSON contains an invalid Unicode scalar');
+    }
     return value;
   }
   function visit(item, depth) {
-    if (--remaining < 0 || depth > 64) throw new RangeError('JSON value exceeds the Node depth or size limit');
+    if (--remaining < 0 || depth > __jsonMaxDepth) throw new RangeError('JSON value exceeds the Node depth or size limit');
+    __step('JSON value');
     reserve(32);  // Tag, delimiters, and separators for this value.
     if (item === null || typeof item === 'boolean') return item;
     if (typeof item === 'string') return text(item);
@@ -822,10 +872,15 @@ function __encodeJson(value) {
       if (item <= -__jsonIntegerLimit || item >= __jsonIntegerLimit) {
         throw new RangeError('JSON integer exceeds the Node digit limit');
       }
-      return ['int', text(String(item))];
+      const digits = String(item);
+      content(digits.length);
+      reserve(digits.length + 2);
+      return ['int', digits];
     }
     if (typeof item === 'number' && Number.isFinite(item)) {
-      return ['float', text(Object.is(item, -0) ? '-0' : String(item))];
+      const number = Object.is(item, -0) ? '-0' : String(item);
+      reserve(number.length + 2);
+      return ['float', number];
     }
     const tuple = __immutableSequences.get(item);
     const items = tuple?.kind === 'tuple' ? tuple.items : item;
@@ -867,20 +922,63 @@ function __decodeJson(value) {
   }
   throw new Error('Invalid JSON reply');
 }
+function __jsonInput(value) {
+  // Match the reference decoder's preflight before charging any scan steps.
+  if (typeof value !== 'string') throw new TypeError('Expected a String');
+  __checkTextSize(value.length);
+  if (/[\ud800-\udfff]/u.test(value)) throw new TypeError('Text contains an invalid Unicode scalar');
+  __checkTextSize(Buffer.byteLength(value, 'utf8'));
+  __textSize(value);
+}
+function __jsonDocument(value) {
+  // Account from the actual decoded reply, outside the broker's protocol catch.
+  let units = 0, nodes = 0;
+  function visit(item, depth) {
+    if (++nodes > __jsonMaxNodes || depth > __jsonMaxDepth) __failTerminal('Invalid JSON document reply');
+    if (typeof item === 'string') {
+      if (/[\ud800-\udfff]/u.test(item)) __failTerminal('Invalid JSON text reply');
+      units += item.length;
+    } else if (Array.isArray(item)) {
+      units += item.length;
+      for (const member of item) visit(member, depth + 1);
+    } else if (item instanceof Map) {
+      units += item.size * 2;
+      for (const [key, member] of item) {
+        if (/[\ud800-\udfff]/u.test(key)) __failTerminal('Invalid JSON key reply');
+        units += key.length;
+        visit(member, depth + 1);
+      }
+    }
+  }
+  visit(value, 0);
+  if (units > __jsonMaxResultUnits) __failTerminal('Oversize JSON document reply');
+  __reserveSequenceUnits(units);
+  for (let i = 0; i < nodes; i++) __step('JSON value');
+  return value;
+}
 function __json() {
   return new Map([
     ['parse', __stdlibFunction(value => {
-      if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > __jsonTextLimit) {
-        throw new TypeError('JSON parse requires text of at most 1 MiB');
-      }
-      return __broker('json-parse', {value});
+      __jsonInput(value);
+      return __jsonDocument(__broker('json-parse', {
+        value, result_units: __resultUnitLimit(__jsonMaxResultUnits)
+      }));
     }, 1)],
     ['parse_checked', __stdlibFunction((value, schema) => {
-      __textSize(value);
-      __textSize(schema);
-      return __broker('json-parse-checked', {value, schema});
+      __jsonInput(value);
+      __jsonInput(schema);
+      return __jsonDocument(__broker('json-parse-checked', {
+        value, schema, result_units: __resultUnitLimit(__jsonMaxResultUnits)
+      }));
     }, 2)],
-    ['stringify', __stdlibFunction(value => __broker('json-stringify', {value: __encodeJson(value)}), 1)],
+    ['stringify', __stdlibFunction(value => {
+      const text = __broker('json-stringify', {
+        value: __encodeJson(value), result_units: __resultUnitLimit(__jsonMaxResultUnits)
+      });
+      if (text.length > __jsonTextLimit || /[^\x20-\x7e]/.test(text)) __failTerminal('Invalid JSON output reply');
+      __reserveSequenceUnits(text.length);
+      return text;
+    }, 1)],
     ['get', __stdlibFunction((value, key, fallback = null) => {
       const mapping = __mapping(value);
       __stringKey(key, 'json.get');
@@ -1074,7 +1172,15 @@ function __trimText(value) {
   let start = 0, end = value.length;
   while (start < end && __textWhitespace.has(value[start])) start++;
   while (end > start && __textWhitespace.has(value[end - 1])) end--;
+  __reserveSequenceUnits(end - start);
   return value.slice(start, end);
+}
+function __resultUnitLimit(cap) {
+  // Clamp to the operation's maximum before converting the 64-bit budget.
+  return __sequenceUnitsLeft < BigInt(cap) ? Number(__sequenceUnitsLeft) : cap;
+}
+function __unicodeResultLimit() {
+  return __resultUnitLimit(__textMaxBytes + __textMaxParts);
 }
 function __textModule() {
   return new Map([
@@ -1104,8 +1210,9 @@ function __textModule() {
       if (!__normalizationForms.includes(form)) {
         throw new TypeError('Expected a Unicode normalization form (NFC, NFD, NFKC, NFKD)');
       }
-      const normalized = __broker('normalize-text', {value, form});
+      const normalized = __broker('normalize-text', {value, form, result_units: __unicodeResultLimit()});
       __textSize(normalized);
+      __reserveSequenceUnits(normalized.length);
       return normalized;
     }, 1, 2)],
   ]);

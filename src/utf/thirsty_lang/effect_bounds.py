@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
+
+from utf.thirsty_lang.token import quote_string
 
 Effect = tuple[str, str]
 EffectBound = frozenset[Effect]
@@ -53,9 +54,6 @@ def format_effects(entries: Iterable[Effect] | None) -> str:
         return ""
     return (
         " effects ["
-        + ", ".join(
-            f"{action} {json.dumps(target, ensure_ascii=False)}"
-            for action, target in entries
-        )
+        + ", ".join(f"{action} {quote_string(target)}" for action, target in entries)
         + "]"
     )

@@ -4,7 +4,6 @@ Produces an AST Program from a list of Tokens. Supports error recovery
 and "did you mean?" suggestions within edit distance 3.
 """
 
-import json
 from collections.abc import Callable
 from functools import wraps
 from typing import Concatenate, ParamSpec, TypeVar
@@ -93,7 +92,7 @@ from utf.thirsty_lang.source_limits import (
     SourceLimitError,
     check_ast_bounds,
 )
-from utf.thirsty_lang.token import KEYWORDS, Token, TokenType
+from utf.thirsty_lang.token import KEYWORDS, Token, TokenType, quote_string
 
 
 def _edit_distance(s1: str, s2: str) -> int:
@@ -247,25 +246,20 @@ class Parser:
 
     def _current_span(self) -> tuple:
         t = self._peek()
-        return (t.line, t.col, t.line, t.col + len(t.lexeme))
+        return (t.line, t.col, *t.end)
 
     def _span_range(self) -> tuple:
         if len(self.tokens) > 1:
             first = self.tokens[0]
             last = self.tokens[-1]
-            return (first.line, first.col, last.line, last.col + len(last.lexeme))
+            return (first.line, first.col, *last.end)
         return (1, 1, 1, 1)
 
     def _span(self, start_token: Token | None = None) -> tuple:
         if start_token is None:
             start_token = self.tokens[0]
         end_token = self._previous()
-        return (
-            start_token.line,
-            start_token.col,
-            end_token.line,
-            end_token.col + len(end_token.lexeme),
-        )
+        return (start_token.line, start_token.col, *end_token.end)
 
     def _synchronize(self):
         """Skip tokens until a statement boundary is found (error recovery)."""
@@ -761,7 +755,7 @@ class Parser:
         parts = []
         for token in self.tokens[start:end]:
             if token.type == TokenType.STRING:
-                parts.append(json.dumps(token.lexeme))
+                parts.append(quote_string(token.lexeme))
             else:
                 parts.append(token.lexeme)
         return " ".join(parts)

@@ -135,7 +135,7 @@ Save this as `stdout-budget.thirsty`.
 
 ~~~thirsty
 pour "é"
-pour "💧"
+pour @"\u{1F4A7}"
 pour ""
 ~~~
 
@@ -292,6 +292,12 @@ the same limit. The check also applies when a program calls an alias of
 arithmetic. Each candidate after the first consumes one comparison step
 in addition to argument evaluation and any work charged by the comparison.
 
+[Collection sums](GENERAL_PURPOSE_LANGUAGE.md#collection-sums) spend one
+step per visited item. Each addition checks both integer operands and the
+integer running total, including intermediate values that would later
+cancel. After a floating-point input, each subsequent integer operand
+still has to fit. The scalar result costs no sequence units.
+
 This ceiling covers native integer arithmetic. Source acquisition, sequence
 sizes, and governed value projection have their own limits. Rebuild ordinary
 governed JavaScript artifacts with the compiler used by the launcher and
@@ -383,6 +389,107 @@ slicing, collection `sort`, builtin `split` and the text module's `split`,
 If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
+
+[Binary integer fields](GENERAL_PURPOSE_LANGUAGE.md#binary-integer-fields)
+spend a step per started block of 256 bytes after the argument types, order
+and width pass validation. Encoding checks the integer range next and
+reserves one result unit per output byte before allocating the field.
+A range error leaves the result allowance intact and retains any spent
+steps. Decoding spends steps without charging for the scalar result.
+
+[TSCG-B text frames](GENERAL_PURPOSE_LANGUAGE.md#portable-tscg-b-text-frames)
+charge one unit per encoded byte, including the 44 bytes of overhead.
+Encoding first checks scalar validity and the 65,535-byte payload limit.
+It then spends a step per started block of 256 input code points and
+reserves the full frame before the checksum scan. Decoding spends a step
+per started block of 256 input octets inspected. Both operations spend
+another step per started block of 256 header and payload bytes for CRC32.
+On decode, only an exact, structurally valid frame reaches that scan.
+The host charges the decoded UTF-16 units only after both integrity checks,
+strict UTF-8 decoding and the zero-flags check. A malformed frame leaves
+the result allowance intact. Steps already spent remain spent.
+
+[JSON decoding](GENERAL_PURPOSE_LANGUAGE.md#json-result-costs) charges
+array elements, object key and value slots and decoded UTF-16 text.
+Each input must contain valid Unicode scalars and fit in 1 MiB of UTF-8
+before its scan spends a step per started block of 256 code points.
+Checked decoding scans the document first. A rejected schema cannot
+restore the steps already spent on that document. The bounded decoder validates the complete document
+before reserving the result. It then spends a step per returned value
+node, including the root. The schema has its own validation work limit.
+Malformed input and schema failures leave prior result charges intact.
+
+JSON serialization spends one step per value visited and one per started
+block of 256 code points in each input string or key. Repeated references
+are counted separately and cycles are rejected. During traversal, both
+hosts bound the combined UTF-16 units of strings and keys plus the ASCII
+lengths of integers to 1,048,576. This lower bound limits input work.
+After traversal, the encoder checks the full escaped size and reserves
+the exact result before rendering. A step stop during traversal takes
+precedence over a later escaped-size error. The Node
+broker checks the remaining result allowance before sending a reply.
+The Node host charges the actual result against its own running total.
+
+[CSV parsing](GENERAL_PURPOSE_LANGUAGE.md#csv-result-costs) reserves row
+and field slots plus decoded UTF-16 units before building the table.
+Serialization reserves the UTF-16 length of the escaped document before
+joining it. Malformed data and CSV format limits remain catchable and
+spend no result units. Both hosts charge one step per started block of
+256 input code points in the document or separately in each field for
+serialization. Each row and field costs one additional step as it is
+built on parse or visited on serialization. The Node broker checks the
+remaining result allowance before encoding a reply.
+
+[Unicode transformations](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
+spend the UTF-16 length of their output. This includes `text.trim`,
+`text.normalize`, `casing.upper` and `casing.lower`. A grapheme split
+spends the original text length in UTF-16 units plus one slot per cluster.
+A grapheme count returns an integer and spends no sequence units. Invalid
+forms, profiles and individual size violations remain ordinary errors
+without a result charge.
+
+Each operation spends a step per started block of 256 input code points.
+Casing validates the locale before scanning the input. Lowercase mapping
+includes a second input pass for context. Normalization and casing reserve
+the validated result before charging a step per started block of 256
+output code points. If both allowances run out at that point, the
+sequence limit takes precedence.
+Normalization uses the host Unicode library to compute the complete
+normalized value before measuring it. The broker checks the remaining
+allowance before serializing a result. Node independently charges the
+validated reply against the running total. A short allowance stops the
+run without publishing the result, even inside a `spillage` block.
+
+[Collection conversions](GENERAL_PURPOSE_LANGUAGE.md#converting-text-and-binary-data)
+share the allowance. After checking the input kind and individual size,
+`tuple`, `to_list` and `bytes` reserve one unit per element before visiting
+the input. Each visit spends one step. If `bytes` encounters an invalid
+element, the reservation stays spent. Use a fresh top-level run to reset
+the allowance.
+
+UTF-8 encoding spends one step per input code point, reserves the exact
+byte count and spends one step per output byte. Decoding spends one step
+per input byte. It validates the encoding in bounded chunks and reserves
+the resulting UTF-16 units before creating the full string. Malformed
+input to either codec spends no result units. The individual ceiling is
+1,000,000 bytes for encoded output or decoder input. A supplementary
+character uses four bytes in UTF-8 and two result units when decoded.
+
+[Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
+reserve one slot per key or value for `keys` and `values`. For `items`
+each entry needs three slots, one in the result list and two in the
+key/value tuple. Reservation precedes traversal. A snapshot spends one
+step per entry. The `dict` constructor spends one step for every pair it
+visits, even a malformed pair, in addition to key traversal costs.
+
+[Combining collections](GENERAL_PURPOSE_LANGUAGE.md#combining-collections)
+also spends this allowance. After checking all inputs and the cell limit,
+`zip` reserves the row count times the number of inputs plus one slot per
+row. That covers both the list and each row tuple. `flatten` charges each
+leaf just before appending it. `unique` charges each distinct member
+before retaining its first occurrence. Neither empty branches nor
+duplicate members spend result slots. Traversal still consumes steps.
+Recoverable errors such as cycles leave earlier charges spent.
 
 [Collection transforms](GENERAL_PURPOSE_LANGUAGE.md#collection-transforms)
 use the same allowance. Both `map` and `group_by` reserve one slot per
