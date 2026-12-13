@@ -327,15 +327,26 @@ function __encodeUtf8(value) {
     size += Buffer.byteLength(point, 'utf8');
     if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
   }
+  __reserveSequenceUnits(size);
   return __immutable('bytes', __copySequence(Buffer.from(value, 'utf8'), 'encode_utf8', BigInt));
 }
 function __decodeUtf8(value) {
-  const input = Buffer.from(__copySequence(__sequence(value), 'decode_utf8', item => Number(__checkedByte(item))));
-  const text = input.toString('utf8');
-  // Decoding must not silently substitute replacement characters. Comparing
-  // with a re-encode also preserves a leading byte order mark.
-  if (!input.equals(Buffer.from(text, 'utf8'))) throw new TypeError('Invalid UTF-8 bytes');
-  return text;
+  const input = Buffer.from(__collectionSnapshot(value, false, item => Number(__checkedByte(item))));
+  // Validate across chunk boundaries and count UTF-16 units without retaining
+  // the entire string. A leading byte order mark is data on both hosts.
+  const decoder = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true});
+  let units = 0;
+  try {
+    for (let start = 0; start < input.length; start += 4096) {
+      const end = start + 4096;
+      units += decoder.decode(input.subarray(start, end), {stream: end < input.length}).length;
+    }
+  } catch (error) {
+    if (error.code !== 'ERR_ENCODING_INVALID_ENCODED_DATA') throw error;
+    throw new TypeError('Invalid UTF-8 bytes');
+  }
+  __reserveSequenceUnits(units);
+  return input.toString('utf8');
 }
 // Use one identity table for both operands of an operation. Only integer IDs
 // enter a composite signature, so strings cannot impersonate a tuple or set.
@@ -561,7 +572,7 @@ function __transform(fn, values, collect, reserveResult = true) {
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
-function __collectionSnapshot(values, reserveResult = true) {
+function __collectionSnapshot(values, reserveResult = true, transform = null) {
   const input = __sequence(values);
   const size = input.size ?? input.length;
   if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
@@ -570,7 +581,7 @@ function __collectionSnapshot(values, reserveResult = true) {
   for (const value of input) {
     __step('collection snapshot');
     if (snapshot.length === size) throw new RangeError('Collection size changed while taking a snapshot');
-    snapshot.push(value);
+    snapshot.push(transform === null ? value : transform(value));
   }
   if (snapshot.length !== size) throw new RangeError('Collection size changed while taking a snapshot');
   return snapshot;
@@ -726,11 +737,11 @@ function __dictionarySnapshot(value, kind) {
 function __collections() {
   return new Map([
     ['kind', __stdlibFunction(__kind, 1)],
-    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __copySequence(__sequence(values), 'tuple')), 0, 1)],
-    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __copySequence(__sequence(values), 'bytes', __checkedByte)), 0, 1)],
+    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __collectionSnapshot(values)), 0, 1)],
+    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __collectionSnapshot(values, true, __checkedByte)), 0, 1)],
     ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
     ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
-    ['to_list', __stdlibFunction(values => __copySequence(__sequence(values), 'to_list'), 1)],
+    ['to_list', __stdlibFunction(values => __collectionSnapshot(values), 1)],
     ['keys', __stdlibFunction(value => __dictionarySnapshot(value, 'keys'), 1)],
     ['values', __stdlibFunction(value => __dictionarySnapshot(value, 'values'), 1)],
     ['items', __stdlibFunction(value => __dictionarySnapshot(value, 'items'), 1)],

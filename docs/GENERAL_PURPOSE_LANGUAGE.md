@@ -1147,6 +1147,34 @@ returns `False`. A mutable or excessively nested key raises a recoverable
 error even when the collection is empty. A lookup leaves the collection and
 its iteration order unchanged.
 
+### Converting text and binary data
+
+A byte count, a character count and a text allocation can differ. This
+example decodes the four bytes of a wave symbol, encodes the character
+again, then copies its bytes into a tuple and a list.
+
+~~~thirsty
+import "thirst::collections" as c
+drink wave = c.decode_utf8([240, 159, 140, 138])
+drink packet = c.encode_utf8(wave)
+drink parts = c.tuple(packet)
+drink octets = c.to_list(parts)
+pour size(octets)
+pour length(wave)
+~~~
+
+The program prints `4` and `1`. The UTF-8 bytes, tuple and list each
+use four units. The decoded character uses two UTF-16 units. With
+`--max-total-sequence-units 14` both hosts finish. With 13 they stop
+before either output. Calling `c.bytes(octets)` would cost four more
+units. Use `decode_utf8` directly on a list of byte values when the
+intermediate Bytes value is unnecessary.
+
+Only integers from 0 to 255 are valid bytes. Decoding rejects malformed
+UTF-8 and preserves an initial byte order mark. Tuple and list conversion
+copies the outer sequence in iteration order and retains shared children.
+See [conversion limits](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
+
 ### Dictionary snapshots
 
 Use `keys`, `values` and `items` when you need a list in dictionary

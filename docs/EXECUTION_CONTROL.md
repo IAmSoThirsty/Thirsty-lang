@@ -390,6 +390,21 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[Collection conversions](GENERAL_PURPOSE_LANGUAGE.md#converting-text-and-binary-data)
+share the allowance. After checking the input kind and individual size,
+`tuple`, `to_list` and `bytes` reserve one unit per element before visiting
+the input. Each visit spends one step. If `bytes` encounters an invalid
+element, the reservation stays spent. Use a fresh top-level run to reset
+the allowance.
+
+UTF-8 encoding spends one step per input code point, reserves the exact
+byte count and spends one step per output byte. Decoding spends one step
+per input byte. It validates the encoding in bounded chunks and reserves
+the resulting UTF-16 units before creating the full string. Malformed
+input to either codec spends no result units. The individual ceiling is
+1,000,000 bytes for encoded output or decoder input. A supplementary
+character uses four bytes in UTF-8 and two result units when decoded.
+
 [Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
 reserve one slot per key or value for `keys` and `values`. For `items`
 each entry needs three slots, one in the result list and two in the

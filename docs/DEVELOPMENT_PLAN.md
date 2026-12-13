@@ -559,6 +559,12 @@ operand kinds. Selection keeps the first tied argument without converting
 it. Integer magnitude checks also apply to indirect calls to `abs`.
 See `tests/test_portable_extrema.py`.
 
+[Collection conversions](GENERAL_PURPOSE_LANGUAGE.md#converting-text-and-binary-data)
+share the total allowance across tuples, lists, Bytes and strict UTF-8
+on both hosts. Both account for the same traversal steps and distinguish
+UTF-8 byte counts from UTF-16 output sizes. See
+`tests/test_collection_conversion_budget.py`.
+
 [Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
 reserve their complete result before copying. The dictionary constructor
 charges each visited pair on both hosts. See

@@ -6,6 +6,7 @@ import pytest
 
 from utf.thirsty_lang.execution import (
     INTEGER_BIT_LIMIT_ERROR,
+    TOTAL_SEQUENCE_LIMIT_ERROR,
     ExecutionDomain,
     ExecutionLimits,
     ExecutionStopped,
@@ -46,7 +47,9 @@ def test_collection_sum_guide(tmp_path):
     guide = Path(__file__).resolve().parents[1] / "docs" / "GENERAL_PURPOSE_LANGUAGE.md"
     section = guide.read_text(encoding="utf8").split("### Collection sums\n", 1)[1]
     example = section.split("~~~thirsty\n", 1)[1].split("~~~", 1)[0]
-    run_sum(tmp_path, example, output="12\n3.5\n")
+    # Only the second input's tuple consumes result units.
+    run_sum(tmp_path, example, units=2, output="12\n3.5\n")
+    run_sum(tmp_path, example, units=1, output="12\n", error=TOTAL_SEQUENCE_LIMIT_ERROR)
 
 
 @pytest.mark.parametrize(
@@ -67,6 +70,7 @@ def test_oversize_input_or_intermediate_sum_is_terminal(tmp_path, values):
         IMPORT + "drink accumulate = c.sum\n"
         f'spillage {{ pour accumulate({values}) }} error {{ pour "caught" }}\n'
         'pour "escaped"\n',
+        units=2 if values.startswith(("c.bytes(", "c.tuple(")) else 0,
         error=INTEGER_BIT_LIMIT_ERROR,
     )
 
@@ -94,6 +98,7 @@ spillage { c.sum([true]) } error { pour "bad number" }
 spillage { c.sum(["1"]) } error { pour "bad text" }
 spillage { c.sum({"one": 1}) } error { pour "bad input" }
 """,
+        units=5,  # Only the two-byte and three-element input conversions.
         output="0\n15\n15\n7\n16.5\nbad number\nbad text\nbad input\n",
     )
 

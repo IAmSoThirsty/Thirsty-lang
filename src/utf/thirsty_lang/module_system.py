@@ -3,6 +3,7 @@ Thirsty-Lang Module System
 Import resolution, standard-library namespaces, and global builtins.
 """
 
+import codecs
 import json
 import operator
 import os
@@ -1072,22 +1073,27 @@ class _OrderedSet:
         return "set(" + repr(list(self.__values)) + ")"
 
 
-def _collection_snapshot(values: Any, *, units_per_item: int = 1) -> list[Any]:
-    """Fix traversal order, reserving fixed-size results before guest effects."""
+def _collection_items(values: Any, *, units_per_item: int = 1) -> Iterator[Any]:
+    """Reserve a fixed-size copy before its first visit, then meter each item."""
     size = len(values)
     if size > MAX_SEQUENCE_RESULT_UNITS:
         raise ValueError("Sequence resource limit exceeded")
     if units_per_item:
         charge_sequence_result(size * units_per_item)
-    snapshot: list[Any] = []
+    remaining = size
     for value in values:
         checkpoint_execution(step=True)
-        if len(snapshot) == size:
+        if not remaining:
             raise ValueError("Collection size changed while taking a snapshot")
-        snapshot.append(value)
-    if len(snapshot) != size:
+        remaining -= 1
+        yield value
+    if remaining:
         raise ValueError("Collection size changed while taking a snapshot")
-    return snapshot
+
+
+def _collection_snapshot(values: Any, *, units_per_item: int = 1) -> list[Any]:
+    """Fix traversal order before guest effects."""
+    return list(_collection_items(values, units_per_item=units_per_item))
 
 
 def _make_collections_module() -> dict:
@@ -1267,7 +1273,7 @@ def _make_collections_module() -> dict:
         return result
 
     def make_tuple(value=()) -> tuple:
-        return tuple(sequence(value))
+        return tuple(_collection_items(sequence(value)))
 
     def make_set(value=()) -> _OrderedSet:
         return _OrderedSet(sequence(value))
@@ -1294,22 +1300,57 @@ def _make_collections_module() -> dict:
         set_pair(left, right)
         return _OrderedSet(select_members(left, right, shared=False))
 
+    def checked_bytes(value, *, units_per_item: int) -> Iterator[int]:
+        for item in _collection_items(sequence(value), units_per_item=units_per_item):
+            if type(item) is not int or not 0 <= item <= 255:
+                raise ValueError("Bytes require integers from 0 to 255")
+            yield item
+
     def make_bytes(value=()) -> bytes:
-        items = sequence(value)
-        if any(type(item) is not int or not 0 <= item <= 255 for item in items):
-            raise ValueError("Bytes require integers from 0 to 255")
-        return bytes(items)
+        return bytes(checked_bytes(value, units_per_item=1))
 
     def encode_utf8(value: str) -> bytes:
         if not isinstance(value, str):
             raise TypeError("encode_utf8 requires a String")
+        size = 0
+        for index, point in enumerate(value):
+            checkpoint_execution(step=True)
+            code = ord(point)
+            if 0xD800 <= code <= 0xDFFF:
+                raise UnicodeEncodeError(
+                    "utf-8", value, index, index + 1, "surrogates not allowed"
+                )
+            size += 1 + (code >= 0x80) + (code >= 0x800) + (code >= 0x10000)
+            if size > MAX_SEQUENCE_RESULT_UNITS:
+                raise ValueError("Sequence resource limit exceeded")
+        charge_sequence_result(size)
+        # Match the Node host's per-byte copy cost before materializing the result.
+        for _ in range(size):
+            checkpoint_execution(step=True)
         return value.encode("utf-8")
 
     def decode_utf8(value) -> str:
-        return make_bytes(value).decode("utf-8", errors="strict")
+        # The input snapshot is private. Only returned text uses result units.
+        data = bytes(checked_bytes(value, units_per_item=0))
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="strict")
+        units = 0
+        # Bound temporary text even when the caller has no allowance left.
+        for start in range(0, len(data), 4096):
+            stop = start + 4096
+            pending = len(decoder.getstate()[0])
+            try:
+                part = decoder.decode(data[start:stop], final=stop >= len(data))
+            except UnicodeDecodeError as exc:
+                offset = start - pending
+                raise UnicodeDecodeError(
+                    exc.encoding, data, offset + exc.start, offset + exc.end, exc.reason
+                ) from None
+            units += len(part.encode("utf-16-le")) // 2
+        charge_sequence_result(units)
+        return data.decode("utf-8", errors="strict")
 
     def to_list(value) -> list:
-        return list(sequence(value))
+        return _collection_snapshot(sequence(value))
 
     def kind(value: object) -> str:
         names = {

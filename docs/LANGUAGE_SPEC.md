@@ -333,6 +333,18 @@ either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
 
+In `thirst::collections`, `tuple`, `to_list` and `bytes` reserve one unit
+per element before copying a reservoir, tuple, byte sequence or ordered
+set. Each visited element spends one step. Empty conversions are free of
+result charges. Immutable input reuse still counts. Byte values must be
+integers in 0 through 255. A failed byte check leaves the reservation spent.
+
+`encode_utf8` counts UTF-8 output bytes. `decode_utf8` counts UTF-16 code
+units in the returned string. Both are strict and preserve U+FEFF. No
+implicit byte conversion is charged for the decoder's private input copy.
+An invalid encoding is recoverable. Exhaustion of the run's sequence
+allowance is terminal.
+
 The collection operations `keys`, `values` and `items` return shallow
 lists in dictionary insertion order. They reserve one, one and three
 sequence units per entry respectively before copying. An item is an

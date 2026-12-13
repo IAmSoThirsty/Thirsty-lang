@@ -33,10 +33,10 @@ pour text
 spillage { drink over = both[:]; pour length(over) }
 error { pour "recovered" }
 """
-    # 2 + 2 + 2 + 4 + 2 + 2 + 2 = 16. The two last units are indivisible.
+    # Slices and operators cost 16. Constructing the tuple and bytes adds 3 each.
     prefix = "[4, 2]\nb\U0001f4a7a\n"
-    run_sequences(tmp_path, program, 16, output=prefix + "2\n")
-    run_sequences(tmp_path, program, 15, stopped=True, output=prefix)
+    run_sequences(tmp_path, program, 22, output=prefix + "2\n")
+    run_sequences(tmp_path, program, 21, stopped=True, output=prefix)
 
 
 def test_only_selected_code_points_spend_units_and_bounds_clip(tmp_path):
