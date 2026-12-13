@@ -25,7 +25,13 @@ from utf.thirsty_lang.js_input import (
 from utf.thirsty_lang.js_path import PATH_MODULE, PATH_RUNTIME
 from utf.thirsty_lang.js_time import TIME_RUNTIME
 from utf.thirsty_lang.js_tscgb import TSCGB_MODULE
-from utf.thirsty_lang.json_schema import JSON_INTEGER_DIGITS, JSON_TEXT_LIMIT
+from utf.thirsty_lang.json_schema import (
+    JSON_INTEGER_DIGITS,
+    JSON_MAX_DEPTH,
+    JSON_MAX_NODES,
+    JSON_MAX_RESULT_UNITS,
+    JSON_TEXT_LIMIT,
+)
 from utf.thirsty_lang.range_value import RANGE_INTEGER_BITS, RANGE_MODULE
 from utf.thirsty_lang.sequences import (
     COLLECTION_KEY_BYTES_PER_STEP,
@@ -94,12 +100,12 @@ _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 
 def _json_value(value: object, *, encode: bool) -> object:
     """Translate exact JSON values without rounding integers or reordering maps."""
-    remaining = 100_000
+    remaining = JSON_MAX_NODES
 
     def visit(item: object, depth: int) -> object:
         nonlocal remaining
         remaining -= 1
-        if remaining < 0 or depth > 64:
+        if remaining < 0 or depth > JSON_MAX_DEPTH:
             raise ValueError("JSON value exceeds the Node depth or size limit")
         if item is None or type(item) in (bool, str):
             return item
@@ -201,7 +207,12 @@ def json_response(operation: str, value: object, schema: object = None) -> bytes
         except (ValueError, RecursionError) as error:
             raise GuestOperationError(str(error)) from error
     elif operation == "json-stringify":
-        text = codec["stringify"](_json_value(value, encode=False))
+        # Invalid wire tags are protocol failures. Invalid guest data is recoverable.
+        decoded = _json_value(value, encode=False)
+        try:
+            text = codec["stringify"](decoded)
+        except (ValueError, RecursionError) as error:
+            raise GuestOperationError(str(error)) from error
         if not isinstance(text, str):
             raise TypeError("Reference JSON codec returned a non-string result")
         if len(text.encode("utf-8")) > JSON_TEXT_LIMIT:
@@ -223,6 +234,9 @@ NODE_STDLIB = (
     TIME_RUNTIME
     + PATH_RUNTIME
     + f"const __textMaxBytes = {MAX_TEXT_BYTES}, __textMaxParts = {MAX_PARTS};\n"
+    + f"const __jsonMaxNodes = {JSON_MAX_NODES}, __jsonMaxDepth = {JSON_MAX_DEPTH};\n"
+    + f"const __jsonMaxResultUnits = {JSON_MAX_RESULT_UNITS};\n"
+    + f"const __jsonContentLimit = {JSON_TEXT_LIMIT};\n"
     + f"const __keyBytesPerStep = {COLLECTION_KEY_BYTES_PER_STEP};\n"
     + f"const __keyDepth = {MAX_COLLECTION_KEY_DEPTH}, __keyNodes = {MAX_COLLECTION_KEY_NODES};\n"
     + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
@@ -824,21 +838,33 @@ function __collections() {
   ]);
 }
 function __encodeJson(value) {
-  let remaining = 100000;
+  let remaining = __jsonMaxNodes, contentLeft = __jsonContentLimit;
   let wire = __jsonWireLimit;
   const active = new Set();
   function reserve(bytes) {
     wire -= bytes;
     if (wire < 0) throw new RangeError('JSON request exceeds the Node transport limit');
   }
+  function content(length) {
+    contentLeft -= length;
+    if (contentLeft < 0) throw new RangeError('JSON text exceeds the 1 MiB limit');
+  }
   function text(value) {
     if (typeof value !== 'string') throw new TypeError('JSON object keys must be strings');
+    content(value.length);
     // One UTF-16 unit can become a six-byte JSON escape. Reserve before encoding it.
     reserve(6 * value.length + 2);
+    let scanned = 0;
+    for (const char of value) {
+      if ((scanned++ & 255) === 0) __step('JSON text');
+      const code = char.codePointAt(0);
+      if (code >= 0xd800 && code <= 0xdfff) throw new TypeError('JSON contains an invalid Unicode scalar');
+    }
     return value;
   }
   function visit(item, depth) {
-    if (--remaining < 0 || depth > 64) throw new RangeError('JSON value exceeds the Node depth or size limit');
+    if (--remaining < 0 || depth > __jsonMaxDepth) throw new RangeError('JSON value exceeds the Node depth or size limit');
+    __step('JSON value');
     reserve(32);  // Tag, delimiters, and separators for this value.
     if (item === null || typeof item === 'boolean') return item;
     if (typeof item === 'string') return text(item);
@@ -846,10 +872,15 @@ function __encodeJson(value) {
       if (item <= -__jsonIntegerLimit || item >= __jsonIntegerLimit) {
         throw new RangeError('JSON integer exceeds the Node digit limit');
       }
-      return ['int', text(String(item))];
+      const digits = String(item);
+      content(digits.length);
+      reserve(digits.length + 2);
+      return ['int', digits];
     }
     if (typeof item === 'number' && Number.isFinite(item)) {
-      return ['float', text(Object.is(item, -0) ? '-0' : String(item))];
+      const number = Object.is(item, -0) ? '-0' : String(item);
+      reserve(number.length + 2);
+      return ['float', number];
     }
     const tuple = __immutableSequences.get(item);
     const items = tuple?.kind === 'tuple' ? tuple.items : item;
@@ -891,20 +922,63 @@ function __decodeJson(value) {
   }
   throw new Error('Invalid JSON reply');
 }
+function __jsonInput(value) {
+  // Match the reference decoder's preflight before charging any scan steps.
+  if (typeof value !== 'string') throw new TypeError('Expected a String');
+  __checkTextSize(value.length);
+  if (/[\ud800-\udfff]/u.test(value)) throw new TypeError('Text contains an invalid Unicode scalar');
+  __checkTextSize(Buffer.byteLength(value, 'utf8'));
+  __textSize(value);
+}
+function __jsonDocument(value) {
+  // Account from the actual decoded reply, outside the broker's protocol catch.
+  let units = 0, nodes = 0;
+  function visit(item, depth) {
+    if (++nodes > __jsonMaxNodes || depth > __jsonMaxDepth) __failTerminal('Invalid JSON document reply');
+    if (typeof item === 'string') {
+      if (/[\ud800-\udfff]/u.test(item)) __failTerminal('Invalid JSON text reply');
+      units += item.length;
+    } else if (Array.isArray(item)) {
+      units += item.length;
+      for (const member of item) visit(member, depth + 1);
+    } else if (item instanceof Map) {
+      units += item.size * 2;
+      for (const [key, member] of item) {
+        if (/[\ud800-\udfff]/u.test(key)) __failTerminal('Invalid JSON key reply');
+        units += key.length;
+        visit(member, depth + 1);
+      }
+    }
+  }
+  visit(value, 0);
+  if (units > __jsonMaxResultUnits) __failTerminal('Oversize JSON document reply');
+  __reserveSequenceUnits(units);
+  for (let i = 0; i < nodes; i++) __step('JSON value');
+  return value;
+}
 function __json() {
   return new Map([
     ['parse', __stdlibFunction(value => {
-      if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > __jsonTextLimit) {
-        throw new TypeError('JSON parse requires text of at most 1 MiB');
-      }
-      return __broker('json-parse', {value});
+      __jsonInput(value);
+      return __jsonDocument(__broker('json-parse', {
+        value, result_units: __resultUnitLimit(__jsonMaxResultUnits)
+      }));
     }, 1)],
     ['parse_checked', __stdlibFunction((value, schema) => {
-      __textSize(value);
-      __textSize(schema);
-      return __broker('json-parse-checked', {value, schema});
+      __jsonInput(value);
+      __jsonInput(schema);
+      return __jsonDocument(__broker('json-parse-checked', {
+        value, schema, result_units: __resultUnitLimit(__jsonMaxResultUnits)
+      }));
     }, 2)],
-    ['stringify', __stdlibFunction(value => __broker('json-stringify', {value: __encodeJson(value)}), 1)],
+    ['stringify', __stdlibFunction(value => {
+      const text = __broker('json-stringify', {
+        value: __encodeJson(value), result_units: __resultUnitLimit(__jsonMaxResultUnits)
+      });
+      if (text.length > __jsonTextLimit || /[^\x20-\x7e]/.test(text)) __failTerminal('Invalid JSON output reply');
+      __reserveSequenceUnits(text.length);
+      return text;
+    }, 1)],
     ['get', __stdlibFunction((value, key, fallback = null) => {
       const mapping = __mapping(value);
       __stringKey(key, 'json.get');

@@ -390,6 +390,27 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[JSON decoding](GENERAL_PURPOSE_LANGUAGE.md#json-result-costs) charges
+array elements, object key and value slots and decoded UTF-16 text.
+Each input must contain valid Unicode scalars and fit in 1 MiB of UTF-8
+before its scan spends a step per started block of 256 code points.
+Checked decoding scans the document first. A rejected schema cannot
+restore the steps already spent on that document. The bounded decoder validates the complete document
+before reserving the result. It then spends a step per returned value
+node, including the root. The schema has its own validation work limit.
+Malformed input and schema failures leave prior result charges intact.
+
+JSON serialization spends one step per value visited and one per started
+block of 256 code points in each input string or key. Repeated references
+are counted separately and cycles are rejected. During traversal, both
+hosts bound the combined UTF-16 units of strings and keys plus the ASCII
+lengths of integers to 1,048,576. This lower bound limits input work.
+After traversal, the encoder checks the full escaped size and reserves
+the exact result before rendering. A step stop during traversal takes
+precedence over a later escaped-size error. The Node
+broker checks the remaining result allowance before sending a reply.
+The Node host charges the actual result against its own running total.
+
 [CSV parsing](GENERAL_PURPOSE_LANGUAGE.md#csv-result-costs) reserves row
 and field slots plus decoded UTF-16 units before building the table.
 Serialization reserves the UTF-16 length of the escaped document before

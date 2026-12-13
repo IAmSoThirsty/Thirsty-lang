@@ -2992,6 +2992,36 @@ object keys, invalid Unicode scalars and non-finite numbers. Both hosts
 use the same validator under the existing `import thirst::json` permission.
 The operation can run inside `effects []`.
 
+### JSON result costs
+
+Parsing charges one slot for each array element and two slots for each
+object member, plus the UTF-16 length of every decoded string and key.
+The root has no enclosing slot. Empty arrays, empty objects, numbers,
+booleans and null used alone cost zero result units. Schema checking
+charges only the document that passed validation. A rejected document
+spends no result units.
+
+~~~thirsty
+import "thirst::json" as json
+drink cost_data = json.parse_checked('{"k":["a",2]}', '{"type":"object"}')
+pour json.stringify(cost_data)
+~~~
+
+Allow the JSON import and standard output. At
+`--max-total-sequence-units 21` this prints `{"k": ["a", 2]}`.
+Parsing costs six units for the key and value slots, two array elements
+and two characters. Serialization costs another fifteen, including the
+spaces and punctuation. Twenty units stop execution before output.
+A supplementary character takes two units when decoded and twelve in
+the ASCII JSON escape pair, plus the surrounding quotes when serialized.
+
+Both hosts enforce the portable limits on ordinary JSON input and output
+as well as schema-checked documents. Text is limited to 1 MiB, with
+100,000 value nodes, a maximum depth of 64 from root depth zero and
+4,300 decimal digits per integer. Invalid Unicode scalars are rejected.
+These bounds also apply to reference programs that previously used larger
+values. The HTTP module uses the same encoder for JSON request bodies.
+
 ### Portable CSV records
 
 Both hosts provide `thirst::csv` after TARL admits its import.
@@ -3345,7 +3375,7 @@ for the units and the effect boundary.
 Governed Node accepts top-level imports of `thirst::json`,
 `thirst::collections`, `thirst::fs` and `thirst::env`. Each import requires
 an `import` grant for its exact namespace. JSON provides `parse`,
-`stringify`, `get` and `set`. Parsing and
+`parse_checked`, `stringify`, `get` and `set`. Parsing and
 rendering use the reference JSON codec through a private pipe and retain large
 integers, float identity and object key order. JSON text is limited to 1 MiB,
 with a value limit of 100,000 nodes and 64 levels of nesting. The private JSON

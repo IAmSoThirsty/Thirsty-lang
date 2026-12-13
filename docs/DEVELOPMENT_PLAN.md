@@ -430,6 +430,12 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [JSON result costs](GENERAL_PURPOSE_LANGUAGE.md#json-result-costs)
+cover ordinary and schema-checked decoding, plus exact ASCII serialization
+on both hosts. The private broker enforces the remaining allowance.
+See `test_json_result_budget.py` for nested data, schema failure, exact
+limits and atomic publication after a successful policy decision.
+
 M4 [CSV result costs](GENERAL_PURPOSE_LANGUAGE.md#csv-result-costs)
 cover decoded tables and serialized records on both hosts. The broker
 checks the remaining allowance before sending the result to Node.

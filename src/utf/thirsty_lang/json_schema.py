@@ -9,10 +9,14 @@ from graphlib import CycleError, TopologicalSorter
 from typing import cast
 from urllib.parse import unquote_to_bytes
 
-from utf.thirsty_lang.execution import checkpoint_execution
-from utf.thirsty_lang.text_tools import text_size
+from utf.thirsty_lang.execution import charge_sequence_result, checkpoint_execution
+from utf.thirsty_lang.text_tools import text_size, utf16_units
 
 JSON_TEXT_LIMIT = 1_048_576
+JSON_MAX_NODES = 100_000
+JSON_MAX_DEPTH = 64
+# Each member may add at most a key slot and a value slot to decoded text.
+JSON_MAX_RESULT_UNITS = JSON_TEXT_LIMIT + 2 * (JSON_MAX_NODES - 1)
 JSON_INTEGER_DIGITS = 4_300
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 _MAX_SCHEMA_BYTES = 65_536
@@ -47,35 +51,66 @@ _KEYWORDS = {
 }
 
 
-def _check_document(value: object, *, schema: bool) -> None:
+def _check_document(value: object, *, schema: bool) -> tuple[int, int]:
+    """Validate the bounded tree and count its result units and value nodes."""
     label = "JSON schema" if schema else "JSON document"
-    remaining, max_depth = (4_096, 32) if schema else (100_000, 64)
+    max_nodes, max_depth = (4_096, 32) if schema else (JSON_MAX_NODES, JSON_MAX_DEPTH)
+    nodes = units = 0
 
     def visit(item: object, depth: int) -> None:
-        nonlocal remaining
-        remaining -= 1
-        if remaining < 0 or depth > max_depth:
+        nonlocal nodes, units
+        nodes += 1
+        if nodes % 256 == 0:
+            checkpoint_execution()
+        if nodes > max_nodes or depth > max_depth:
             raise ValueError(f"{label} exceeds its depth or node limit")
         if type(item) is dict:
+            units += 2 * len(item)
             for key, member in item.items():
                 text_size(key)
+                units += utf16_units(key)
                 visit(member, depth + 1)
         elif type(item) is list:
+            units += len(item)
             for member in item:
                 visit(member, depth + 1)
         elif type(item) is str:
             text_size(item)
+            units += utf16_units(item)
         elif (
             type(item) is int and not -_JSON_INTEGER_LIMIT < item < _JSON_INTEGER_LIMIT
         ):
             raise ValueError(f"{label} integer exceeds {JSON_INTEGER_DIGITS} digits")
 
     visit(value, 0)
+    return units, nodes
+
+
+def _charge_document(units: int, nodes: int) -> None:
+    charge_sequence_result(units)
+    for _ in range(nodes):
+        checkpoint_execution(step=True)
+
+
+def _scan_input(text: str) -> None:
+    text_size(text)
+    for _ in range(0, len(text), 256):
+        checkpoint_execution(step=True)
+
+
+def parse_json(text: str, parse: Callable[[str], object]) -> object:
+    _scan_input(text)
+    try:
+        document = parse(text)
+    except RecursionError as error:
+        raise ValueError("JSON document exceeds its depth limit") from error
+    _charge_document(*_check_document(document, schema=False))
+    return document
 
 
 def _parse_document(
     text: str, parse: Callable[[str], object], *, schema: bool
-) -> object:
+) -> tuple[object, tuple[int, int]]:
     label = "JSON schema" if schema else "JSON document"
     if text_size(text) > (_MAX_SCHEMA_BYTES if schema else JSON_TEXT_LIMIT):
         raise ValueError(f"{label} exceeds its byte limit")
@@ -87,8 +122,7 @@ def _parse_document(
         ) from error
     except (ValueError, RecursionError) as error:
         raise ValueError(f"Invalid {label}") from error
-    _check_document(value, schema=schema)
-    return value
+    return value, _check_document(value, schema=schema)
 
 
 def _resolve_reference(reference: object, definitions: dict) -> object:
@@ -320,8 +354,11 @@ def parse_checked_json(
     text: str, schema_text: str, parse: Callable[[str], object]
 ) -> object:
     """Return the complete document only after it satisfies the schema."""
-    schema = _parse_document(schema_text, parse, schema=True)
+    _scan_input(text)
+    _scan_input(schema_text)
+    schema, _ = _parse_document(schema_text, parse, schema=True)
     references = _check_schema(schema)
-    document = _parse_document(text, parse, schema=False)
+    document, costs = _parse_document(text, parse, schema=False)
     _validate(document, schema, references)
+    _charge_document(*costs)
     return document

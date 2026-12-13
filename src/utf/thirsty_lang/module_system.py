@@ -27,6 +27,7 @@ from utf.thirsty_lang import (
     grapheme_tools,
     https_stream,
     https_tools,
+    json_output,
     process_lifecycle,
     task_operations,
     text_tools,
@@ -44,7 +45,7 @@ from utf.thirsty_lang.file_lines import read_lines
 from utf.thirsty_lang.generator_cursor import managed_iteration
 from utf.thirsty_lang.governed_values import is_registered_enum_member
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
-from utf.thirsty_lang.json_schema import parse_checked_json
+from utf.thirsty_lang.json_schema import parse_checked_json, parse_json
 from utf.thirsty_lang.mutable_contracts import (
     check_dictionary_entry,
     check_dictionary_size,
@@ -572,7 +573,7 @@ def _make_json_module() -> dict:
     def reject_constant(value: str) -> object:
         raise ValueError(f"Invalid JSON constant: {value}")
 
-    def parse(s: str) -> object:
+    def decode(s: str) -> object:
         return json.loads(
             s,
             object_pairs_hook=_unique_json_object,
@@ -580,22 +581,14 @@ def _make_json_module() -> dict:
             parse_constant=reject_constant,
         )
 
+    def parse(s: str) -> object:
+        return parse_json(s, decode)
+
     def parse_checked(s: str, schema: str) -> object:
-        return parse_checked_json(s, schema, parse)
+        return parse_checked_json(s, schema, decode)
 
     def stringify(v: object) -> str:
-        def validate(value: object) -> None:
-            if isinstance(value, dict):
-                if any(not isinstance(key, str) for key in value):
-                    raise TypeError("JSON object keys must be strings")
-                for item in value.values():
-                    validate(item)
-            elif isinstance(value, (list, tuple)):
-                for item in value:
-                    validate(item)
-
-        validate(v)
-        return json.dumps(v, allow_nan=False)
+        return json_output.stringify(v)
 
     def get(d: dict, k: str, default=None) -> object:
         if type(k) is not str:
@@ -663,9 +656,12 @@ def _make_http_module() -> dict:
                 encoded = b""
             else:
                 stringify: Callable[[object], str] = _make_json_module()["stringify"]
-                encoded = stringify(data).encode("utf-8")
-                if len(encoded) > 1024 * 1024:
-                    raise ValueError("HTTP request body exceeds the 1 MiB limit")
+                try:
+                    encoded = stringify(data).encode("utf-8")
+                except json_output.JsonOutputTooLarge as error:
+                    raise ValueError(
+                        "HTTP request body exceeds the 1 MiB limit"
+                    ) from error
             headers["Content-Type"] = "application/json; charset=utf-8"
         req = urllib.request.Request(url, data=encoded, headers=headers, method=method)
         opener = urllib.request.build_opener(ExplicitRedirects())
