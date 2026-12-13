@@ -576,6 +576,11 @@ use the same text and sequence budgets during list, tuple and producer
 search. Both hosts stop on exhaustion even inside generator cleanup and
 guest recovery. See `tests/test_membership_comparison_cost.py`.
 
+[Stable sorting](GENERAL_PURPOSE_LANGUAGE.md#stable-sorting) reserves the
+result before any key effects. Both ordinary hosts use the same merge
+order and charge nested and text comparisons. See
+`tests/test_portable_sort_budget.py`.
+
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix

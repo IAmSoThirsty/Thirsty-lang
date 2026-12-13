@@ -333,6 +333,17 @@ either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
 
+The collections module's `sort(values[, reverse[, key]])` accepts a
+reservoir, tuple, byte sequence or ordered set and returns a new reservoir.
+The default direction is ascending. A true Boolean selects descending order.
+After validation, the host reserves the result and snapshots the input
+before evaluating the optional key once per item in input order. Adjacent
+runs merge left to right, starting at width one. Each merge pass doubles
+the width. Take the right item only when its key is strictly less in
+ascending order or strictly greater in descending order. This preserves
+ties in both directions, including ties between Boolean and integer keys.
+See [execution costs](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
+
 Sequence comparisons between two reservoirs, two tuples or two byte
 sequences preserve native element equality, including nested Boolean and
 integer equivalence. The six direct relations and ordered selection visit

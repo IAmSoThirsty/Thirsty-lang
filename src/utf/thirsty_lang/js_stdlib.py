@@ -560,6 +560,61 @@ function __transform(fn, values, collect) {
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
+function __collectionSnapshot(values) {
+  const input = __sequence(values);
+  const size = input.size ?? input.length;
+  if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+  __reserveSequenceUnits(size);
+  const snapshot = [];
+  for (const value of input) {
+    __step('collection snapshot');
+    if (snapshot.length === size) throw new RangeError('Collection size changed while taking a snapshot');
+    snapshot.push(value);
+  }
+  if (snapshot.length !== size) throw new RangeError('Collection size changed while taking a snapshot');
+  return snapshot;
+}
+function __stableSort(values, reverse = false, key = null) {
+  if (typeof reverse !== 'boolean') throw new TypeError('reverse must be a Bool');
+  if (key !== null && typeof key !== 'function') throw new TypeError('Expected a callable');
+  let items = __collectionSnapshot(values);
+  const size = items.length;
+  let keys = items;
+  if (key !== null) {
+    keys = [];
+    for (const item of items) {
+      __step('sort key');
+      keys.push(__call(key, [item], 'sort key'));
+    }
+  }
+  if (size < 2) return items;
+  let buffer = new Array(size);
+  let keyBuffer = key === null ? buffer : new Array(size);
+  for (let width = 1; width < size; width *= 2) {
+    for (let start = 0; start < size; start += 2 * width) {
+      const middle = Math.min(start + width, size);
+      const end = Math.min(middle + width, size);
+      let left = start, right = middle;
+      for (let target = start; target < end; target++) {
+        __step('sort merge');
+        let takeRight = left === middle;
+        if (!takeRight && right < end) {
+          __step('sort comparison');
+          const a = keys[reverse ? left : right], b = keys[reverse ? right : left];
+          // Collection ordering preserves the existing nested Bool/Int semantics.
+          takeRight = __binary('<', typeof a === 'boolean' ? BigInt(a) : a,
+                                    typeof b === 'boolean' ? BigInt(b) : b);
+        }
+        const index = takeRight ? right++ : left++;
+        buffer[target] = items[index];
+        if (key !== null) keyBuffer[target] = keys[index];
+      }
+    }
+    [items, buffer] = [buffer, items];
+    [keys, keyBuffer] = [keyBuffer, keys];
+  }
+  return items;
+}
 function __flatten(values) {
   const root = __sequence(values);
   const active = new Set([root]);
@@ -735,28 +790,7 @@ function __collections() {
       }
       return total;
     }, 1)],
-    ['sort', __stdlibFunction((values, reverse = false, key = null) => {
-      if (typeof reverse !== 'boolean') throw new TypeError('reverse must be a Bool');
-      if (key !== null && typeof key !== 'function') throw new TypeError('Expected a callable');
-      const snapshot = [];
-      for (const value of __sequence(values)) {
-        __step('sort');
-        snapshot.push(value);
-      }
-      const pairs = snapshot.map(value => {
-        if (key === null) return [value, value];
-        return [__call(key, [value], 'sort key'), value];
-      });
-      pairs.sort(([a], [b]) => {
-        __step('sort');
-        a = typeof a === 'boolean' ? BigInt(a) : a;
-        b = typeof b === 'boolean' ? BigInt(b) : b;
-        const [first, second] = reverse ? [b, a] : [a, b];
-        if (__binary('<', first, second)) return -1;
-        return __binary('<', second, first) ? 1 : 0;
-      });
-      return pairs.map(pair => pair[1]);
-    }, 1, 3)],
+    ['sort', __stdlibFunction(__stableSort, 1, 3)],
   ]);
 }
 function __encodeJson(value) {

@@ -55,3 +55,47 @@ def _sequence_pair(
     if len(left) != len(right):
         return relation(len(left), len(right))
     return None
+
+
+def stable_sort(
+    items: list[Any], reverse: bool, key: Callable[[Any], Any] | None
+) -> list[Any]:
+    """Merge a private snapshot with the same comparison schedule as Node."""
+    size = len(items)
+    keys = items
+    if key is not None:
+        keys = []
+        for value in items:
+            checkpoint_execution(step=True)
+            keys.append(key(value))
+    if size < 2:
+        return items
+
+    buffer = [None] * size
+    key_buffer = buffer if key is None else [None] * size
+    width = 1
+    while width < size:
+        for start in range(0, size, width * 2):
+            middle = min(start + width, size)
+            end = min(middle + width, size)
+            left, right = start, middle
+            for target in range(start, end):
+                checkpoint_execution(step=True)
+                take_right = left == middle
+                if not take_right and right < end:
+                    checkpoint_execution(step=True)
+                    a, b = (left, right) if reverse else (right, left)
+                    take_right = compare_values(keys[a], keys[b], operator.lt)
+                if take_right:
+                    index = right
+                    right += 1
+                else:
+                    index = left
+                    left += 1
+                buffer[target] = items[index]
+                if key is not None:
+                    key_buffer[target] = keys[index]
+        items, buffer = buffer, items
+        keys, key_buffer = key_buffer, keys
+        width *= 2
+    return items

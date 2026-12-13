@@ -378,11 +378,19 @@ hosts accept integers from zero through `2**63 - 1`. Shield modules use
 their own versioned execution controls.
 
 Repetition in either operand order, concatenation, reservoir combination,
-slicing, builtin `split` and the text module's `split`, `join` and `replace`
-consume the same allowance. The host checks the individual result first.
+slicing, collection `sort`, builtin `split` and the text module's `split`,
+`join` and `replace` consume the same allowance. The host checks the individual result first.
 If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
+
+[Stable sorting](GENERAL_PURPOSE_LANGUAGE.md#stable-sorting) reserves one
+slot per input item before copying or calling the key function. A later
+key or comparison error leaves the reservation spent. Each copied item
+and each key evaluation costs one step in addition to normal call costs.
+Each merge pass costs one step per item moved, including a trailing run,
+plus one step per comparison and the usual text and nested sequence costs.
+Adjacent runs start at width one and double in width after each pass.
 
 Splitting costs one slot per returned field plus the UTF-16 code units in
 the retained text. For example, `split("a,,b", ",")` costs five units,

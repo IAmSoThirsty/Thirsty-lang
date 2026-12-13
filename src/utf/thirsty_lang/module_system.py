@@ -35,6 +35,7 @@ from utf.thirsty_lang import (
 )
 from utf.thirsty_lang.execution import (
     charge_network,
+    charge_sequence_result,
     check_integer_arithmetic,
     checkpoint_execution,
 )
@@ -51,7 +52,7 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_setitem,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
-from utf.thirsty_lang.sequence_comparison import compare_values
+from utf.thirsty_lang.sequence_comparison import compare_values, stable_sort
 from utf.thirsty_lang.sequences import (
     COLLECTION_KEY_BYTES_PER_STEP,
     MAX_COLLECTION_KEY_DEPTH,
@@ -1066,6 +1067,23 @@ class _OrderedSet:
         return "set(" + repr(list(self.__values)) + ")"
 
 
+def _collection_snapshot(values: Any) -> list[Any]:
+    """Admit one result slot per input before copying or invoking guest code."""
+    size = len(values)
+    if size > MAX_SEQUENCE_RESULT_UNITS:
+        raise ValueError("Sequence resource limit exceeded")
+    charge_sequence_result(size)
+    snapshot: list[Any] = []
+    for value in values:
+        checkpoint_execution(step=True)
+        if len(snapshot) == size:
+            raise ValueError("Collection size changed while taking a snapshot")
+        snapshot.append(value)
+    if len(snapshot) != size:
+        raise ValueError("Collection size changed while taking a snapshot")
+    return snapshot
+
+
 def _make_collections_module() -> dict:
     """Validated collections, functional transforms, and explicit binary values.
 
@@ -1115,7 +1133,7 @@ def _make_collections_module() -> dict:
             raise TypeError("reverse must be a Bool")
         if key is not None:
             callback(key)
-        return sorted(sequence(values), reverse=reverse, key=key)
+        return stable_sort(_collection_snapshot(sequence(values)), reverse, key)
 
     def unique(values) -> list:
         return list(_OrderedSet(sequence(values)))

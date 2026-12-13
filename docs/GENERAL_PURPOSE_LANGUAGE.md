@@ -1030,6 +1030,26 @@ Replacing a key at capacity preserves its position. Adding another key
 raises a recoverable error. Use comprehensions to build lists and dictionaries.
 A generator declared with `glass*` produces values on demand with `yield`.
 
+### Stable sorting
+
+Use the second argument to choose descending order and the third to
+select a key. Rows with the same rank keep their original order.
+
+~~~thirsty
+import "thirst::collections" as c
+drink scores = [[2, 7], [1, 4], [2, 9]]
+glass rank(row) { return row[0] }
+pour c.sort(scores, true, rank)
+pour scores
+~~~
+
+The first line is `[[2, 7], [2, 9], [1, 4]]`. The second shows the
+original input. Sorting takes a shallow snapshot, then calls the key
+once per item in input order. Appending to the original list from a
+key function cannot add work to this sort. The elements themselves
+remain shared. A [result limit](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+that cannot fit the list stops the run before any key effects.
+
 ### Typed ordered sets
 
 ```thirsty
