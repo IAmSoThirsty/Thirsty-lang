@@ -571,6 +571,11 @@ The reference and governed Node hosts bound descent and retain existing
 element equality, prefix order and first-tie selection.
 See `tests/test_nested_comparisons.py`.
 
+[Membership candidate comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-membership-candidates)
+use the same text and sequence budgets during list, tuple and producer
+search. Both hosts stop on exhaustion even inside generator cleanup and
+guest recovery. See `tests/test_membership_comparison_cost.py`.
+
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix

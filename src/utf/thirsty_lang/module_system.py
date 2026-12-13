@@ -1985,7 +1985,11 @@ def collection_contains(value: Any, item: Any) -> bool:
     with managed_iteration(value) as cursor:
         for candidate in cursor:
             checkpoint_execution(step=True)
-            if candidate is item or candidate == item:
+            # Preserve object identity for non-text values. String scans have
+            # the same cost even when a host happens to intern the operand.
+            if candidate is item and type(candidate) is not str:
+                return True
+            if compare_values(candidate, item, operator.eq):
                 return True
     return False
 

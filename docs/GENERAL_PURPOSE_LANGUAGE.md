@@ -1412,6 +1412,23 @@ Lists, tuples and lazy producers stop on the first match. A successful
 early return closes a suspended generator under the caller's authority.
 Errors from cleanup can prevent the result from being returned.
 
+#### Comparing membership candidates
+
+A search also spends steps comparing each candidate with the requested
+value. Strings and nested sequences use the same comparison budget as
+direct equality. A match leaves later candidates unexamined.
+
+~~~thirsty
+drink entry = ["read", "inbox"]
+drink grants = [entry, ["write", "archive"]]
+pour contains(grants, ["read", "inbox"])
+pour contains(grants, ["write", "inbox"])
+~~~
+
+The first search prints `True` and the second prints `False`. Finding a
+matching entry only answers a data question. Permission to perform the
+action still comes from the host policy.
+
 ## Shared task operations
 
 Import `thirst::tasks` to join, check or cancel tasks from either the DNS or

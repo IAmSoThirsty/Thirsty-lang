@@ -502,7 +502,11 @@ const __contains = __stdlibFunction((value, item) => {
   }
   for (const candidate of __iterate(value, 'contains')) {
     __step('contains');
-    if (__equal(candidate, item)) return true;
+    // Container equality permits Bool/number pairs, unlike scalar equality.
+    const match = typeof candidate === typeof item
+      ? __binary('==', candidate, item)
+      : __equal(candidate, item);
+    if (match) return true;
   }
   return false;
 }, 2);

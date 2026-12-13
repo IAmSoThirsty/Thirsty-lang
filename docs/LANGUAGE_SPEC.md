@@ -279,6 +279,9 @@ Exhausting the run's sequence allowance stops execution.
 The builtin `contains(value, item)` returns a boolean. For a range, a candidate
 must equal an integer term. Integral floats and booleans participate in
 numeric equality. Lists, tuples and iterable producers use element equality.
+Membership comparisons of string and sequence elements share the direct
+comparison charges and nesting limit. They preserve native element equality
+for Boolean and numeric pairs. The first match ends the search.
 Dictionaries and sets use their respective key and member lookup rules.
 A string accepts only a substring. Bytes accept a contiguous Bytes value
 or an integer in 0 through 255, with booleans equal to 0 or 1. An empty

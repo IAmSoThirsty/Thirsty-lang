@@ -354,7 +354,11 @@ text without allocating an array of characters.
 [Membership](GENERAL_PURPOSE_LANGUAGE.md#membership-with-contains) in a
 range checks the bounds and the step without walking the interval.
 Searching a list, tuple or producer spends one step per examined element
-in addition to producer work. The first match ends traversal and closes
+in addition to producer work. Each candidate comparison adds the applicable
+text scan or sequence pair charges. For example, finding a 257-character
+string at the start of a list costs one element visit and two scan steps.
+An identical sequence object needs only the visit. Unvisited candidates
+consume no steps. The first match ends traversal and closes
 a suspended generator. A terminal stop abandons it without guest cleanup.
 String and Bytes searches charge the input and pattern separately, one
 step per started block of 256 Unicode code points or bytes. A single
