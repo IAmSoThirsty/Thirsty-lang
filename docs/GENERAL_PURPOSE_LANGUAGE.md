@@ -3060,6 +3060,27 @@ Both runs print `1` and publish `approved.csv` with the header and
 leaves any existing report intact. The CSV functions only process in-memory
 values. The file read and atomic publication require their own exact grants.
 
+### CSV result costs
+
+Each decoded row and field costs one sequence unit. The field contents
+cost their decoded length in UTF-16 units. Delimiters and surrounding
+quotes disappear during parsing. A doubled quote becomes one character.
+Serialization charges the exact UTF-16 length of the output, including
+commas, added quotes and CRLF. Both operations share the run's allowance.
+
+~~~thirsty
+import "thirst::csv" as csv
+drink cost_rows = csv.parse(@"a,\u{1F4A7}")
+pour size(csv.stringify(cost_rows))
+~~~
+
+With the CSV import and standard output allowed, this prints `5` at
+`--max-total-sequence-units 12`. Parsing uses six units for one row,
+two fields and three units of text. The five characters in the output
+use six more units because the water drop occupies two. At eleven units,
+execution stops before printing. An empty document costs zero. A blank
+line costs two units for the row and its empty field.
+
 ### Portable TSCG-B text frames
 
 Both the reference interpreter and governed Node host support `thirst::tscgb`.

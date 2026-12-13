@@ -430,6 +430,12 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [CSV result costs](GENERAL_PURPOSE_LANGUAGE.md#csv-result-costs)
+cover decoded tables and serialized records on both hosts. The broker
+checks the remaining allowance before sending the result to Node.
+See `test_csv_result_budget.py` for exact limits, recoverable input
+errors and the distinction between a budget stop and denied publication.
+
 M4 [Unicode result costs](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
 extend the run-wide sequence allowance to trimming, normalization, locale
 casing and grapheme splitting. Both hosts account for UTF-16 expansion

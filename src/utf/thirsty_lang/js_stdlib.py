@@ -1101,11 +1101,12 @@ function __trimText(value) {
   __reserveSequenceUnits(end - start);
   return value.slice(start, end);
 }
-function __unicodeResultLimit() {
-  // No valid text reply can use more units than its byte limit plus
-  // one slot per grapheme. Clamp before conversion from the 64-bit budget.
-  const cap = __textMaxBytes + __textMaxParts;
+function __resultUnitLimit(cap) {
+  // Clamp to the operation's maximum before converting the 64-bit budget.
   return __sequenceUnitsLeft < BigInt(cap) ? Number(__sequenceUnitsLeft) : cap;
+}
+function __unicodeResultLimit() {
+  return __resultUnitLimit(__textMaxBytes + __textMaxParts);
 }
 function __textModule() {
   return new Map([

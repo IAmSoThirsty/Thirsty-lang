@@ -409,7 +409,7 @@ def _https_reply(response: dict[str, int | bytes]) -> bytes:
     return json.dumps([status, body.hex()]).encode("ascii")
 
 
-def _unicode_reply(
+def _bounded_data_reply(
     limit: int | None, operation: Callable[..., object], *args: object
 ) -> bytes:
     """Enforce the verified host's remaining allowance before serializing a reply."""
@@ -537,14 +537,20 @@ def _serve(
             elif op == "governed-call":
                 keys.add("name")
         result_limit = None
-        if private_json and op in _UNICODE_RESULTS and "result_units" in request:
+        if (
+            private_json
+            and (op in _UNICODE_RESULTS or op in _CSV_OPERATIONS)
+            and "result_units" in request
+        ):
             keys.add("result_units")
             result_limit = request["result_units"]
-            if (
-                type(result_limit) is not int
-                or not 0 <= result_limit <= MAX_TEXT_BYTES + MAX_PARTS
-            ):
-                raise ValueError("Invalid Unicode result allowance")
+            ceiling = (
+                csv_codec.MAX_RESULT_UNITS
+                if op in _CSV_OPERATIONS
+                else MAX_TEXT_BYTES + MAX_PARTS
+            )
+            if type(result_limit) is not int or not 0 <= result_limit <= ceiling:
+                raise ValueError("Invalid result allowance")
         allowed = (
             _PRIVATE_OPS
             if private_json
@@ -1040,36 +1046,44 @@ def _serve(
             except (OSError, TypeError, ValueError):
                 print("Pathname operation failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        elif op in _UNICODE_RESULTS or op == grapheme_tools.COUNT_OP:
-            unicode_operation: Callable[..., object]
-            unicode_args: tuple[object, ...]
-            if op in _GRAPHEME_OPERATIONS:
+        elif (
+            op in _UNICODE_RESULTS
+            or op == grapheme_tools.COUNT_OP
+            or op in _CSV_OPERATIONS
+        ):
+            data_operation: Callable[..., object]
+            data_args: tuple[object, ...]
+            if op in _CSV_OPERATIONS:
+                data_operation = _CSV_OPERATIONS[op]
+                data_args = (request["value"],)
+                failure = ""
+            elif op in _GRAPHEME_OPERATIONS:
                 if request["grapheme_version"] != UNICODE_VERSION:
                     print("Incompatible Unicode grapheme data version", file=stderr)
                     return 1
-                unicode_operation = _GRAPHEME_OPERATIONS[op]
-                unicode_args = (request["value"],)
+                data_operation = _GRAPHEME_OPERATIONS[op]
+                data_args = (request["value"],)
                 failure = "Grapheme operation failed"
             elif op in _CASING_OPERATIONS:
                 if request["casing_version"] != CASING_VERSION:
                     print("Incompatible Unicode casing data version", file=stderr)
                     return 1
-                unicode_operation = _CASING_OPERATIONS[op]
-                unicode_args = (request["value"], request["locale"])
+                data_operation = _CASING_OPERATIONS[op]
+                data_args = (request["value"], request["locale"])
                 failure = "Casing operation failed"
             else:
-                unicode_operation = normalize
-                unicode_args = (request["value"], request["form"])
+                data_operation = normalize
+                data_args = (request["value"], request["form"])
                 failure = "Text normalization failed"
             try:
-                output = _unicode_reply(result_limit, unicode_operation, *unicode_args)
+                output = _bounded_data_reply(result_limit, data_operation, *data_args)
             except ExecutionStopped as error:
                 print(error, file=stderr)
                 if error.reason == TOTAL_SEQUENCE_LIMIT_ERROR:
                     return SEQUENCE_STOP_STATUS
                 return 1
             except (TypeError, ValueError) as error:
-                print(f"{failure}: {error}", file=stderr)
+                print(f"{failure}: {error}" if failure else str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _TZ_OPERATIONS:
             if (
@@ -1188,13 +1202,6 @@ def _serve(
                 output = json_value_reply(_URL_OPERATIONS[op](request["value"]))
             except (TypeError, ValueError) as error:
                 print(f"URL operation failed: {error}", file=stderr)
-                return GUEST_OPERATION_FAILED
-        elif op in _CSV_OPERATIONS:
-            try:
-                csv_result = _CSV_OPERATIONS[op](request["value"])
-                output = json.dumps(csv_result, ensure_ascii=True).encode("ascii")
-            except (TypeError, ValueError) as error:
-                print(str(error), file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op == SQLITE_SNAPSHOT_OPERATION:
             try:

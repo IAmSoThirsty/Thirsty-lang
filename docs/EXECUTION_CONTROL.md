@@ -390,6 +390,16 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[CSV parsing](GENERAL_PURPOSE_LANGUAGE.md#csv-result-costs) reserves row
+and field slots plus decoded UTF-16 units before building the table.
+Serialization reserves the UTF-16 length of the escaped document before
+joining it. Malformed data and CSV format limits remain catchable and
+spend no result units. Both hosts charge one step per started block of
+256 input code points in the document or separately in each field for
+serialization. Each row and field costs one additional step as it is
+built on parse or visited on serialization. The Node broker checks the
+remaining result allowance before encoding a reply.
+
 [Unicode transformations](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
 spend the UTF-16 length of their output. This includes `text.trim`,
 `text.normalize`, `casing.upper` and `casing.lower`. A grapheme split

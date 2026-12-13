@@ -717,6 +717,7 @@ def host_prelude(
             "/*__CSV_PARSE_REPLY__*/",
             (
                 "      if (op === 'csv-parse') return __csvRows(value, false);\n"
+                "      if (op === 'csv-stringify') __csvTextBytes(value, false);\n"
                 if csv
                 else ""
             ),
