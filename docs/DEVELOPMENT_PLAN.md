@@ -559,6 +559,10 @@ operand kinds. Selection keeps the first tied argument without converting
 it. Integer magnitude checks also apply to indirect calls to `abs`.
 See `tests/test_portable_extrema.py`.
 
+[Collection sums](GENERAL_PURPOSE_LANGUAGE.md#collection-sums) check every
+integer operand and running total on both ordinary hosts. Each visited item
+spends a step. See `tests/test_collection_sum_limits.py`.
+
 [Scalar string comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-strings)
 and string selection now meter the examined prefix on both ordinary hosts.
 The ordinary JavaScript compiler no longer creates arrays for both inputs.

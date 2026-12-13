@@ -1030,6 +1030,24 @@ Replacing a key at capacity preserves its position. Adding another key
 raises a recoverable error. Use comprehensions to build lists and dictionaries.
 A generator declared with `glass*` produces values on demand with `yield`.
 
+### Collection sums
+
+~~~thirsty
+import "thirst::collections" as c
+drink payments = [9, 5, -2]
+pour c.sum(payments)
+pour c.sum(c.tuple([1, 2.5]))
+~~~
+
+The program prints `12` and `3.5`. Integer inputs preserve an exact
+integer sum. An empty input gives integer zero. The first float changes
+the running total to floating point, so input order can affect rounding.
+Use the decimal module for exact decimal sums.
+
+Each addition respects the [integer limit](EXECUTION_CONTROL.md#integer-arithmetic-limits).
+With a four-bit limit, `c.sum([9, 7, -1])` stops at 16 before reaching
+the last item. The final value alone cannot establish that a sum fits.
+
 ### Collection transforms
 
 ~~~thirsty

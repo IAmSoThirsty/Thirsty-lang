@@ -292,6 +292,12 @@ the same limit. The check also applies when a program calls an alias of
 arithmetic. Each candidate after the first consumes one comparison step
 in addition to argument evaluation and any work charged by the comparison.
 
+[Collection sums](GENERAL_PURPOSE_LANGUAGE.md#collection-sums) spend one
+step per visited item. Each addition checks both integer operands and the
+integer running total, including intermediate values that would later
+cancel. After a floating-point input, each subsequent integer operand
+still has to fit. The scalar result costs no sequence units.
+
 This ceiling covers native integer arithmetic. Source acquisition, sequence
 sizes, and governed value projection have their own limits. Rebuild ordinary
 governed JavaScript artifacts with the compiler used by the launcher and

@@ -333,6 +333,12 @@ either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
 
+Collection sums in `thirst::collections` start with integer zero and
+add each element to the running total from left to right. Inputs may be
+reservoirs, tuples, byte sequences or ordered sets. Only finite `Int` and
+`Float` elements are accepted. A `Bool` or a non-finite result raises a
+recoverable error. Ordinary addition limits apply to every addition.
+
 Collection transforms in `thirst::collections` fix the callback input
 by taking a shallow snapshot of the reservoir, tuple, byte sequence or
 ordered set. Each callback sees the original elements in iteration order.

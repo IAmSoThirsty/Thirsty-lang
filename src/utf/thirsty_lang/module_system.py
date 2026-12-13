@@ -1340,11 +1340,14 @@ def _make_collections_module() -> dict:
     def sum(value) -> int | float:
         result: int | float = 0
         for item in sequence(value):
+            checkpoint_execution(step=True)
             if type(item) not in (int, float):
                 raise TypeError("sum requires finite Int or Float values")
             if type(item) is float and not math.isfinite(item):
                 raise ValueError("sum requires finite numbers")
+            check_integer_arithmetic(result, item)
             result += item
+            check_integer_arithmetic(result)
             if isinstance(result, float) and not math.isfinite(result):
                 raise ValueError("sum produced a non-finite result")
         return result
