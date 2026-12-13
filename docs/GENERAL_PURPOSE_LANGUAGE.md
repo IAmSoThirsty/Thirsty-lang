@@ -8,6 +8,16 @@ one-use signed stdout shields. [Development plan](DEVELOPMENT_PLAN.md) ·
 [Implementation qualification](operations/LANGUAGE_DEVELOPMENT_QUALIFICATION_20261118.md) ·
 [Shield contract](DEFENSIVE_COMPARTMENTS.md)
 
+## Identifying the running build
+
+`thirsty --version` and `tarl-lsp --version` identify the imported language
+package. A wheel uses its own installation record. A source checkout or
+editable install uses the version in its adjacent `pyproject.toml`. When
+ownership is ambiguous or the version is unavailable, both use the version
+stamped into the code. Generated documentation, the Chimera release resource
+and browser launchers use the same value. A browser launcher also checks the
+installed runtime's source fingerprint before running a program.
+
 ## Execution control: M4.1
 
 Every interpreter has finite default limits: 1,000,000 execution steps, a
