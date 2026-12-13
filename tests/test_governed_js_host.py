@@ -80,7 +80,9 @@ const assert = require('node:assert/strict');
 assert.throws(() => __slice([], null, null, 0n, '2:1'), /slice step cannot be zero/);
 assert.throws(() => __slice([], true, null, null, '3:1'), /slice start must be an Int/);
 assert.throws(() => __slice([], null, 2, null, '4:1'), /slice stop must be an Int/);
-assert.throws(() => __slice(new Map(), null, null, null, '5:1'), /slicing requires a list, string, tuple, or bytes/);
+assert.throws(() => __slice(new Map(), null, null, null, '5:1'), {
+  name: 'TypeError', message: '5:1: slicing requires a list, string, tuple, bytes, or Range',
+});
 assert.throws(() => __slice([1n, 2n, 3n, 4n], null, null, 1n, '6:1'), /step limit exceeded/);
 __steps = 0n;
 assert.throws(() => __slice('long', 0n, 0n, null, '7:1'), /step limit exceeded/);

@@ -279,12 +279,18 @@ The default is 65,536 bits. Valid ceilings are integers from zero through
 for the current run.
 
 The ceiling measures the bits in the absolute value of each `Int` operand
-to numeric `+`, `-`, `*`, `/`, `%`, and unary minus, including `Int` operands
+to numeric `+`, `-`, `*`, `/`, `%`, unary minus and `abs`, including `Int` operands
 in mixed `Int`/`Float` arithmetic. Zero occupies zero bits for this check.
 The resulting `Int` must also fit. Multiplication checks a lower bound from
 the input widths before allocating the product, then checks the exact result
 when the bound is one bit below its possible width. A violation stops the run
 with exit status 1, including inside guest recovery.
+
+For example, `abs(255)` fits eight bits and `abs(256)` stops the run under
+the same limit. The check also applies when a program calls an alias of
+`abs`. The selectors `min` and `max` compare existing values without integer
+arithmetic. Each candidate after the first consumes one comparison step
+in addition to argument evaluation and any work charged by the comparison.
 
 This ceiling covers native integer arithmetic. Source acquisition, sequence
 sizes, and governed value projection have their own limits. Rebuild ordinary
@@ -310,8 +316,53 @@ Only the selected positions count. A stride of zero raises a recoverable
 error. String bounds use Unicode code points in either direction. For
 example, `"a💧b"[::2]` costs two units and `"a💧b"[::-1]` costs four.
 Node scans string input under the step budget without building a separate
-array of all input characters. A full slice consumes its result size even
-if an immutable value can be reused.
+array of all input characters. A full slice of a stored sequence consumes its
+result size even if an immutable value can be reused.
+
+A [range view](GENERAL_PURPOSE_LANGUAGE.md#range-indexing-and-lazy-slices)
+only computes three integer bounds. It allocates no element slots and
+uses no sequence result units. Iterating a view still spends steps, and
+comprehensions over a view still charge their selected rows.
+
+Scalar string comparisons charge one step per started block of 256 code point pairs,
+including the first unequal pair. The scan ends at that pair or when either
+operand ends. Empty strings require no pair comparisons. A common prefix of
+256 characters followed by a differing pair costs two scan steps. Comparing
+a 256-character string with a longer string that starts with it costs one.
+String selection by `min` and `max` adds this charge to each candidate's
+comparison step. No sequence result units are spent on the comparison.
+Container equality, hashing and policy expressions have separate rules.
+
+Direct list, tuple and byte comparisons charge for paired slots as they
+are examined. Each visited pair costs one step. Nested sequences charge
+their own visited pairs, and strings add their scalar scan cost. The same
+charges apply when selecting sequences with `min` and `max`. Equality can
+reject unequal lengths without visiting a slot. Ordering stops at the
+first unequal pair. Comparing identical sequence objects requires no scan.
+The nesting limit of 64 counts the outer pair. Hitting it raises a
+recoverable error. Exhausting the step budget remains terminal. These
+rules cover direct sequences and their nested sequence members. Dictionary
+and set internals retain their own equality and key budgets.
+
+For string `length` and `size`, both hosts charge one step per started
+block of 256 Unicode code points. String `get` and bracket indexing
+charge up to and including the requested character, starting at the
+end for negative indices. An out-of-bounds integer costs one full scan.
+An empty string has no scan cost. The Node host walks the original
+text without allocating an array of characters.
+
+[Membership](GENERAL_PURPOSE_LANGUAGE.md#membership-with-contains) in a
+range checks the bounds and the step without walking the interval.
+Searching a list, tuple or producer spends one step per examined element
+in addition to producer work. Each candidate comparison adds the applicable
+text scan or sequence pair charges. For example, finding a 257-character
+string at the start of a list costs one element visit and two scan steps.
+An identical sequence object needs only the visit. Unvisited candidates
+consume no steps. The first match ends traversal and closes
+a suspended generator. A terminal stop abandons it without guest cleanup.
+String and Bytes searches charge the input and pattern separately, one
+step per started block of 256 Unicode code points or bytes. A single
+integer byte has no pattern charge.
 
 Builtin `push` and the `thirst::reservoir` append operations also enforce the
 one-million-element ceiling on an existing reservoir. The capacity check and
@@ -326,11 +377,40 @@ The default allowance is 16,777,216 units. The ordinary reference and Node
 hosts accept integers from zero through `2**63 - 1`. Shield modules use
 their own versioned execution controls.
 
-Repetition in either operand order, concatenation, reservoir combination
-and slicing consume the same allowance. The host checks the individual result first.
+Repetition in either operand order, concatenation, reservoir combination,
+slicing, collection `sort`, builtin `split` and the text module's `split`,
+`join` and `replace` consume the same allowance. The host checks the individual result first.
 If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
+
+[Collection transforms](GENERAL_PURPOSE_LANGUAGE.md#collection-transforms)
+use the same allowance. Both `map` and `group_by` reserve one slot per
+input item before copying. Each grouped value occupies one list slot.
+The dictionary retains its separate key limit. A filter spends one slot
+per retained item after evaluating the predicate and before appending.
+A reduction spends no result units of its own. Operations inside callbacks
+share the remaining allowance. Errors do not refund reservations.
+The four functions spend one step per snapshot item and one per callback
+dispatch in addition to ordinary call costs.
+
+[Stable sorting](GENERAL_PURPOSE_LANGUAGE.md#stable-sorting) reserves one
+slot per input item before copying or calling the key function. A later
+key or comparison error leaves the reservation spent. Each copied item
+and each key evaluation costs one step in addition to normal call costs.
+Each merge pass costs one step per item moved, including a trailing run,
+plus one step per comparison and the usual text and nested sequence costs.
+Adjacent runs start at width one and double in width after each pass.
+
+Splitting costs one slot per returned field plus the UTF-16 code units in
+the retained text. For example, `split("a,,b", ",")` costs five units,
+including one for the empty field. Splitting an empty string on whitespace
+returns no fields and costs zero. Splitting it on a comma returns one
+empty field and costs one. Joining and replacing charge the UTF-16 length
+of the final string, including any separators or replacements used.
+Each operation spends a step per started block of 256 input code points
+per text argument. It also spends one step per literal match, whitespace
+field or joined element.
 
 For example, `"ab" * 3` costs six units. Joining that result to `"!"` costs
 another seven. With a limit of twelve, the run stops before the join.

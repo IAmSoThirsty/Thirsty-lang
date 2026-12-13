@@ -4,6 +4,7 @@ Evaluates Thirsty-Lang AST programs with full environment scoping,
 governance enforcement, tail-call optimization, and async support.
 """
 
+import operator
 import os
 import sys
 from collections.abc import Callable, Collection
@@ -128,6 +129,8 @@ from utf.thirsty_lang.module_system import (
     LockedImports,
     _OrderedSet,
     check_native_dictionary_key,
+    collection_contains,
+    collection_get,
     resolve_import,
     validate_stdlib_exports,
 )
@@ -140,9 +143,9 @@ from utf.thirsty_lang.mutable_contracts import (
 )
 from utf.thirsty_lang.range_value import RangeValue
 from utf.thirsty_lang.result_value import ResultValue
+from utf.thirsty_lang.sequence_comparison import compare_values
 from utf.thirsty_lang.sequences import (
     check_sequence_concatenation,
-    get_index,
     get_slice,
     repeat_sequence,
     set_index,
@@ -182,6 +185,15 @@ from utf.thirsty_lang.typesys import (
     type_from_name,
 )
 from utf.thirsty_lang.unfold_value import UNFOLD_MODULE, UnfoldValue
+
+_COMPARISONS = {
+    TokenType.EQEQ: operator.eq,
+    TokenType.NE: operator.ne,
+    TokenType.LT: operator.lt,
+    TokenType.LE: operator.le,
+    TokenType.GT: operator.gt,
+    TokenType.GE: operator.ge,
+}
 
 _OMITTED_ARGUMENT = object()
 
@@ -847,6 +859,8 @@ class Interpreter:
         """Register builtin functions in the global environment."""
         builtins_map = {
             **BUILTINS,
+            "contains": self._builtin_contains,
+            "get": self._builtin_get,
             "print": self._builtin_print,
             "pour": self._builtin_pour,
         }
@@ -877,6 +891,15 @@ class Interpreter:
                 stream.flush()
 
             dispatch.publish(write_and_flush)
+
+    @staticmethod
+    def _builtin_get(value: object, index: object) -> object:
+        if type(value) is _SourceNamespace:
+            return value[index]
+        return collection_get(value, index)
+
+    def _builtin_contains(self, value: object, item: object) -> bool:
+        return collection_contains(self._iteration_source(value), item)
 
     def _builtin_print(self, *args):
         self._publish_stdout(*args)
@@ -4023,11 +4046,7 @@ class Interpreter:
         """obj[index] — index a reservoir (list), dict, or string."""
         obj = self._evaluate_impl(expr.obj)
         index = self._evaluate_impl(expr.index)
-        if type(obj) is dict:
-            check_native_dictionary_key(index)
-        return (
-            obj[index] if isinstance(obj, _SourceNamespace) else get_index(obj, index)
-        )
+        return self._builtin_get(obj, index)
 
     def _evaluate_slice(self, expr: SliceExpr) -> object:
         """Evaluate receiver and provided bounds once, then validate and slice."""
@@ -4060,19 +4079,9 @@ class Interpreter:
             and type(right) in (int, float)
         ):
             check_integer_arithmetic(left, right, product=op == TokenType.STAR)
-        if op == TokenType.EQEQ:
-            return left == right
-        elif op == TokenType.NE:
-            return left != right
-        elif op == TokenType.LT:
-            return left < right
-        elif op == TokenType.LE:
-            return left <= right
-        elif op == TokenType.GT:
-            return left > right
-        elif op == TokenType.GE:
-            return left >= right
-        elif op == TokenType.PLUS:
+        if op in _COMPARISONS:
+            return compare_values(left, right, _COMPARISONS[op])
+        if op == TokenType.PLUS:
             kind = type(left)
             if kind is type(right) and (
                 kind is str or kind is list or kind is tuple or kind is bytes
@@ -4209,7 +4218,7 @@ class Interpreter:
         obj = self._evaluate_impl(expr.obj)
         name = expr.member
         if type(obj) is RangeValue:
-            if name in ("start", "stop", "step"):
+            if name in ("start", "stop", "step", "length"):
                 return getattr(obj, name)
             raise NameError(f"Range has no field '{name}'")
         if type(obj) is ResultValue:

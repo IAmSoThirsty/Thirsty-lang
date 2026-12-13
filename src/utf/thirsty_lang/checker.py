@@ -2499,6 +2499,14 @@ class Checker:
         *,
         assignment: bool,
     ) -> Type:
+        if isinstance(collection_type, ModuleType) and not assignment:
+            if not isinstance(index_type, (StringType, AnyType, ErrorType)):
+                self._unsupported(expr.index, "Module export name must be a String")
+                return ErrorType()
+            if isinstance(expr.index, StringLiteral):
+                member = MemberAccess(expr.span, expr.obj, expr.index.value)
+                return self._check_member_type(collection_type, member)
+            return AnyType()
         if isinstance(collection_type, QuenchedType):
             if not isinstance(index_type, (StringType, AnyType, ErrorType)):
                 self._unsupported(expr.index, "Quenched indices must be Strings")
@@ -2523,7 +2531,8 @@ class Checker:
                 )
             return collection_type.value_type
         if isinstance(
-            collection_type, (ReservoirType, StringType, BytesType, TupleType)
+            collection_type,
+            (ReservoirType, StringType, BytesType, TupleType, RangeType),
         ):
             if not isinstance(index_type, (IntType, AnyType, ErrorType)):
                 self._unsupported(expr.index, "Sequence index must be an Int")
@@ -2531,7 +2540,7 @@ class Checker:
                 return collection_type.inner_type
             if assignment:
                 self._unsupported(expr, f"{collection_type} indices cannot be assigned")
-            if isinstance(collection_type, BytesType):
+            if isinstance(collection_type, (BytesType, RangeType)):
                 return IntType()
             if isinstance(collection_type, TupleType):
                 if isinstance(collection_type, PositionalTupleType):
@@ -2580,6 +2589,118 @@ class Checker:
             return None
         return descriptor if isinstance(descriptor, FountainConstructorType) else None
 
+    def _check_extrema_call(
+        self, name: str, expr: CallExpr, argument_types: list[Type]
+    ) -> Type:
+        """Preserve the winning argument's type, including mutable aliases."""
+        if not argument_types or (name == "abs" and len(argument_types) != 1):
+            self.errors.append(
+                make_error(
+                    "E030",
+                    span=expr.span,
+                    name=name,
+                    expected=1 if name == "abs" else "at least 1",
+                    got=len(argument_types),
+                )
+            )
+            return ErrorType()
+        if expr.arg_names:
+            self._unsupported(expr, f"{name} requires positional arguments")
+            return ErrorType()
+        if name == "abs":
+            for item in _alternatives(argument_types[0]):
+                if not isinstance(
+                    item, (IntType, FloatType, DecimalType, AnyType, ErrorType)
+                ):
+                    self._unsupported(
+                        expr.args[0], "abs requires Int, Float or Decimal"
+                    )
+                    return ErrorType()
+            return argument_types[0]
+        if len(argument_types) == 1:
+            return argument_types[0]
+
+        # Only Int and Float share an ordering across different scalar kinds.
+        family = None
+        for argument, supplied in zip(expr.args, argument_types, strict=True):
+            for item in _alternatives(supplied):
+                if isinstance(item, (AnyType, ErrorType)):
+                    continue
+                if isinstance(item, (IntType, FloatType)):
+                    kind: type[Type] | None = IntType
+                elif isinstance(item, TupleType):
+                    kind = TupleType
+                elif isinstance(
+                    item, (DecimalType, StringType, ReservoirType, BytesType)
+                ):
+                    kind = type(item)
+                else:
+                    kind = None
+                if kind is None or (family is not None and family != kind):
+                    self._unsupported(
+                        argument, f"{name} requires mutually ordered arguments"
+                    )
+                    return ErrorType()
+                family = kind
+
+        if any(isinstance(item, AnyType) for item in argument_types):
+            return AnyType()
+        result = ValueChoiceType(tuple(argument_types))
+        return result.alternatives[0] if len(result.alternatives) == 1 else result
+
+    def _check_collection_call(
+        self, name: str, expr: CallExpr, argument_types: list[Type]
+    ) -> Type:
+        """Check direct builtin calls without visiting arguments twice."""
+
+        minimum = 2 if name == "get" else 1
+        maximum = 1 if name == "pop" else 2
+        if not minimum <= len(argument_types) <= maximum:
+            self.errors.append(
+                make_error(
+                    "E030",
+                    span=expr.span,
+                    name=name,
+                    expected=minimum if minimum == maximum else "1 to 2",
+                    got=len(expr.args),
+                )
+            )
+            return ErrorType()
+        if expr.arg_names:
+            self._unsupported(expr, f"{name} requires positional arguments")
+            return ErrorType()
+        if name == "split":
+            for position, supplied in enumerate(argument_types):
+                for item in _alternatives(supplied):
+                    if isinstance(item, (StringType, AnyType, ErrorType)):
+                        continue
+                    if position == 1 and isinstance(item, VoidType):
+                        continue
+                    expected = "String or none" if position else "String"
+                    self._unsupported(expr.args[position], f"split requires {expected}")
+            return ReservoirType(StringType())
+
+        receivers = _alternatives(argument_types[0])
+        if name == "pop":
+            results: list[Type] = []
+            for receiver in receivers:
+                if isinstance(receiver, ReservoirType):
+                    results.append(unify(receiver.inner_type, VoidType()))
+                elif isinstance(receiver, (AnyType, ErrorType)):
+                    results.append(receiver)
+                else:
+                    self._unsupported(expr.args[0], "pop requires a reservoir")
+                    results.append(ErrorType())
+            return _join_types(results)
+
+        access = Subscript(expr.span, *expr.args)
+        targets = [
+            self._subscript_type(item, argument_types[1], access, assignment=False)
+            for item in receivers
+        ]
+        slot = self._literal_slot(access)
+        return self._check_expr(slot) if slot is not None else _join_types(targets)
+
     def _check_invocation(
         self,
         expr: CallExpr | NewExpr,
@@ -2587,9 +2708,21 @@ class Checker:
         callee_type: Type,
         argument_types: list[Type],
     ) -> Type:
-        result = self._check_call_signature(
-            callee_type, expr.args, argument_types, expr, callee
-        )
+        if (
+            isinstance(expr, CallExpr)
+            and isinstance(callee, Identifier)
+            and callee.name in ("get", "pop", "split", "abs", "min", "max")
+            and (binding := self.scope.lookup(callee.name)) is not None
+            and binding.get("kind") == "builtin"
+        ):
+            if callee.name in ("abs", "min", "max"):
+                result = self._check_extrema_call(callee.name, expr, argument_types)
+            else:
+                result = self._check_collection_call(callee.name, expr, argument_types)
+        else:
+            result = self._check_call_signature(
+                callee_type, expr.args, argument_types, expr, callee
+            )
         if self._invocation_instructions is not None:
             self._invocation_instructions[id(expr)] = CallInstruction(
                 callee,
@@ -2778,7 +2911,7 @@ class Checker:
             )
             return ErrorType()
         if isinstance(object_type, RangeType):
-            if not assignment and expr.member in ("start", "stop", "step"):
+            if not assignment and expr.member in ("start", "stop", "step", "length"):
                 return IntType()
             self._unsupported(
                 expr,
@@ -3394,6 +3527,7 @@ class Checker:
                         StringType,
                         BytesType,
                         TupleType,
+                        RangeType,
                         AnyType,
                         ErrorType,
                     ),
@@ -3402,7 +3536,7 @@ class Checker:
             ):
                 self._unsupported(
                     expr.obj,
-                    "Slicing requires a sequence (list, string, tuple, or bytes)",
+                    "Slicing requires a sequence (list, string, tuple, bytes, or Range)",
                 )
                 slice_type = ErrorType()
             elif any(

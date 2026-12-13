@@ -248,6 +248,68 @@ M3.1's recorded proof-boundary repair advanced Shadow admission to engine
 that engine. Historical verification preserves integrity evidence; it does not
 independently replay the stored proof.
 
+## Absolute value and ordered selection
+
+Use `abs` for the magnitude of an `Int`, `Float`, or exact `Decimal`.
+Use `min` and `max` with positional arguments to select the least or greatest
+value. Both keep the first argument that wins a tie, including its type and
+any alias to a collection. A single argument passes through unchanged.
+
+~~~thirsty
+drink offset: Int = -17
+drink distance: Int = abs(offset)
+pour distance
+pour min(25, distance, 30)
+pour max(0.5, 0.75, 0.25)
+pour min(1.0, 1)
+~~~
+
+This prints `17`, `17`, `0.75` and `1.0` on separate lines.
+A comparison can mix integers and floats. Compare decimals with decimals,
+strings with strings, or sequences of the same kind with orderable items.
+A list passed on its own stays a list. For example, `min([4, 2])` returns
+`[4, 2]`. Comparing scalar Booleans or applying `abs` to one is an error.
+These builtins work in functions with an empty effect bound. Printing the
+result still requires permission to write to standard output.
+
+### Comparing strings
+
+Strings compare by Unicode code point, from left to right. The first
+difference determines the order. An exact prefix sorts before a longer
+string. Comparisons preserve spelling, case and combining marks.
+
+~~~thirsty
+drink stem = "café"
+pour stem < stem + "s"
+pour stem == "cafe"
+pour min("delta", "alpha")
+~~~
+
+The program prints `True`, `False` and `alpha`. Direct string comparisons,
+including those made by `min` and `max`, spend steps only on the portion
+examined. A long common prefix can exhaust the
+[execution budget](EXECUTION_CONTROL.md#sequence-result-limits).
+
+### Comparing nested sequences
+
+Compare two lists, two tuples or two byte sequences from left to right.
+The first unequal pair decides the order. When the shared portion is
+equal, the shorter sequence sorts first. Nested pairs follow the same rule.
+
+~~~thirsty
+drink early = [[1, 4], [2]]
+drink late = [[1, 4], [3]]
+pour early < late
+pour min(late, early)
+pour [1, 2] == [1, 2, 3]
+~~~
+
+This prints `True`, `[[1, 4], [2]]` and `False`. Only visited pairs consume
+comparison steps. Text within a pair also uses the string scan allowance.
+Comparing a sequence to itself succeeds without descent. Distinct cyclic
+sequences can reach the nesting limit. That error is recoverable, while
+exhausting the host step budget stops the entire run.
+
 ## Boolean and type coherence (M3.2)
 
 Scalar Boolean values no longer act as numbers in language operators.
@@ -968,6 +1030,54 @@ Replacing a key at capacity preserves its position. Adding another key
 raises a recoverable error. Use comprehensions to build lists and dictionaries.
 A generator declared with `glass*` produces values on demand with `yield`.
 
+### Collection transforms
+
+~~~thirsty
+import "thirst::collections" as c
+drink samples = [1, 2, 3]
+glass doubled(n) { return n * 2 }
+glass even(n) { return n % 2 == 0 }
+glass add(a, b) { return a + b }
+pour c.map(doubled, samples)
+pour c.filter(even, samples)
+pour c.reduce(add, samples, 0)
+~~~
+
+The three results are `[2, 4, 6]`, `[2]` and `6`. To keep all the
+original items in groups, use `c.group_by(even, samples)`. The first
+group contains 1 and 3 and the second contains 2.
+
+Each call takes a shallow snapshot before the first callback. Appending,
+replacing or removing entries in the input cannot change the remaining
+visits. Nested objects stay shared. The callback still runs under the
+caller's policy and authority. A failed callback ends the traversal.
+
+The [result allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+must fit the entire output of `map` or all the grouped items of `group_by`
+before the first call. Filtering spends a slot after a predicate accepts
+an item. An effect in that predicate can therefore precede a limit stop.
+Use a pure predicate when earlier output would be undesirable.
+
+### Stable sorting
+
+Use the second argument to choose descending order and the third to
+select a key. Rows with the same rank keep their original order.
+
+~~~thirsty
+import "thirst::collections" as c
+drink scores = [[2, 7], [1, 4], [2, 9]]
+glass rank(row) { return row[0] }
+pour c.sort(scores, true, rank)
+pour scores
+~~~
+
+The first line is `[[2, 7], [2, 9], [1, 4]]`. The second shows the
+original input. Sorting takes a shallow snapshot, then calls the key
+once per item in input order. Appending to the original list from a
+key function cannot add work to this sort. The elements themselves
+remain shared. A [result limit](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+that cannot fit the list stops the run before any key effects.
+
 ### Typed ordered sets
 
 ```thirsty
@@ -1263,11 +1373,10 @@ pour squares["three"]
 This prints `9` on both hosts. A `Range` stores its three bounds and
 can be iterated again from the start. `start`, `stop`, and `step`
 are read-only fields. Ranges compare by their stored bounds. Use them in
-`for` loops and either comprehension form. Each iteration consumes the
+`for` loops and reservoir, dictionary or set comprehensions. Each iteration consumes the
 host's step budget, including iterations that a comprehension filters out.
 The range itself uses constant space in the number of elements. A
-comprehension still allocates its result. Range indexing and slicing are
-outside the current interface.
+comprehension still allocates its result.
 
 TARL approves the import on target `thirst::range`. Range construction,
 field reads, and traversal are ordinary computation and can run inside an
@@ -1275,6 +1384,98 @@ empty function effect bound. Effects inside a loop or comprehension still
 require their own authority. Where the reference host projects a range into
 a policy context, it projects the bounds without enumerating the values.
 
+
+### Range indexing and lazy slices
+
+A range can describe billions of positions while keeping just three bounds.
+Read its exact count with `values.length`, `length(values)` or `size(values)`.
+Negative indices count from the end. A slice returns another replayable
+`Range`, so it can be indexed or sliced again before iteration.
+
+~~~thirsty
+import "thirst::range" as ranges
+drink values: Range = ranges.between(3, 14, 3)
+drink recent: Range = values[::-2]
+pour values.length
+pour values[-1]
+pour [i for i in recent]
+pour [i for i in recent]
+pour values[:] == values
+~~~
+
+This prints `4`, `12`, `[12, 6]` twice, and `True`. An index outside the
+range fails. Slices clip their bounds and reject a zero step. Full
+forward slices preserve the original stop, even when the step would
+pass it. The resulting start, stop and multiplied step must each fit the
+4096-bit limit. Invalid slices raise a recoverable error.
+
+### Reading and removing items
+
+`get(value, index)` reads the same item as `value[index]`. Both forms
+require an exact integer for a sequence, including a lazy range. A
+negative index counts from the end. Dictionary reads use the key as
+given. Read a module export by its string name. Missing keys and
+out-of-range positions raise recoverable errors.
+
+~~~thirsty
+import "thirst::range" as ranges
+drink slots = ranges.between(2, 20, 3)
+drink pending: Reservoir[Int] = [4, 9]
+pour get(slots, -1)
+pour get("café", -1)
+pour get({"ready": 3}, "ready")
+pour pop(pending)
+pour pending
+pour pop(pending)
+pour pop(pending)
+~~~
+
+This prints `17`, `é`, `3`, `9`, `[4]`, `4` and `None`. All aliases see
+`pop` remove the last item. An empty reservoir returns `none`. The
+element type still applies to future writes.
+
+The module helper `thirst::reservoir.get` accepts only reservoirs and
+returns `none` for negative or out-of-range positions.
+
+### Membership with contains
+
+Use `contains(value, item)` to test whether a collection includes an item.
+A dictionary searches its keys. A string searches for a substring. Bytes
+accept a byte value or a consecutive sequence of bytes.
+
+~~~thirsty
+import "thirst::range" as ranges
+import "thirst::collections" as c
+drink slots = ranges.between(2, 20, 3)
+pour contains(slots[::-1], 17)
+pour contains(slots, 18)
+pour contains("write stdout", "stdout")
+pour contains(c.bytes([65, 66, 67]), c.bytes([66, 67]))
+pour contains({"read": 1}, "read")
+~~~
+
+The results are `True`, `False`, `True`, `True` and `True`. Both hosts
+check a range using its bounds and step, even for a reversed slice.
+Lists, tuples and lazy producers stop on the first match. A successful
+early return closes a suspended generator under the caller's authority.
+Errors from cleanup can prevent the result from being returned.
+
+#### Comparing membership candidates
+
+A search also spends steps comparing each candidate with the requested
+value. Strings and nested sequences use the same comparison budget as
+direct equality. A match leaves later candidates unexamined.
+
+~~~thirsty
+drink entry = ["read", "inbox"]
+drink grants = [entry, ["write", "archive"]]
+pour contains(grants, ["read", "inbox"])
+pour contains(grants, ["write", "inbox"])
+~~~
+
+The first search prints `True` and the second prints `False`. Finding a
+matching entry only answers a data question. Permission to perform the
+action still comes from the host policy.
 
 ## Shared task operations
 
@@ -3020,8 +3221,9 @@ the host builds the request, and the receiver bounds its read before decoding.
 Integers retain up to 4,300 decimal digits.
 
 Governed Node provides all 26 functions in the collection library.
-Callbacks run under the active effect bounds and policy. Sorting takes a
-shallow snapshot before calling its key function. Both hosts accept the same
+Callbacks run under the active effect bounds and policy. Collection
+transforms and sorting take a shallow snapshot before invoking callbacks.
+Both hosts accept the same
 portable immutable keys for dictionary construction, grouping, copies and
 merges. The builtins include `length`, `size` and typed list `push`. Dot
 notation reads string fields. Use subscripts for other keys.
@@ -3699,6 +3901,30 @@ run. An effect inside the bound must still pass the applicable TARL and
 authority checks. Build proof manifests record the declared pairs in
 `effect_bound`. Standalone JavaScript and LLVM builds reject this clause.
 
+### Splitting text into fields
+
+Use `split(value)` to separate words. Leading and trailing whitespace
+is ignored and each run of whitespace separates two words. Passing
+`none` as the separator has the same meaning. Supply a nonempty string
+to split on that exact sequence and retain empty fields.
+
+~~~thirsty
+import "thirst::text" as text
+drink words: Reservoir[String] = split("  north   west  ")
+drink fields = split("a::b::", "::")
+pour words
+pour fields
+pour text.join(fields, "/")
+pour text.replace("red red", "red", "blue", 1)
+~~~
+
+This prints `['north', 'west']`, `['a', 'b', '']`, `a/b/` and `blue red`.
+The builtin requires no import. For compatibility with the original
+builtin, its whitespace set includes Unicode White_Space and the four
+control characters U+001C through U+001F. The module's `trim` uses only
+White_Space. Use `text.split` with a literal separator and a count to
+limit how many matches are consumed.
+
 ### Literal Unicode text tools
 
 On the reference and governed Node hosts, import `"thirst::text"` for
@@ -3714,7 +3940,7 @@ glass display_row(raw: String) -> String effects [] {
     return text.join(fields, " / ")
 }
 
-pour display_row("　alpha|🙂|beta　")
+pour display_row("\talpha|café|beta\t")
 ```
 
 | Function | Behavior |
@@ -3730,8 +3956,10 @@ pour display_row("　alpha|🙂|beta　")
 A supplied count must be an Int from 0 to 1,048,576. Omit it to request all
 matches within the resource limits. Each text argument and result is limited
 to 1 MiB of UTF-8 and must consist of valid Unicode scalars. Split, join, and
-replace process at most 65,536 pieces. Node also charges text validation and
-piece processing against its execution step budget.
+replace process at most 65,536 pieces. Both hosts charge input validation
+and piece processing for these operations and apply the
+[total sequence allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+to their results. The same limits apply to builtin `split`.
 
 Importing the namespace requires TARL admission for `import thirst::text`.
 Subsequent text operations use no ambient resources and can run inside

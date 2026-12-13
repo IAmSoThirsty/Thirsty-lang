@@ -243,12 +243,51 @@ also cover the separate two-argument namespace function `flood`.
 
 ### Sequence operations (M3.1)
 
-`value[index]` reads a native list, string, tuple, or bytes value using an
+`value[index]` reads a native list, string, tuple, bytes value or `Range` using an
 exact `Int`; booleans and coercible host objects are rejected. Negative
 indices count from the end; an out-of-range scalar index raises `IndexError`.
 String indices address Unicode code points and return `String`, without
 normalization or grapheme segmentation. Bytes indices return `Int`.
 Dictionary indexing retains native key lookup and missing-key errors.
+
+An integer `Range` supports read-only scalar access returning `Int`.
+Its read-only `length` field and the `length` and `size` builtins return the
+exact number of terms. A slice of a range is a lazy `Range`. Normalize
+the slice against that count. Each clipped endpoint `i` maps to
+`start + i * step`, except that the position just past the end maps to
+the original exclusive stop. A full forward slice retains the original
+bounds, including on an empty range. Multiply the step by the slice stride.
+The constructor's 4096-bit bound applies to each resulting field.
+A slice never makes a range writable or adds fields to its policy projection.
+
+The two-argument builtin `get(value, index)` uses these same indexing
+rules. Module reads accept a string export name and preserve the original
+callable's authority. `pop(value)` requires a reservoir and removes its
+last item if present. It returns that item or `none` when empty. For
+direct calls the checker infers the index result or the element type
+joined with `Void`, respectively. When a builtin is passed through a
+dynamic binding the runtime still checks its arguments.
+
+The builtin `split(value[, separator])` returns a `Reservoir[String]`.
+Omitting the separator or passing `none` selects nonempty words separated
+by whitespace. A literal separator must be a nonempty string. Consume
+matches from left to right without overlap, preserving empty fields. Both
+modes accept at most 1 MiB of UTF-8 per argument and return at most
+65,536 fields. Invalid arguments and excess fields are recoverable errors.
+Exhausting the run's sequence allowance stops execution.
+
+The builtin `contains(value, item)` returns a boolean. For a range, a candidate
+must equal an integer term. Integral floats and booleans participate in
+numeric equality. Lists, tuples and iterable producers use element equality.
+Membership comparisons of string and sequence elements share the direct
+comparison charges and nesting limit. They preserve native element equality
+for Boolean and numeric pairs. The first match ends the search.
+Dictionaries and sets use their respective key and member lookup rules.
+A string accepts only a substring. Bytes accept a contiguous Bytes value
+or an integer in 0 through 255, with booleans equal to 0 or 1. An empty
+substring or empty byte sequence matches even an empty value. Invalid
+operands raise a recoverable error. A policy denial or execution stop
+during traversal or disposal remains terminal.
 
 `value[start:stop:step]` returns the same sequence type, with exclusive stop,
 clipped bounds, and a nonzero step. Omitted or `none` bounds use sequence
@@ -274,6 +313,56 @@ Binary operands evaluate once, left to right, before validation. Short-circuit
 `and`/`or` still return an operand; `not` still uses truthiness. Native container
 comparisons and dictionary hashing/equality retain their existing semantics;
 this is not a recursive change to every value comparison.
+
+The positional builtin `abs(x)` preserves the numeric kind of its operand
+(`Int`, `Float` or `Decimal`). The magnitude of a floating negative zero is
+positive zero. The positional builtins `min(x, ...)` and `max(x, ...)` require
+at least one value. Arguments evaluate once in source order before selection.
+A single value is returned directly. For multiple values, the first is the
+initial selection. Replace it only when a later argument compares strictly
+less or greater, respectively, using ordinary ordering. Supported families
+are mixed `Int` and `Float`, `Decimal`, `String`, `Reservoir`, `Tuple` and
+`Bytes`. Sequences use their existing lexicographic comparison. The selected
+value retains its type and identity. Direct calls preserve possible result
+types in the checker. Dynamic comparisons are validated during execution.
+
+Strings compare by Unicode code point without normalization or case
+folding. The six scalar comparisons (`==`, `!=`, `<`, `<=`, `>`, `>=`)
+inspect a common prefix and stop at the first unequal pair or the end of
+either operand. A proper prefix sorts first. Equal strings require identical
+code points in order. These rules apply to string selection by `min` and
+`max` as well.
+
+Collection transforms in `thirst::collections` fix the callback input
+by taking a shallow snapshot of the reservoir, tuple, byte sequence or
+ordered set. Each callback sees the original elements in iteration order.
+`map` collects callback results. `filter` retains the original item for
+each truthy result. `group_by` preserves first key order and item order
+within each group. `reduce` folds from the left. Without an initial value
+it starts at the first item and rejects empty input. An explicit `none`
+is an initial value. These rules apply to eager operations. The separate
+`thirst::iter` producers retain their on-demand behavior.
+
+The collections module's `sort(values[, reverse[, key]])` accepts a
+reservoir, tuple, byte sequence or ordered set and returns a new reservoir.
+The default direction is ascending. A true Boolean selects descending order.
+After validation, the host reserves the result and snapshots the input
+before evaluating the optional key once per item in input order. Adjacent
+runs merge left to right, starting at width one. Each merge pass doubles
+the width. Take the right item only when its key is strictly less in
+ascending order or strictly greater in descending order. This preserves
+ties in both directions, including ties between Boolean and integer keys.
+See [execution costs](EXECUTION_CONTROL.md#total-sequence-results-in-one-run).
+
+Sequence comparisons between two reservoirs, two tuples or two byte
+sequences preserve native element equality, including nested Boolean and
+integer equivalence. The six direct relations and ordered selection visit
+corresponding slots from left to right. Equal children allow comparison to
+continue at the next slot. An unequal pair decides the relation. A proper
+prefix sorts before its extension. Equality and inequality can decide from
+different lengths alone. Identical sequence objects compare equal immediately.
+The ordinary hosts allow up to 64 nested sequence pairs along a comparison
+path. Further descent raises a recoverable error.
 
 Declared enum/struct identity is preserved through nested generic arguments,
 including forward function signatures and recursive struct fields. A same-named

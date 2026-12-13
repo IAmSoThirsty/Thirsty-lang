@@ -4,6 +4,7 @@ Import resolution, standard-library namespaces, and global builtins.
 """
 
 import json
+import operator
 import os
 import secrets
 import time
@@ -32,8 +33,14 @@ from utf.thirsty_lang import (
     timezone_tools,
     url_tools,
 )
-from utf.thirsty_lang.execution import charge_network, checkpoint_execution
+from utf.thirsty_lang.execution import (
+    charge_network,
+    charge_sequence_result,
+    check_integer_arithmetic,
+    checkpoint_execution,
+)
 from utf.thirsty_lang.file_lines import read_lines
+from utf.thirsty_lang.generator_cursor import managed_iteration
 from utf.thirsty_lang.governed_values import is_registered_enum_member
 from utf.thirsty_lang.js_input import FILE_CHUNKS_MODULE, FILE_LINES_MODULE, read_chunk
 from utf.thirsty_lang.json_schema import parse_checked_json
@@ -45,12 +52,14 @@ from utf.thirsty_lang.mutable_contracts import (
     checked_setitem,
 )
 from utf.thirsty_lang.range_value import RANGE_MODULE, RangeValue
+from utf.thirsty_lang.sequence_comparison import compare_values, stable_sort
 from utf.thirsty_lang.sequences import (
     COLLECTION_KEY_BYTES_PER_STEP,
     MAX_COLLECTION_KEY_DEPTH,
     MAX_COLLECTION_KEY_NODES,
     MAX_SEQUENCE_RESULT_UNITS,
     RESERVOIR_MODULE,
+    get_index,
 )
 from utf.thirsty_lang.source_limits import (
     SourceImportBudget,
@@ -1058,6 +1067,24 @@ class _OrderedSet:
         return "set(" + repr(list(self.__values)) + ")"
 
 
+def _collection_snapshot(values: Any, *, reserve_result: bool = True) -> list[Any]:
+    """Fix traversal order, reserving fixed-size results before guest effects."""
+    size = len(values)
+    if size > MAX_SEQUENCE_RESULT_UNITS:
+        raise ValueError("Sequence resource limit exceeded")
+    if reserve_result:
+        charge_sequence_result(size)
+    snapshot: list[Any] = []
+    for value in values:
+        checkpoint_execution(step=True)
+        if len(snapshot) == size:
+            raise ValueError("Collection size changed while taking a snapshot")
+        snapshot.append(value)
+    if len(snapshot) != size:
+        raise ValueError("Collection size changed while taking a snapshot")
+    return snapshot
+
+
 def _make_collections_module() -> dict:
     """Validated collections, functional transforms, and explicit binary values.
 
@@ -1065,7 +1092,6 @@ def _make_collections_module() -> dict:
     shallow; tuples and sets prevent structural mutation of those containers.
     """
     import math
-    from functools import reduce as _reduce
     from itertools import chain
 
     no_initial = object()
@@ -1087,18 +1113,34 @@ def _make_collections_module() -> dict:
 
     def map(fn: Callable[..., Any], values) -> list:
         callback(fn)
-        return [fn(item) for item in sequence(values)]
+        items = _collection_snapshot(sequence(values))
+        for index, item in enumerate(items):
+            checkpoint_execution(step=True)
+            items[index] = fn(item)
+        return items
 
     def filter(fn: Callable[..., Any], values) -> list:
         callback(fn)
-        return [item for item in sequence(values) if fn(item)]
+        result = []
+        for item in _collection_snapshot(sequence(values), reserve_result=False):
+            checkpoint_execution(step=True)
+            if fn(item):
+                charge_sequence_result(1)
+                result.append(item)
+        return result
 
     def reduce(fn: Callable[..., Any], values, init: object = no_initial) -> object:
         callback(fn)
-        items = sequence(values)
-        if init is no_initial:
-            return _reduce(fn, items)
-        return _reduce(fn, items, init)
+        total = init
+        for item in _collection_snapshot(sequence(values), reserve_result=False):
+            if total is no_initial:
+                total = item
+            else:
+                checkpoint_execution(step=True)
+                total = fn(total, item)
+        if total is no_initial:
+            raise TypeError("reduce() of empty iterable with no initial value")
+        return total
 
     def sort(
         values, reverse: bool = False, key: Callable[..., Any] | None = None
@@ -1107,7 +1149,7 @@ def _make_collections_module() -> dict:
             raise TypeError("reverse must be a Bool")
         if key is not None:
             callback(key)
-        return sorted(sequence(values), reverse=reverse, key=key)
+        return stable_sort(_collection_snapshot(sequence(values)), reverse, key)
 
     def unique(values) -> list:
         return list(_OrderedSet(sequence(values)))
@@ -1287,7 +1329,8 @@ def _make_collections_module() -> dict:
     def group_by(fn: Callable[..., Any], value) -> dict:
         callback(fn)
         groups: dict[Any, list] = {}
-        for item in sequence(value):
+        for item in _collection_snapshot(sequence(value)):
+            checkpoint_execution(step=True)
             key = fn(item)
             _hashable_guest(key)
             check_dictionary_entry(groups, key)
@@ -1946,17 +1989,106 @@ def _unsupported_builtin(*args: object) -> object:
     )
 
 
+def _charge_scan(size: int) -> None:
+    for _ in range(0, size, COLLECTION_KEY_BYTES_PER_STEP):
+        checkpoint_execution(step=True)
+
+
+def collection_contains(value: Any, item: Any) -> bool:
+    """Search native values or a managed producer under the caller's budget."""
+    if type(value) is RangeValue or type(value) is _OrderedSet:
+        return item in value
+    if type(value) is dict:
+        check_native_dictionary_key(item)
+        return item in value
+    if type(value) is str:
+        if type(item) is not str:
+            raise TypeError("String membership requires a String")
+        _charge_scan(len(value))
+        _charge_scan(len(item))
+        return item in value
+    if type(value) is bytes:
+        if type(item) is bytes:
+            _charge_scan(len(item))
+        elif type(item) is int or type(item) is bool:
+            if not 0 <= item <= 255:
+                raise ValueError("Bytes require integers from 0 to 255")
+        else:
+            raise TypeError("Bytes membership requires a byte or Bytes")
+        _charge_scan(len(value))
+        return item in value
+    with managed_iteration(value) as cursor:
+        for candidate in cursor:
+            checkpoint_execution(step=True)
+            # Preserve object identity for non-text values. String scans have
+            # the same cost even when a host happens to intern the operand.
+            if candidate is item and type(candidate) is not str:
+                return True
+            if compare_values(candidate, item, operator.eq):
+                return True
+    return False
+
+
+def collection_get(value: object, index: object) -> object:
+    """Apply the same key guards and text budget to get and bracket reads."""
+    if type(value) is dict:
+        check_native_dictionary_key(index)
+    elif type(value) is str and type(index) is int:
+        # Count from the end for negative indices.
+        # Clamp before charging so even an enormous miss costs at most one scan.
+        distance = index + 1 if index >= 0 else -index
+        _charge_scan(min(distance, len(value)))
+    return get_index(value, index)
+
+
+def _collection_length(value: Any) -> int:
+    if type(value) is str:
+        _charge_scan(len(value))
+    # Python len() cannot represent the cardinality of a very large range.
+    return value.length if type(value) is RangeValue else len(value)
+
+
+def _absolute_value(value: Any, /) -> int | float | decimal_value.DecimalValue:
+    if type(value) is int:
+        check_integer_arithmetic(value)
+        return abs(value)
+    if type(value) is float:
+        return abs(value)
+    if type(value) is decimal_value.DecimalValue:
+        return -value if value.coefficient < 0 else value
+    raise TypeError("abs requires Int, Float or Decimal")
+
+
+_ORDERED_TYPES = (int, float, decimal_value.DecimalValue, str, list, tuple, bytes)
+
+
+def _extreme(values: tuple[Any, ...], *, maximum: bool) -> Any:
+    """Choose an existing argument, preserving identity and the first tie."""
+    if not values:
+        raise ValueError("min and max require at least one argument")
+    better = operator.gt if maximum else operator.lt
+    best = values[0]
+    for index in range(1, len(values)):
+        checkpoint_execution(step=True)
+        candidate = values[index]
+        if type(candidate) not in _ORDERED_TYPES or type(best) not in _ORDERED_TYPES:
+            raise TypeError("min and max require ordered arguments")
+        if compare_values(candidate, best, better):
+            best = candidate
+    return best
+
+
 BUILTINS: dict[str, Callable[..., Any]] = {
-    "length": len,
-    "contains": lambda x, y: y in x,
-    "split": lambda s, sep=None: str.split(s, sep),
-    "abs": abs,
-    "min": lambda *args: min(args),
-    "max": lambda *args: max(args),
+    "length": _collection_length,
+    "contains": collection_contains,
+    "split": text_tools.split_fields,
+    "abs": _absolute_value,
+    "min": lambda *args: _extreme(args, maximum=False),
+    "max": lambda *args: _extreme(args, maximum=True),
     "push": _list_push,
     "pop": _list_pop,
-    "size": len,
-    "get": lambda x, i: x[i],
+    "size": _collection_length,
+    "get": collection_get,
     "flood": _list_flood,
     "condense": lambda q: q.get("value"),
     "evaporate": _evaporate_value,

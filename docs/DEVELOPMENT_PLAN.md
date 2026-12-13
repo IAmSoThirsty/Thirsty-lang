@@ -450,8 +450,17 @@ limits before duplicate removal.
 The [shared projection budget](EXECUTION_CONTROL.md#total-selected-rows-in-one-run)
 charges selected rows before guest code runs in a projection. Both ordinary
 hosts enforce one total across nested expressions and imported functions.
-This covers comprehension work within M4. General allocation accounting
-remains open.
+M4 also covers cumulative native sequence result limits on both ordinary
+hosts. [Range access](GENERAL_PURPOSE_LANGUAGE.md#range-indexing-and-lazy-slices)
+adds exact cardinality, scalar reads and lazy slices without materializing
+the interval. [Membership](GENERAL_PURPOSE_LANGUAGE.md#membership-with-contains)
+now supports both hosts, including bounded searches and early producer
+disposal. [Builtin reads and removals](GENERAL_PURPOSE_LANGUAGE.md#reading-and-removing-items)
+use checked indices and typed reservoirs on both hosts. String indexing
+and length have a shared work charge and avoid a temporary array of
+characters. [Text splitting](GENERAL_PURPOSE_LANGUAGE.md#splitting-text-into-fields),
+joining and replacement now share the run's sequence allowance on both
+ordinary hosts. General allocation accounting remains open.
 
 | Milestone | Work and prerequisites | Exit evidence |
 |---|---|---|
@@ -543,6 +552,39 @@ The same branch rules refine an immutable value after a proven test.
 uses the same continuation paths to prove an actual write. Core keeps
 observable none at declaration, and both hosts check writes to delayed typed
 bindings at runtime.
+
+[Absolute value and ordered selection](GENERAL_PURPOSE_LANGUAGE.md#absolute-value-and-ordered-selection)
+run on the reference and governed Node hosts. Direct calls check arity and
+operand kinds. Selection keeps the first tied argument without converting
+it. Integer magnitude checks also apply to indirect calls to `abs`.
+See `tests/test_portable_extrema.py`.
+
+[Scalar string comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-strings)
+and string selection now meter the examined prefix on both ordinary hosts.
+The ordinary JavaScript compiler no longer creates arrays for both inputs.
+The shield v1 emitter retains its original bytes for signed artifacts.
+See `tests/test_text_comparisons.py`.
+
+[Nested sequence comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-nested-sequences)
+charge for visited pairs and nested text in lists, tuples and bytes.
+The reference and governed Node hosts bound descent and retain existing
+element equality, prefix order and first-tie selection.
+See `tests/test_nested_comparisons.py`.
+
+[Membership candidate comparisons](GENERAL_PURPOSE_LANGUAGE.md#comparing-membership-candidates)
+use the same text and sequence budgets during list, tuple and producer
+search. Both hosts stop on exhaustion even inside generator cleanup and
+guest recovery. See `tests/test_membership_comparison_cost.py`.
+
+[Stable sorting](GENERAL_PURPOSE_LANGUAGE.md#stable-sorting) reserves the
+result before any key effects. Both ordinary hosts use the same merge
+order and charge nested and text comparisons. See
+`tests/test_portable_sort_budget.py`.
+
+[Collection transforms](GENERAL_PURPOSE_LANGUAGE.md#collection-transforms)
+bound callback input on both ordinary hosts. Tests cover appends and
+replacement during traversal, fixed and incremental result accounting,
+early stops and policy denial in `tests/test_collection_transform_budget.py`.
 
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)

@@ -5,6 +5,21 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.22] - 2026-12-12
+
+Development commits 201–210 after 0.9.1, ending at `d42abe5043ec435d2fc90261ce2c4f9bc964b259`. Local release tag `pypi-v0.9.22`.
+
+- Add exact length, indexing and lazy slices to portable integer ranges (`e01c413cd6f3`)
+- Support governed membership and arithmetic range lookup on both hosts (`c095da740758`)
+- Unify checked get and pop on both hosts and bound string access (`70a2f72a2b8d`)
+- Bound text results across hosts and implement portable field splitting (`2bd0ae24cf18`)
+- Implement checked absolute value and stable extrema on both governed hosts (`0d279b45e78f`)
+- Bound Unicode comparisons on both hosts and stream Node string ordering (`06be83e1ee71`)
+- Meter nested sequence comparisons and bound traversal on both hosts (`3d6315b14a9f`)
+- Account for nested comparisons during membership searches on both hosts (`4d7b2545212c`)
+- Reserve collection sort results and meter stable merges on both hosts (`99d0fa85836c`)
+- Bound eager collection transforms and preserve callback input on both hosts (`d42abe5043ec`)
+
 ## [0.9.21] - 2026-12-12
 
 Development commits 191–200 after 0.9.1, ending at `93c639d2a15dd64b0265cb8fc88e828eca1f8135`. Local release tag `pypi-v0.9.21`.

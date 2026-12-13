@@ -39,6 +39,7 @@ from utf.thirsty_lang.text_tools import (
     MAX_PARTS,
     MAX_TEXT_BYTES,
     NORMALIZATION_FORMS,
+    SPLIT_WHITESPACE,
     TEXT_MODULE,
     WHITE_SPACE,
 )
@@ -75,7 +76,18 @@ NODE_MODULES = (
     TSCGB_MODULE,
     *dict.fromkeys(module for module, _ in READ_TARGETS.values()),
 )
-NODE_BUILTINS = {"length": "__length", "size": "__length", "push": "__push"}
+NODE_BUILTINS = {
+    "length": "__length",
+    "size": "__length",
+    "push": "__push",
+    "contains": "__contains",
+    "get": "__builtinGet",
+    "pop": "__pop",
+    "split": "__splitFields",
+    "abs": "__absoluteValue",
+    "min": "__minimum",
+    "max": "__maximum",
+}
 JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 
@@ -213,6 +225,7 @@ NODE_STDLIB = (
     + f"const __keyBytesPerStep = {COLLECTION_KEY_BYTES_PER_STEP};\n"
     + f"const __keyDepth = {MAX_COLLECTION_KEY_DEPTH}, __keyNodes = {MAX_COLLECTION_KEY_NODES};\n"
     + f"const __textWhitespace = new Set({json.dumps(WHITE_SPACE)});\n"
+    + f"const __splitWhitespace = new Set({json.dumps(SPLIT_WHITESPACE)});\n"
     + f"const __normalizationForms = {json.dumps(NORMALIZATION_FORMS)};\n"
     + r"""
 function __member(value, name, loc) {
@@ -241,7 +254,8 @@ function __member(value, name, loc) {
     }
   }
   const nominal = __nominalValues.get(value);
-/*__FOUNTAIN_MEMBER__*/  if (nominal?.record) {
+/*__FOUNTAIN_MEMBER__*/  if (nominal?.kind === 'range' && name === 'length') return nominal.length;
+  if (nominal?.record) {
     if (!nominal.record.has(name)) throw new Error(loc + ': ' + nominal.name + ' has no field ' + name);
     return nominal.record.get(name);
   }
@@ -438,12 +452,98 @@ function __kind(value) {
   const kinds = {bigint: 'int', number: 'float', boolean: 'bool', string: 'string', function: 'function'};
   return kinds[typeof value] || 'object';
 }
+function __containsRange(record, item) {
+  if (typeof item === 'boolean' || Number.isInteger(item)) item = BigInt(item);
+  if (typeof item !== 'bigint') return false;
+  const start = record.get('start'), stop = record.get('stop'), step = record.get('step');
+  if (step > 0n ? item < start || item >= stop : item > start || item <= stop) return false;
+  return (item - start) % step === 0n;
+}
+function __textLength(text, loc) {
+  let length = 0;
+  for (const point of text) {
+    if (length++ % __keyBytesPerStep === 0) __step(loc);
+  }
+  return length;
+}
+function __chargeByteSearch(values) {
+  for (let i = 0; i < values.length; i += __keyBytesPerStep) __step('Bytes membership');
+}
+function __searchOctets(values) {
+  const bytes = Buffer.alloc(values.length);
+  for (let i = 0; i < values.length; ++i) bytes[i] = Number(values[i]);
+  return bytes;
+}
+const __contains = __stdlibFunction((value, item) => {
+  const nominal = __nominalValues.get(value);
+  if (nominal?.kind === 'range') return __containsRange(nominal.record, item);
+  if (value instanceof Map || value instanceof __GuestSet) return __collectionHas(value, item);
+  if (typeof value === 'string') {
+    if (typeof item !== 'string') throw new TypeError('String membership requires a String');
+    __textLength(value, 'String membership');
+    __textLength(item, 'String membership');
+    return value.includes(item);
+  }
+  const source = __immutableSequences.get(value);
+  if (source?.kind === 'bytes') {
+    const needle = __immutableSequences.get(item);
+    if (needle?.kind === 'bytes') {
+      __chargeByteSearch(needle.items);
+      __chargeByteSearch(source.items);
+      if (!needle.items.length) return true;
+      if (needle.items.length > source.items.length) return false;
+      return __searchOctets(source.items).includes(__searchOctets(needle.items));
+    }
+    if (typeof item === 'boolean') item = BigInt(item);
+    if (typeof item !== 'bigint') throw new TypeError('Bytes membership requires a byte or Bytes');
+    const byte = __checkedByte(item);
+    __chargeByteSearch(source.items);
+    return source.items.includes(byte);
+  }
+  for (const candidate of __iterate(value, 'contains')) {
+    __step('contains');
+    // Container equality permits Bool/number pairs, unlike scalar equality.
+    const match = typeof candidate === typeof item
+      ? __binary('==', candidate, item)
+      : __equal(candidate, item);
+    if (match) return true;
+  }
+  return false;
+}, 2);
 const __length = __stdlibFunction(value => {
-  if (typeof value === 'string') return BigInt(Array.from(value).length);
+  const nominal = __nominalValues.get(value);
+  if (nominal?.kind === 'range') return nominal.length;
+  if (typeof value === 'string') return BigInt(__textLength(value, 'length'));
   value = __immutableSequences.get(value)?.items ?? value;
   if (Array.isArray(value)) return BigInt(value.length);
   if (value instanceof Map || value instanceof __GuestSet) return BigInt(value.size);
   throw new TypeError('length requires a string or collection');
+}, 1);
+const __absoluteValue = __stdlibFunction(value => {
+  if (typeof value === 'bigint') {
+    // __neg checks the active integer ceiling even for a positive operand.
+    const opposite = __neg(value);
+    return value < 0n ? opposite : value;
+  }
+  if (typeof value === 'number') return Math.abs(value);
+  const decimal = __decimalValues.get(value);
+  if (decimal) return decimal.coefficient < 0n ? __neg(value) : value;
+  throw new TypeError('abs requires Int, Float or Decimal');
+}, 1);
+function __extreme(op, values) {
+  let best = values[0];
+  for (let i = 1; i < values.length; i++) {
+    __step('extremum comparison');
+    if (__binary(op, values[i], best)) best = values[i];
+  }
+  return best;
+}
+const __minimum = __stdlibFunction((...values) => __extreme('<', values), 1, Infinity);
+const __maximum = __stdlibFunction((...values) => __extreme('>', values), 1, Infinity);
+const __builtinGet = __stdlibFunction((value, key) => __get(value, key, 'get'), 2);
+const __pop = __stdlibFunction(list => {
+  if (!Array.isArray(list)) throw new TypeError('pop requires a list');
+  return list.length ? list.pop() : null;
 }, 1);
 const __push = __stdlibFunction((list, value) => {
   if (!Array.isArray(list)) throw new TypeError('push requires a list');
@@ -454,11 +554,67 @@ const __push = __stdlibFunction((list, value) => {
   else append();
   return BigInt(list.length);
 }, 2);
-function __transform(fn, values, collect) {
+function __transform(fn, values, collect, reserveResult = true) {
   if (typeof fn !== 'function') throw new TypeError('Expected a callable');
-  for (const item of __sequence(values)) {
+  for (const item of __collectionSnapshot(values, reserveResult)) {
+    __step('collection transform');
     collect(__call(fn, [item], 'collection callback'), item);
   }
+}
+function __collectionSnapshot(values, reserveResult = true) {
+  const input = __sequence(values);
+  const size = input.size ?? input.length;
+  if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+  if (reserveResult) __reserveSequenceUnits(size);
+  const snapshot = [];
+  for (const value of input) {
+    __step('collection snapshot');
+    if (snapshot.length === size) throw new RangeError('Collection size changed while taking a snapshot');
+    snapshot.push(value);
+  }
+  if (snapshot.length !== size) throw new RangeError('Collection size changed while taking a snapshot');
+  return snapshot;
+}
+function __stableSort(values, reverse = false, key = null) {
+  if (typeof reverse !== 'boolean') throw new TypeError('reverse must be a Bool');
+  if (key !== null && typeof key !== 'function') throw new TypeError('Expected a callable');
+  let items = __collectionSnapshot(values);
+  const size = items.length;
+  let keys = items;
+  if (key !== null) {
+    keys = [];
+    for (const item of items) {
+      __step('sort key');
+      keys.push(__call(key, [item], 'sort key'));
+    }
+  }
+  if (size < 2) return items;
+  let buffer = new Array(size);
+  let keyBuffer = key === null ? buffer : new Array(size);
+  for (let width = 1; width < size; width *= 2) {
+    for (let start = 0; start < size; start += 2 * width) {
+      const middle = Math.min(start + width, size);
+      const end = Math.min(middle + width, size);
+      let left = start, right = middle;
+      for (let target = start; target < end; target++) {
+        __step('sort merge');
+        let takeRight = left === middle;
+        if (!takeRight && right < end) {
+          __step('sort comparison');
+          const a = keys[reverse ? left : right], b = keys[reverse ? right : left];
+          // Collection ordering preserves the existing nested Bool/Int semantics.
+          takeRight = __binary('<', typeof a === 'boolean' ? BigInt(a) : a,
+                                    typeof b === 'boolean' ? BigInt(b) : b);
+        }
+        const index = takeRight ? right++ : left++;
+        buffer[target] = items[index];
+        if (key !== null) keyBuffer[target] = keys[index];
+      }
+    }
+    [items, buffer] = [buffer, items];
+    [keys, keyBuffer] = [keyBuffer, keys];
+  }
+  return items;
 }
 function __flatten(values) {
   const root = __sequence(values);
@@ -598,16 +754,21 @@ function __collections() {
     ['filter', __stdlibFunction((fn, values) => {
       const result = [];
       __transform(fn, values, (keep, item) => {
-        if (__truth(keep)) result.push(item);
-      });
+        if (__truth(keep)) {
+          __reserveSequenceUnits(1);
+          result.push(item);
+        }
+      }, false);
       return result;
     }, 2)],
     ['reduce', __stdlibFunction((fn, values, ...initial) => {
       if (typeof fn !== 'function') throw new TypeError('Expected a callable');
       let haveValue = initial.length === 1, total = initial[0];
-      for (const item of __sequence(values)) {
-        if (haveValue) total = __call(fn, [total, item], 'collection callback');
-        else { total = item; haveValue = true; }
+      for (const item of __collectionSnapshot(values, false)) {
+        if (haveValue) {
+          __step('collection transform');
+          total = __call(fn, [total, item], 'collection callback');
+        } else { total = item; haveValue = true; }
       }
       if (!haveValue) throw new TypeError('reduce() of empty iterable with no initial value');
       return total;
@@ -635,28 +796,7 @@ function __collections() {
       }
       return total;
     }, 1)],
-    ['sort', __stdlibFunction((values, reverse = false, key = null) => {
-      if (typeof reverse !== 'boolean') throw new TypeError('reverse must be a Bool');
-      if (key !== null && typeof key !== 'function') throw new TypeError('Expected a callable');
-      const snapshot = [];
-      for (const value of __sequence(values)) {
-        __step('sort');
-        snapshot.push(value);
-      }
-      const pairs = snapshot.map(value => {
-        if (key === null) return [value, value];
-        return [__call(key, [value], 'sort key'), value];
-      });
-      pairs.sort(([a], [b]) => {
-        __step('sort');
-        a = typeof a === 'boolean' ? BigInt(a) : a;
-        b = typeof b === 'boolean' ? BigInt(b) : b;
-        const [first, second] = reverse ? [b, a] : [a, b];
-        if (__binary('<', first, second)) return -1;
-        return __binary('<', second, first) ? 1 : 0;
-      });
-      return pairs.map(pair => pair[1]);
-    }, 1, 3)],
+    ['sort', __stdlibFunction(__stableSort, 1, 3)],
   ]);
 }
 function __encodeJson(value) {
@@ -842,32 +982,77 @@ function __textSize(value) {
   }
   return size;
 }
-function __splitText(value, separator, count) {
+function __splitCount(value, separator, count) {
   if (separator.length === 0) throw new TypeError('Expected a nonempty text separator');
   if (typeof count !== 'bigint' || count < 0n || count > BigInt(__textMaxBytes)) {
     throw new RangeError('Expected a text count from 0 to 1048576');
   }
-  const parts = [], limit = Number(count);
-  let start = 0;
-  while (parts.length < limit) {
+  const limit = Number(count);
+  let start = 0, matches = 0;
+  while (matches < limit) {
     const next = value.indexOf(separator, start);
     if (next === -1) break;
-    if (parts.length === __textMaxParts - 1) throw new RangeError('Text exceeds the part limit');
+    if (matches === __textMaxParts - 1) throw new RangeError('Text exceeds the part limit');
     __step('text split');
+    ++matches;
+    start = next + separator.length;
+  }
+  return matches;
+}
+function __splitPieces(value, separator, matches) {
+  const parts = [];
+  let start = 0;
+  for (let i = 0; i < matches; ++i) {
+    const next = value.indexOf(separator, start);
     parts.push(value.slice(start, next));
     start = next + separator.length;
   }
   parts.push(value.slice(start));
   return parts;
 }
+function __splitText(value, separator, count = BigInt(__textMaxBytes)) {
+  __textSize(value);
+  __textSize(separator);
+  const matches = __splitCount(value, separator, count);
+  __reserveSequenceUnits(matches + 1 + value.length - separator.length * matches);
+  return __splitPieces(value, separator, matches);
+}
+function* __wordSpans(value) {
+  let start = -1;
+  for (let i = 0; i < value.length; ++i) {
+    // All whitespace recognized by the reference builtin is in the BMP.
+    if (__splitWhitespace.has(value[i])) {
+      if (start >= 0) yield [start, i];
+      start = -1;
+    } else if (start < 0) start = i;
+  }
+  if (start >= 0) yield [start, value.length];
+}
+const __splitFields = __stdlibFunction((value, separator = null) => {
+  if (separator !== null) return __splitText(value, separator);
+  __textSize(value);
+  let fields = 0, retained = 0;
+  for (const [start, end] of __wordSpans(value)) {
+    if (fields === __textMaxParts) throw new RangeError('Text exceeds the part limit');
+    __step('split fields');
+    ++fields;
+    retained += end - start;
+  }
+  __reserveSequenceUnits(fields + retained);
+  return Array.from(__wordSpans(value), ([start, end]) => value.slice(start, end));
+}, 1, 2);
 function __joinText(parts, separator) {
   if (!Array.isArray(parts)) throw new TypeError('Expected a list of Strings');
   if (parts.length > __textMaxParts) throw new RangeError('Text exceeds the part limit');
-  let size = __checkTextSize(__textSize(separator) * Math.max(parts.length - 1, 0));
+  const gaps = Math.max(parts.length - 1, 0);
+  let size = __checkTextSize(__textSize(separator) * gaps);
+  let units = separator.length * gaps;
   for (const part of parts) {
     __step('text join');
     size = __checkTextSize(size + __textSize(part));
+    units += part.length;
   }
+  __reserveSequenceUnits(units);
   return parts.join(separator);
 }
 function __findText(value, needle) {
@@ -893,17 +1078,14 @@ function __trimText(value) {
 }
 function __textModule() {
   return new Map([
-    ['split', __stdlibFunction((value, separator, count = BigInt(__textMaxBytes)) => {
-      __textSize(value);
-      __textSize(separator);
-      return __splitText(value, separator, count);
-    }, 2, 3)],
+    ['split', __stdlibFunction(__splitText, 2, 3)],
     ['join', __stdlibFunction(__joinText, 2)],
     ['replace', __stdlibFunction((value, needle, replacement, count = BigInt(__textMaxBytes)) => {
       const size = __textSize(value), before = __textSize(needle), after = __textSize(replacement);
-      const parts = __splitText(value, needle, count);
-      __checkTextSize(size + (parts.length - 1) * (after - before));
-      return parts.join(replacement);
+      const matches = __splitCount(value, needle, count);
+      __checkTextSize(size + matches * (after - before));
+      __reserveSequenceUnits(value.length + matches * (replacement.length - needle.length));
+      return __splitPieces(value, needle, matches).join(replacement);
     }, 3, 4)],
     ['find', __stdlibFunction(__findText, 2)],
     ['starts_with', __stdlibFunction((value, prefix) => {
@@ -955,10 +1137,7 @@ function __reservoirModule() {
       return BigInt(list.length);
     }, 1)],
     ['push', __push],
-    ['pop', __stdlibFunction(list => {
-      if (!Array.isArray(list)) throw new TypeError('pop requires a list');
-      return list.length ? list.pop() : null;
-    }, 1)],
+    ['pop', __pop],
     ['get', __stdlibFunction((list, index) => {
       if (!Array.isArray(list) || typeof index !== 'bigint') {
         throw new TypeError('reservoir.get requires a list and integer index');
@@ -1019,6 +1198,12 @@ RANGE_RUNTIME = (
 function __rangeBounds(record) {
   return {start: record.get('start'), stop: record.get('stop'), step: record.get('step')};
 }
+function __sliceRange(value, first, last, stride) {
+  if (first === 0n && last === this.length && stride === 1n) return value;
+  const {start, stop, step} = __rangeBounds(this.record);
+  const endpoint = position => position === this.length ? stop : start + position * step;
+  return __makeRange(endpoint(first), endpoint(last), step * stride);
+}
 function __makeRange(start, stop, step = 1n) {
   const values = [start, stop, step];
   if (values.some(value => typeof value !== 'bigint')) {
@@ -1030,7 +1215,13 @@ function __makeRange(start, stop, step = 1n) {
   if (step === 0n) throw new RangeError('Range step cannot be zero');
   const value = Object.freeze(Object.create(null));
   const record = new Map([['start', start], ['stop', stop], ['step', step]]);
-  __nominalValues.set(value, {kind: 'range', name: 'Range', tag: __rangeTag, schema: new Map(), record});
+  const distance = step > 0n ? stop - start : start - stop;
+  const width = step > 0n ? step : -step;
+  const length = distance <= 0n ? 0n : 1n + (distance - 1n) / width;
+  __nominalValues.set(value, {
+    kind: 'range', name: 'Range', tag: __rangeTag, schema: new Map(), record,
+    length, slice: __sliceRange,
+  });
   return value;
 }
 """
