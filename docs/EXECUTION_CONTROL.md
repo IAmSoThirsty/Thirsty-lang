@@ -384,6 +384,16 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[Collection transforms](GENERAL_PURPOSE_LANGUAGE.md#collection-transforms)
+use the same allowance. Both `map` and `group_by` reserve one slot per
+input item before copying. Each grouped value occupies one list slot.
+The dictionary retains its separate key limit. A filter spends one slot
+per retained item after evaluating the predicate and before appending.
+A reduction spends no result units of its own. Operations inside callbacks
+share the remaining allowance. Errors do not refund reservations.
+The four functions spend one step per snapshot item and one per callback
+dispatch in addition to ordinary call costs.
+
 [Stable sorting](GENERAL_PURPOSE_LANGUAGE.md#stable-sorting) reserves one
 slot per input item before copying or calling the key function. A later
 key or comparison error leaves the reservation spent. Each copied item

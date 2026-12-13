@@ -554,17 +554,18 @@ const __push = __stdlibFunction((list, value) => {
   else append();
   return BigInt(list.length);
 }, 2);
-function __transform(fn, values, collect) {
+function __transform(fn, values, collect, reserveResult = true) {
   if (typeof fn !== 'function') throw new TypeError('Expected a callable');
-  for (const item of __sequence(values)) {
+  for (const item of __collectionSnapshot(values, reserveResult)) {
+    __step('collection transform');
     collect(__call(fn, [item], 'collection callback'), item);
   }
 }
-function __collectionSnapshot(values) {
+function __collectionSnapshot(values, reserveResult = true) {
   const input = __sequence(values);
   const size = input.size ?? input.length;
   if (size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
-  __reserveSequenceUnits(size);
+  if (reserveResult) __reserveSequenceUnits(size);
   const snapshot = [];
   for (const value of input) {
     __step('collection snapshot');
@@ -753,16 +754,21 @@ function __collections() {
     ['filter', __stdlibFunction((fn, values) => {
       const result = [];
       __transform(fn, values, (keep, item) => {
-        if (__truth(keep)) result.push(item);
-      });
+        if (__truth(keep)) {
+          __reserveSequenceUnits(1);
+          result.push(item);
+        }
+      }, false);
       return result;
     }, 2)],
     ['reduce', __stdlibFunction((fn, values, ...initial) => {
       if (typeof fn !== 'function') throw new TypeError('Expected a callable');
       let haveValue = initial.length === 1, total = initial[0];
-      for (const item of __sequence(values)) {
-        if (haveValue) total = __call(fn, [total, item], 'collection callback');
-        else { total = item; haveValue = true; }
+      for (const item of __collectionSnapshot(values, false)) {
+        if (haveValue) {
+          __step('collection transform');
+          total = __call(fn, [total, item], 'collection callback');
+        } else { total = item; haveValue = true; }
       }
       if (!haveValue) throw new TypeError('reduce() of empty iterable with no initial value');
       return total;

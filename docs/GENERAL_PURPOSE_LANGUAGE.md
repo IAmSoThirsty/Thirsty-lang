@@ -1030,6 +1030,34 @@ Replacing a key at capacity preserves its position. Adding another key
 raises a recoverable error. Use comprehensions to build lists and dictionaries.
 A generator declared with `glass*` produces values on demand with `yield`.
 
+### Collection transforms
+
+~~~thirsty
+import "thirst::collections" as c
+drink samples = [1, 2, 3]
+glass doubled(n) { return n * 2 }
+glass even(n) { return n % 2 == 0 }
+glass add(a, b) { return a + b }
+pour c.map(doubled, samples)
+pour c.filter(even, samples)
+pour c.reduce(add, samples, 0)
+~~~
+
+The three results are `[2, 4, 6]`, `[2]` and `6`. To keep all the
+original items in groups, use `c.group_by(even, samples)`. The first
+group contains 1 and 3 and the second contains 2.
+
+Each call takes a shallow snapshot before the first callback. Appending,
+replacing or removing entries in the input cannot change the remaining
+visits. Nested objects stay shared. The callback still runs under the
+caller's policy and authority. A failed callback ends the traversal.
+
+The [result allowance](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+must fit the entire output of `map` or all the grouped items of `group_by`
+before the first call. Filtering spends a slot after a predicate accepts
+an item. An effect in that predicate can therefore precede a limit stop.
+Use a pure predicate when earlier output would be undesirable.
+
 ### Stable sorting
 
 Use the second argument to choose descending order and the third to
@@ -3193,8 +3221,9 @@ the host builds the request, and the receiver bounds its read before decoding.
 Integers retain up to 4,300 decimal digits.
 
 Governed Node provides all 26 functions in the collection library.
-Callbacks run under the active effect bounds and policy. Sorting takes a
-shallow snapshot before calling its key function. Both hosts accept the same
+Callbacks run under the active effect bounds and policy. Collection
+transforms and sorting take a shallow snapshot before invoking callbacks.
+Both hosts accept the same
 portable immutable keys for dictionary construction, grouping, copies and
 merges. The builtins include `length`, `size` and typed list `push`. Dot
 notation reads string fields. Use subscripts for other keys.

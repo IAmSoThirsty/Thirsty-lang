@@ -333,6 +333,16 @@ either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
 
+Collection transforms in `thirst::collections` fix the callback input
+by taking a shallow snapshot of the reservoir, tuple, byte sequence or
+ordered set. Each callback sees the original elements in iteration order.
+`map` collects callback results. `filter` retains the original item for
+each truthy result. `group_by` preserves first key order and item order
+within each group. `reduce` folds from the left. Without an initial value
+it starts at the first item and rejects empty input. An explicit `none`
+is an initial value. These rules apply to eager operations. The separate
+`thirst::iter` producers retain their on-demand behavior.
+
 The collections module's `sort(values[, reverse[, key]])` accepts a
 reservoir, tuple, byte sequence or ordered set and returns a new reservoir.
 The default direction is ascending. A true Boolean selects descending order.

@@ -581,6 +581,11 @@ result before any key effects. Both ordinary hosts use the same merge
 order and charge nested and text comparisons. See
 `tests/test_portable_sort_budget.py`.
 
+[Collection transforms](GENERAL_PURPOSE_LANGUAGE.md#collection-transforms)
+bound callback input on both ordinary hosts. Tests cover appends and
+replacement during traversal, fixed and incremental result accounting,
+early stops and policy denial in `tests/test_collection_transform_budget.py`.
+
 The portable
 [literal text tools](GENERAL_PURPOSE_LANGUAGE.md#literal-unicode-text-tools)
 cover split, join, replace, trim, scalar indexing, and exact prefix and suffix

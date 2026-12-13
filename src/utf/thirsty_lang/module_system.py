@@ -1067,12 +1067,13 @@ class _OrderedSet:
         return "set(" + repr(list(self.__values)) + ")"
 
 
-def _collection_snapshot(values: Any) -> list[Any]:
-    """Admit one result slot per input before copying or invoking guest code."""
+def _collection_snapshot(values: Any, *, reserve_result: bool = True) -> list[Any]:
+    """Fix traversal order, reserving fixed-size results before guest effects."""
     size = len(values)
     if size > MAX_SEQUENCE_RESULT_UNITS:
         raise ValueError("Sequence resource limit exceeded")
-    charge_sequence_result(size)
+    if reserve_result:
+        charge_sequence_result(size)
     snapshot: list[Any] = []
     for value in values:
         checkpoint_execution(step=True)
@@ -1091,7 +1092,6 @@ def _make_collections_module() -> dict:
     shallow; tuples and sets prevent structural mutation of those containers.
     """
     import math
-    from functools import reduce as _reduce
     from itertools import chain
 
     no_initial = object()
@@ -1113,18 +1113,34 @@ def _make_collections_module() -> dict:
 
     def map(fn: Callable[..., Any], values) -> list:
         callback(fn)
-        return [fn(item) for item in sequence(values)]
+        items = _collection_snapshot(sequence(values))
+        for index, item in enumerate(items):
+            checkpoint_execution(step=True)
+            items[index] = fn(item)
+        return items
 
     def filter(fn: Callable[..., Any], values) -> list:
         callback(fn)
-        return [item for item in sequence(values) if fn(item)]
+        result = []
+        for item in _collection_snapshot(sequence(values), reserve_result=False):
+            checkpoint_execution(step=True)
+            if fn(item):
+                charge_sequence_result(1)
+                result.append(item)
+        return result
 
     def reduce(fn: Callable[..., Any], values, init: object = no_initial) -> object:
         callback(fn)
-        items = sequence(values)
-        if init is no_initial:
-            return _reduce(fn, items)
-        return _reduce(fn, items, init)
+        total = init
+        for item in _collection_snapshot(sequence(values), reserve_result=False):
+            if total is no_initial:
+                total = item
+            else:
+                checkpoint_execution(step=True)
+                total = fn(total, item)
+        if total is no_initial:
+            raise TypeError("reduce() of empty iterable with no initial value")
+        return total
 
     def sort(
         values, reverse: bool = False, key: Callable[..., Any] | None = None
@@ -1313,7 +1329,8 @@ def _make_collections_module() -> dict:
     def group_by(fn: Callable[..., Any], value) -> dict:
         callback(fn)
         groups: dict[Any, list] = {}
-        for item in sequence(value):
+        for item in _collection_snapshot(sequence(value)):
+            checkpoint_execution(step=True)
             key = fn(item)
             _hashable_guest(key)
             check_dictionary_entry(groups, key)
