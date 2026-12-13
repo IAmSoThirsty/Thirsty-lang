@@ -25,8 +25,16 @@ RUNTIME = """\
 __stdlib.set(__GRAPHEME_MODULE__, () => new Map([
   ['split', __stdlibFunction(value => {
     __textSize(value);
-    const parts = __broker('grapheme-split', {value, grapheme_version: __UCD_VERSION__});
-    if (parts.join('') !== value) __failTerminal('Invalid grapheme split reply');
+    const parts = __broker('grapheme-split', {value, grapheme_version: __UCD_VERSION__, result_units: __unicodeResultLimit()});
+    let offset = 0;
+    for (const part of parts) {
+      if (!value.startsWith(part, offset)) __failTerminal('Invalid grapheme split reply');
+      offset += part.length;
+      const next = value.charCodeAt(offset);
+      if (next >= 0xdc00 && next <= 0xdfff) __failTerminal('Invalid grapheme split reply');
+    }
+    if (offset !== value.length) __failTerminal('Invalid grapheme split reply');
+    __reserveSequenceUnits(value.length + parts.length);
     return parts;
   }, 1)],
   ['count', __stdlibFunction(value => {

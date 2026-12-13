@@ -155,6 +155,7 @@ def _json_value(value: object, *, encode: bool) -> object:
 
 
 GUEST_OPERATION_FAILED = 3
+SEQUENCE_STOP_STATUS = 78
 
 
 class GuestOperationError(ValueError):
@@ -1097,7 +1098,14 @@ function __trimText(value) {
   let start = 0, end = value.length;
   while (start < end && __textWhitespace.has(value[start])) start++;
   while (end > start && __textWhitespace.has(value[end - 1])) end--;
+  __reserveSequenceUnits(end - start);
   return value.slice(start, end);
+}
+function __unicodeResultLimit() {
+  // No valid text reply can use more units than its byte limit plus
+  // one slot per grapheme. Clamp before conversion from the 64-bit budget.
+  const cap = __textMaxBytes + __textMaxParts;
+  return __sequenceUnitsLeft < BigInt(cap) ? Number(__sequenceUnitsLeft) : cap;
 }
 function __textModule() {
   return new Map([
@@ -1127,8 +1135,9 @@ function __textModule() {
       if (!__normalizationForms.includes(form)) {
         throw new TypeError('Expected a Unicode normalization form (NFC, NFD, NFKC, NFKD)');
       }
-      const normalized = __broker('normalize-text', {value, form});
+      const normalized = __broker('normalize-text', {value, form, result_units: __unicodeResultLimit()});
       __textSize(normalized);
+      __reserveSequenceUnits(normalized.length);
       return normalized;
     }, 1, 2)],
   ]);

@@ -4088,6 +4088,29 @@ They refuse more than 30 consecutive nonstarters after the chosen
 decomposition to bound canonical reordering work.
 
 
+### Unicode result costs
+
+All three namespaces below share one sequence allowance. The example
+prints `2` with `--max-total-sequence-units 9`. With eight units both
+hosts stop before printing.
+
+~~~thirsty
+import "thirst::text" as t
+import "thirst::casing" as c
+import "thirst::grapheme" as g
+drink clean = t.trim(" ß ")
+drink label = t.normalize(c.upper(clean, "und"))
+pour size(g.split(label))
+~~~
+
+Trimming leaves one UTF-16 unit. Uppercasing produces `SS` and costs two.
+Normalization costs two more even though the characters stay the same.
+Splitting costs two list slots plus two text units. Use `g.count(label)`
+to count clusters without allocating a list or spending the four split
+units. A supplementary character takes two UTF-16 units even when it forms
+one cluster. The [execution limits](EXECUTION_CONTROL.md#total-sequence-results-in-one-run)
+apply across functions and imports.
+
 ### Locale-aware Unicode casing
 
 Import `thirst::casing` to convert text with an explicit Unicode casing profile.

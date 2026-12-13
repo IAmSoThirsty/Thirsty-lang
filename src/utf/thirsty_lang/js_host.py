@@ -62,6 +62,7 @@ from utf.thirsty_lang.js_stdlib import (
     RANGE_RUNTIME,
     RANGE_TAG,
     RESERVOIR_RUNTIME,
+    SEQUENCE_STOP_STATUS,
 )
 from utf.thirsty_lang.js_tscgb import TSCGB_RUNTIME
 from utf.thirsty_lang.js_unfold import (
@@ -1284,6 +1285,7 @@ function __broker(op, fields = {}) {
 }
 function __brokerResult(op, reply, result) {
   if (result.error) __failTerminal('Governance broker unavailable');
+  if (result.status === __sequenceStopStatus) __stop(__sequenceStopReason);
   if (result.status === 124) __stop('Node deadline exceeded');/*__FILE_OUTPUT_STOP__*/
   const message = result.stderr?.toString('utf8').trim();
   if (result.status === 2) __failTerminal(message || 'Governance denied', 2);
@@ -1836,6 +1838,7 @@ function* __iterate(value, loc) {
 _DEFAULT_LIMITS = ExecutionLimits()
 _NODE_HOST = (
     f"const __defaultSequenceUnits = {_DEFAULT_LIMITS.max_total_sequence_units}n;\n"
+    f"const __sequenceStopStatus = {SEQUENCE_STOP_STATUS};\n"
     f"const __sequenceStopReason = {json.dumps(TOTAL_SEQUENCE_LIMIT_ERROR)};\n"
     f"const __defaultMaxSteps = {_DEFAULT_LIMITS.max_steps}n;\n"
     f"const __defaultMaxCallDepth = {_DEFAULT_LIMITS.max_call_depth}n;\n"

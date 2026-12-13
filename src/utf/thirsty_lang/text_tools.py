@@ -51,15 +51,26 @@ def text_size(value: str) -> int:
         raise ValueError("Text contains an invalid Unicode scalar") from error
 
 
+def utf16_units(value: str) -> int:
+    """Count result units in a validated scalar string without encoding a copy."""
+    if value.isascii():
+        return len(value)
+    return len(value) + sum(ord(char) > 0xFFFF for char in value)
+
+
+def charge_text_output(units: int, scalars: int) -> None:
+    """Reserve validated Unicode output before charging the output scan."""
+    charge_sequence_result(units)
+    for _ in range(0, scalars, 256):
+        checkpoint_execution(step=True)
+
+
 def _measure(value: str) -> tuple[int, int]:
     """Validate the operand and count portable result units without slicing."""
     size = text_size(value)
     for _ in range(0, len(value), 256):
         checkpoint_execution(step=True)
-    units = len(value)
-    if not value.isascii():
-        units += sum(ord(char) > 0xFFFF for char in value)
-    return size, units
+    return size, utf16_units(value)
 
 
 def _split_count(value: str, separator: str, count: int) -> int:
@@ -157,16 +168,24 @@ def ends_with(value: str, suffix: str) -> bool:
 
 
 def trim(value: str) -> str:
-    text_size(value)
-    return value.strip(WHITE_SPACE)
+    _, units = _measure(value)
+    start, end = 0, len(value)
+    while start < end and value[start] in WHITE_SPACE:
+        start += 1
+    while end > start and value[end - 1] in WHITE_SPACE:
+        end -= 1
+    # All Unicode White_Space scalars occupy one UTF-16 unit.
+    charge_sequence_result(units - start - (len(value) - end))
+    return value[start:end]
 
 
 def normalize(value: str, form: str = "NFC") -> str:
     """Normalize text with a bounded canonical reordering window."""
-    text_size(value)
+    _measure(value)
     if type(form) is not str or form not in NORMALIZATION_FORMS:
         raise ValueError("Expected a Unicode normalization form (NFC, NFD, NFKC, NFKD)")
     if value.isascii():
+        charge_text_output(len(value), len(value))
         return value
 
     decomposition: _NormalizationForm = "NFKD" if form in ("NFKC", "NFKD") else "NFD"
@@ -182,6 +201,8 @@ def normalize(value: str, form: str = "NFC") -> str:
             else:
                 nonstarters = 0
 
+    # Only the complete normalization resolves compositions across code points.
     result = unicodedata.normalize(cast(_NormalizationForm, form), value)
     text_size(result)
+    charge_text_output(utf16_units(result), len(result))
     return result

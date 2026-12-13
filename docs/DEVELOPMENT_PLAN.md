@@ -430,6 +430,12 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [Unicode result costs](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
+extend the run-wide sequence allowance to trimming, normalization, locale
+casing and grapheme splitting. Both hosts account for UTF-16 expansion
+and contraction. The private broker checks a bounded reply allowance and
+Node charges the actual returned units. See `test_unicode_result_budget.py`.
+
 M3 and M4 share [Unicode scalar escapes](GENERAL_PURPOSE_LANGUAGE.md#writing-unicode-scalar-values)
 through the source lexer. The formatter, editor diagnostics and both hosts
 preserve exact decoded values, including governed effect targets. UTF 101

@@ -390,6 +390,26 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[Unicode transformations](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
+spend the UTF-16 length of their output. This includes `text.trim`,
+`text.normalize`, `casing.upper` and `casing.lower`. A grapheme split
+spends the original text length in UTF-16 units plus one slot per cluster.
+A grapheme count returns an integer and spends no sequence units. Invalid
+forms, profiles and individual size violations remain ordinary errors
+without a result charge.
+
+Each operation spends a step per started block of 256 input code points.
+Casing validates the locale before scanning the input. Lowercase mapping
+includes a second input pass for context. Normalization and casing reserve
+the validated result before charging a step per started block of 256
+output code points. If both allowances run out at that point, the
+sequence limit takes precedence.
+Normalization uses the host Unicode library to compute the complete
+normalized value before measuring it. The broker checks the remaining
+allowance before serializing a result. Node independently charges the
+validated reply against the running total. A short allowance stops the
+run without publishing the result, even inside a `spillage` block.
+
 [Collection conversions](GENERAL_PURPOSE_LANGUAGE.md#converting-text-and-binary-data)
 share the allowance. After checking the input kind and individual size,
 `tuple`, `to_list` and `bytes` reserve one unit per element before visiting

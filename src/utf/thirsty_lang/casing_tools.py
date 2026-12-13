@@ -15,13 +15,18 @@ from utf.thirsty_lang._casing_data import (
     UPPER_RULES,
 )
 from utf.thirsty_lang.execution import checkpoint_execution
-from utf.thirsty_lang.text_tools import MAX_TEXT_BYTES, text_size
+from utf.thirsty_lang.text_tools import (
+    MAX_TEXT_BYTES,
+    charge_text_output,
+    text_size,
+    utf16_units,
+)
 
 MODULE = "thirst::casing"
 LOWER_OP = "casing-lower"
 UPPER_OP = "casing-upper"
 
-_LOCALES = frozenset({"und", "tr", "az", "lt"})
+LOCALES = ("und", "tr", "az", "lt")
 _STARTS = tuple(start for start, _, _ in PROPERTY_RANGES)
 _FOLLOWED_BY_CASED = 1
 _MORE_ABOVE = 2
@@ -70,18 +75,20 @@ def _matches(condition: str, contexts: int) -> bool:
 
 
 def _convert(value: str, locale: str, *, lowering: bool) -> str:
-    text_size(value)
+    if type(value) is not str:
+        raise TypeError("Expected a String")
     if type(locale) is not str:
         raise TypeError("Expected a String locale profile")
-    if len(locale) > 3 or not locale.isascii() or locale.lower() not in _LOCALES:
+    if len(locale) > 3 or not locale.isascii() or locale.lower() not in LOCALES:
         raise ValueError("Expected a casing locale profile (und, tr, az, lt)")
+    text_size(value)
     profile = locale.lower()
     defaults, rules = (LOWER, LOWER_RULES) if lowering else (UPPER, UPPER_RULES)
     following = _following_contexts(value) if lowering else bytearray()
     preceded_by_cased = False
     preceding = 0
     chunks: list[str] = []
-    size = 0
+    size = units = scalars = 0
     for index, char in enumerate(value):
         if index % 256 == 0:
             checkpoint_execution(step=True)
@@ -98,6 +105,8 @@ def _convert(value: str, locale: str, *, lowering: bool) -> str:
         size += len(mapped.encode("utf-8"))
         if size > MAX_TEXT_BYTES:
             raise ValueError("Text exceeds the UTF-8 byte limit")
+        scalars += len(mapped)
+        units += utf16_units(mapped)
         chunks.append(mapped)
         if not props & CASE_IGNORABLE:
             preceded_by_cased = bool(props & CASED)
@@ -105,7 +114,7 @@ def _convert(value: str, locale: str, *, lowering: bool) -> str:
             preceding = (_AFTER_I if char == "I" else 0) | (
                 _AFTER_SOFT_DOTTED if props & SOFT_DOTTED else 0
             )
-    checkpoint_execution()
+    charge_text_output(units, scalars)
     return "".join(chunks)
 
 

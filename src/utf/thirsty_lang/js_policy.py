@@ -14,7 +14,7 @@ import re
 import sqlite3
 import sys
 from collections.abc import Callable
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -53,6 +53,12 @@ from utf.thirsty_lang.crypto_tools import (
     checked_random_size,
 )
 from utf.thirsty_lang.effect_bounds import EffectBound, checked_effects
+from utf.thirsty_lang.execution import (
+    TOTAL_SEQUENCE_LIMIT_ERROR,
+    ExecutionDomain,
+    ExecutionLimits,
+    ExecutionStopped,
+)
 from utf.thirsty_lang.file_output import (
     MKDIR_TARGET_PREFIX,
     REMOVE_TARGET_PREFIX,
@@ -103,6 +109,7 @@ from utf.thirsty_lang.js_stdlib import (
     GUEST_OPERATION_FAILED,
     JSON_WIRE_LIMIT,
     NODE_MODULES,
+    SEQUENCE_STOP_STATUS,
     GuestOperationError,
     json_response,
     json_value_reply,
@@ -139,7 +146,12 @@ from utf.thirsty_lang.task_scope import (
     TaskScope,
     checked_wait_ms,
 )
-from utf.thirsty_lang.text_tools import TEXT_MODULE, normalize
+from utf.thirsty_lang.text_tools import (
+    MAX_PARTS,
+    MAX_TEXT_BYTES,
+    TEXT_MODULE,
+    normalize,
+)
 from utf.thirsty_lang.time_tools import CLOCK_TARGETS, TIME_MODULE, epoch_ms, now
 
 _FIELDS = {
@@ -170,6 +182,7 @@ _CASING_OPERATIONS = {
     casing_tools.LOWER_OP: casing_tools.lower,
     casing_tools.UPPER_OP: casing_tools.upper,
 }
+_UNICODE_RESULTS = {"normalize-text", *_CASING_OPERATIONS, grapheme_tools.SPLIT_OP}
 _TZ_INSTANT_OPERATIONS: dict[str, Callable[[int, str], str | int]] = {
     timezone_tools.FORMAT_OP: timezone_tools.format_local,
     timezone_tools.OFFSET_OP: timezone_tools.offset_seconds,
@@ -396,6 +409,20 @@ def _https_reply(response: dict[str, int | bytes]) -> bytes:
     return json.dumps([status, body.hex()]).encode("ascii")
 
 
+def _unicode_reply(
+    limit: int | None, operation: Callable[..., object], *args: object
+) -> bytes:
+    """Enforce the verified host's remaining allowance before serializing a reply."""
+    if limit is None:
+        # Count-only requests and older private envelopes carry no output cap.
+        value = operation(*args)
+    else:
+        limits = ExecutionLimits(max_total_sequence_units=limit)
+        with closing(ExecutionDomain(limits)) as domain, domain.enter():
+            value = operation(*args)
+    return json.dumps(value, ensure_ascii=True).encode("ascii")
+
+
 def _serve(
     stdin: BinaryIO,
     stdout: BinaryIO,
@@ -509,6 +536,15 @@ def _serve(
                 keys.add("schema")
             elif op == "governed-call":
                 keys.add("name")
+        result_limit = None
+        if private_json and op in _UNICODE_RESULTS and "result_units" in request:
+            keys.add("result_units")
+            result_limit = request["result_units"]
+            if (
+                type(result_limit) is not int
+                or not 0 <= result_limit <= MAX_TEXT_BYTES + MAX_PARTS
+            ):
+                raise ValueError("Invalid Unicode result allowance")
         allowed = (
             _PRIVATE_OPS
             if private_json
@@ -1004,15 +1040,36 @@ def _serve(
             except (OSError, TypeError, ValueError):
                 print("Pathname operation failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        elif op in _GRAPHEME_OPERATIONS:
-            if request["grapheme_version"] != UNICODE_VERSION:
-                print("Incompatible Unicode grapheme data version", file=stderr)
-                return 1
+        elif op in _UNICODE_RESULTS or op == grapheme_tools.COUNT_OP:
+            unicode_operation: Callable[..., object]
+            unicode_args: tuple[object, ...]
+            if op in _GRAPHEME_OPERATIONS:
+                if request["grapheme_version"] != UNICODE_VERSION:
+                    print("Incompatible Unicode grapheme data version", file=stderr)
+                    return 1
+                unicode_operation = _GRAPHEME_OPERATIONS[op]
+                unicode_args = (request["value"],)
+                failure = "Grapheme operation failed"
+            elif op in _CASING_OPERATIONS:
+                if request["casing_version"] != CASING_VERSION:
+                    print("Incompatible Unicode casing data version", file=stderr)
+                    return 1
+                unicode_operation = _CASING_OPERATIONS[op]
+                unicode_args = (request["value"], request["locale"])
+                failure = "Casing operation failed"
+            else:
+                unicode_operation = normalize
+                unicode_args = (request["value"], request["form"])
+                failure = "Text normalization failed"
             try:
-                segments = _GRAPHEME_OPERATIONS[op](request["value"])
-                output = json.dumps(segments, ensure_ascii=True).encode("ascii")
+                output = _unicode_reply(result_limit, unicode_operation, *unicode_args)
+            except ExecutionStopped as error:
+                print(error, file=stderr)
+                if error.reason == TOTAL_SEQUENCE_LIMIT_ERROR:
+                    return SEQUENCE_STOP_STATUS
+                return 1
             except (TypeError, ValueError) as error:
-                print(f"Grapheme operation failed: {error}", file=stderr)
+                print(f"{failure}: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _TZ_OPERATIONS:
             if (
@@ -1038,16 +1095,6 @@ def _serve(
                 output = json.dumps(str(zone_result), ensure_ascii=True).encode("ascii")
             except (TypeError, ValueError) as error:
                 print(f"Time zone operation failed: {error}", file=stderr)
-                return GUEST_OPERATION_FAILED
-        elif op in _CASING_OPERATIONS:
-            if request["casing_version"] != CASING_VERSION:
-                print("Incompatible Unicode casing data version", file=stderr)
-                return 1
-            try:
-                result = _CASING_OPERATIONS[op](request["value"], request["locale"])
-                output = json.dumps(result, ensure_ascii=True).encode("ascii")
-            except (TypeError, ValueError) as error:
-                print(f"Casing operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in {async_dns.BEGIN_OP, *async_https.BEGIN_OPS}:
             assert tasks is not None
@@ -1141,13 +1188,6 @@ def _serve(
                 output = json_value_reply(_URL_OPERATIONS[op](request["value"]))
             except (TypeError, ValueError) as error:
                 print(f"URL operation failed: {error}", file=stderr)
-                return GUEST_OPERATION_FAILED
-        elif op == "normalize-text":
-            try:
-                normalized = normalize(request["value"], request["form"])
-                output = json.dumps(normalized, ensure_ascii=True).encode("ascii")
-            except (TypeError, ValueError) as error:
-                print(f"Text normalization failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
         elif op in _CSV_OPERATIONS:
             try:
