@@ -4626,7 +4626,7 @@ def _emit_js_stmt(
         action, _ = instruction.effect
         lines.append(f"{prefix}__broker('check-{action}');")
         lines.append(
-            f"{prefix}__broker('{action}', {{text: __display({emit(instruction.value)})}});"
+            f"{prefix}__broker('{action}', {{text: __stdoutText({emit(instruction.value)})}});"
         )
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")

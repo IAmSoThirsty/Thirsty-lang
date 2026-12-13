@@ -162,6 +162,7 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationIntentDenied,
     require_unprotected_audit_destination,
 )
+from utf.thirsty_lang.stdout_display import format_stdout
 from utf.thirsty_lang.task_scope import TaskAuthorization
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
@@ -878,7 +879,7 @@ class Interpreter:
             except PublicationIntentDenied as exc:
                 raise GovernanceViolation(f"write {target}", str(exc)) from exc
 
-            text = " ".join(str(arg) for arg in args) + "\n"
+            text = format_stdout(args, self._execution_domain.check_stdout_size)
             self._execution_domain.prepare_stdout(text)
             if not dispatch.audited:
                 print(text, end="")

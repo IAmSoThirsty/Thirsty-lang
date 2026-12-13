@@ -13,6 +13,18 @@ WRITE = 'when action == "write" and target == "stdout" => ALLOW\n'
 DENY = "when true => DENY\n"
 
 
+def test_method_arity_names_the_member_and_locates_the_whole_call():
+    source = DECLARE + "glass inspect_item(item: Convert) { return item.convert() }"
+    _, errors, _ = _check_source(source)
+    assert [(e.code, e.message, e.span) for e in errors] == [
+        (
+            "E030",
+            "Call arity mismatch for item.convert (expected 1, got 0)",
+            (2, 44, 2, 58),
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("body", "diagnostic"),
     [
@@ -25,7 +37,6 @@ DENY = "when true => DENY\n"
             "has no method",
         ),
         ("glass write(item: Convert) { item.convert = 1 }", "read-only"),
-        ("glass inspect_item(item: Convert) { return item.convert() }", "argument"),
         (
             "glass wrong(value: String) -> Int { return 0 }\n"
             "drink instance: Convert = Convert(wrong)",

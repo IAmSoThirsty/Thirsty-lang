@@ -3407,6 +3407,34 @@ verified JavaScript bytes intact. The host deadline includes time at a
 breakpoint. Quitting ends the paused execution before the next statement can
 run. Governed `sip` continues to use the program's standard input.
 
+### Displaying records and functions
+
+```thirsty
+struct Row { name: String
+count: Int }
+glass identify(n: Int) -> Int { return n }
+drink row = new Row("water", 4)
+pour [row, row]
+pour identify
+```
+
+With an allowing stdout policy, both ordinary hosts print these two lines.
+
+```text
+[Row(name='water', count=4), Row(name='water', count=4)]
+<callable>
+```
+
+The repeated row spends space twice. Both hosts print `0.000001` as
+`1e-06`, which spends six bytes with the final newline. They preserve
+`-0.0` and the `.0` on a fixed integral float.
+A function value displays as a label.
+The output omits the reference environment, function addresses and generated
+JavaScript. Use a serialization codec for machine-readable records. The
+[stdout budget](EXECUTION_CONTROL.md#formatting-a-record-within-the-remaining-allowance)
+covers the complete formatted line. Rebuild ordinary governed JavaScript
+and refresh any artifact signatures before running it with this compiler.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to

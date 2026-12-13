@@ -694,6 +694,17 @@ An ordinary `pour` checks permission before evaluating the operand and
 requires a fresh decision at publication. Reusing the stdout broker within
 a verified launch preserves both checks and the cumulative byte allowance.
 If the broker reply is lost, the host stops without replaying the write.
+Ordinary guest stdout formats a struct as `Name(field=value, ...)` in field
+order and a callable as `<callable>`. Nested strings use quoted text.
+Finite `Float` values use the shortest round-trip digits. Nonzero magnitudes
+below `0.0001` or at least `1e16` use scientific notation with a signed
+exponent of at least two digits. Other integral floats keep `.0`, including
+`-0.0`. These spellings apply to stdout and leave JSON encoding unchanged.
+Repeated aliases print in full. Cycles on the active path use an ellipsis,
+for example `Link(child=Link(...))`. The cumulative UTF-8 budget includes
+delimiters, escapes and the final LF. Exceeding it interrupts formatting
+and withholds the record. Rebuild ordinary governed JavaScript from source
+with the selected policy after this compiler change.
 A binding
 named `main` is an ordinary variable in this host. A policy can restrict
 `authority` or `authority_subject`. These bare subjects are unauthenticated.

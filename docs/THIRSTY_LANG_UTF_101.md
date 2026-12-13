@@ -1602,6 +1602,14 @@ thirsty build governed_app.thirsty --target js --policy policy.tarl
 thirsty run-js governed_app.js --policy policy.tarl --authority reader
 ```
 
+When you print a struct, both ordinary hosts show its name and fields,
+such as `Row(name='water', count=4)`. A function prints as `<callable>`.
+Calling it explicitly prints its return value when passed to `pour`.
+Nested values spend the same output allowance, including quotes, separators
+and the final newline. If a record cannot fit, the host stops before writing
+that record. Earlier lines can remain visible.
+
+Rebuild ordinary governed JavaScript after the output formatting change.
 The adjacent source and selected policy must reproduce the compiled artifact.
 The ordinary Node profile uses a host-asserted subject. A governed module
 containing a single `shield` block has a signed, one-use stdout profile on both

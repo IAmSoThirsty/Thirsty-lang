@@ -142,6 +142,24 @@ another interpreter can tighten the limit for the remainder of the current
 run. A fresh run gets a fresh allowance. A `pour` reached with no bytes
 remaining stops before evaluating its expression.
 
+### Formatting a record within the remaining allowance
+
+Ordinary reference and governed Node runs account for the final line feed,
+separators, field names and escaped text while formatting a record. Both
+hosts visit list, dictionary, tuple, ordered set, result and struct values
+incrementally. A shared value costs space at each occurrence. A reference
+back to a container on the current path prints a cycle marker. Traversal
+uses an explicit stack, so deeply nested values do not require a matching
+number of host language calls. Large quoted strings and bytes use bounded
+escape buffers. The reference host rechecks the live run as it builds the
+record. The final reservation counts the whole record once.
+
+For example, a 24-byte allowance stops `pour ["x" * 1024] * 4096` on the
+first element. The output budget does not bound allocation while evaluating
+the expression itself. Other limits still apply, including existing step
+costs for tuple fields and quoting on Node. Host-provided Python objects
+can run their own formatting code and remain trusted.
+
 Each record must fit in the remaining budget before its stdout adapter may
 write it. Exceeding the budget stops execution with status 1, including
 through guest exception handlers. A previous publication can remain visible.

@@ -227,7 +227,9 @@ The governed Node host supports checked list aliases and brokers stdout against
 the bound TARL policy and a host-supplied subject. The installed launcher verifies
 the source, policy and generated JavaScript before execution. Ordinary
 [Node stdout](EXECUTION_CONTROL.md#ordinary-node-stdout) reuses a dedicated
-process within one launch and rechecks each output request. The compatibility
+process within one launch and rechecks each output request. Both ordinary
+hosts [format nested output within the remaining allowance](EXECUTION_CONTROL.md#formatting-a-record-within-the-remaining-allowance).
+The compatibility
 JS, LLVM and Pyodide targets require an explicit governance-loss disclosure.
 
 ### 2.3 Cryptographic proofs
