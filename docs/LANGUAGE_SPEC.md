@@ -333,6 +333,12 @@ either operand. A proper prefix sorts first. Equal strings require identical
 code points in order. These rules apply to string selection by `min` and
 `max` as well.
 
+The collection operations `keys`, `values` and `items` return shallow
+lists in dictionary insertion order. They reserve one, one and three
+sequence units per entry respectively before copying. An item is an
+immutable two-element tuple. Building a dictionary from pairs consumes
+one execution step per visited pair plus any nested key traversal.
+
 In `thirst::collections`, `zip` reserves one list slot per row and one
 tuple slot per cell before copying the shortest input length. With no
 inputs the result is empty. `flatten` charges one slot per emitted leaf,

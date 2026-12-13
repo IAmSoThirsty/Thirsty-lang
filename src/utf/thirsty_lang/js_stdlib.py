@@ -716,6 +716,13 @@ function __mergeMaps(source, additions, overwrite) {
   }
   return result;
 }
+function __dictionarySnapshot(value, kind) {
+  const data = __mapping(value);
+  if (data.size > __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
+  __reserveSequenceUnits(data.size * (kind === 'items' ? 3 : 1));
+  if (kind === 'items') return __copySequence(data, kind, pair => __immutable('tuple', pair));
+  return __copySequence(kind === 'keys' ? data.keys() : data.values(), kind);
+}
 function __collections() {
   return new Map([
     ['kind', __stdlibFunction(__kind, 1)],
@@ -724,9 +731,9 @@ function __collections() {
     ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
     ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
     ['to_list', __stdlibFunction(values => __copySequence(__sequence(values), 'to_list'), 1)],
-    ['keys', __stdlibFunction(value => __copySequence(__mapping(value).keys(), 'keys'), 1)],
-    ['values', __stdlibFunction(value => __copySequence(__mapping(value).values(), 'values'), 1)],
-    ['items', __stdlibFunction(value => __copySequence(__mapping(value), 'items', pair => __immutable('tuple', pair)), 1)],
+    ['keys', __stdlibFunction(value => __dictionarySnapshot(value, 'keys'), 1)],
+    ['values', __stdlibFunction(value => __dictionarySnapshot(value, 'values'), 1)],
+    ['items', __stdlibFunction(value => __dictionarySnapshot(value, 'items'), 1)],
     ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
     ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
     ['has', __stdlibFunction(__collectionHas, 2)],

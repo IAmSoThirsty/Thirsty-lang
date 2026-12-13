@@ -390,6 +390,13 @@ If accepted, the entire result counts before copying, including repeated
 values and immutable results that the host can reuse. Empty results cost
 zero. Discarding a result does not restore its allowance.
 
+[Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
+reserve one slot per key or value for `keys` and `values`. For `items`
+each entry needs three slots, one in the result list and two in the
+key/value tuple. Reservation precedes traversal. A snapshot spends one
+step per entry. The `dict` constructor spends one step for every pair it
+visits, even a malformed pair, in addition to key traversal costs.
+
 [Combining collections](GENERAL_PURPOSE_LANGUAGE.md#combining-collections)
 also spends this allowance. After checking all inputs and the cell limit,
 `zip` reserves the row count times the number of inputs plus one slot per

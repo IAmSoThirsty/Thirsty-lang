@@ -1147,6 +1147,27 @@ returns `False`. A mutable or excessively nested key raises a recoverable
 error even when the collection is empty. A lookup leaves the collection and
 its iteration order unchanged.
 
+### Dictionary snapshots
+
+Use `keys`, `values` and `items` when you need a list in dictionary
+insertion order. The lists keep their original order after the dictionary
+changes. A nested list still refers to the same child in either container.
+
+~~~thirsty
+import "thirst::collections" as c
+drink stock = {"tea": 3, "water": 5}
+drink pairs = c.items(stock)
+drink copy = c.dict(pairs)
+pour c.keys(copy)
+pour c.values(copy)
+~~~
+
+This prints `['tea', 'water']` and `[3, 5]`. For two entries, the items
+list and its two pairs cost six sequence units. The keys and values
+cost two more each. Reconstructing the dictionary spends a step per
+input pair and checks dictionary capacity. It creates no sequence result.
+A duplicate key stops construction with a recoverable error.
+
 ### Combining collections
 
 To find every distinct identifier in two paired columns, zip the rows,

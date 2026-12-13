@@ -559,6 +559,11 @@ operand kinds. Selection keeps the first tied argument without converting
 it. Integer magnitude checks also apply to indirect calls to `abs`.
 See `tests/test_portable_extrema.py`.
 
+[Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
+reserve their complete result before copying. The dictionary constructor
+charges each visited pair on both hosts. See
+`tests/test_dictionary_projection_budget.py`.
+
 [Combining collections](GENERAL_PURPOSE_LANGUAGE.md#combining-collections)
 charges both hosts for zip rows and cells, flattened leaves and first
 occurrences retained by `unique`. The operations share one cumulative

@@ -1072,13 +1072,13 @@ class _OrderedSet:
         return "set(" + repr(list(self.__values)) + ")"
 
 
-def _collection_snapshot(values: Any, *, reserve_result: bool = True) -> list[Any]:
+def _collection_snapshot(values: Any, *, units_per_item: int = 1) -> list[Any]:
     """Fix traversal order, reserving fixed-size results before guest effects."""
     size = len(values)
     if size > MAX_SEQUENCE_RESULT_UNITS:
         raise ValueError("Sequence resource limit exceeded")
-    if reserve_result:
-        charge_sequence_result(size)
+    if units_per_item:
+        charge_sequence_result(size * units_per_item)
     snapshot: list[Any] = []
     for value in values:
         checkpoint_execution(step=True)
@@ -1127,7 +1127,7 @@ def _make_collections_module() -> dict:
     def filter(fn: Callable[..., Any], values) -> list:
         callback(fn)
         result = []
-        for item in _collection_snapshot(sequence(values), reserve_result=False):
+        for item in _collection_snapshot(sequence(values), units_per_item=0):
             checkpoint_execution(step=True)
             if fn(item):
                 charge_sequence_result(1)
@@ -1137,7 +1137,7 @@ def _make_collections_module() -> dict:
     def reduce(fn: Callable[..., Any], values, init: object = no_initial) -> object:
         callback(fn)
         total = init
-        for item in _collection_snapshot(sequence(values), reserve_result=False):
+        for item in _collection_snapshot(sequence(values), units_per_item=0):
             if total is no_initial:
                 total = item
             else:
@@ -1209,6 +1209,7 @@ def _make_collections_module() -> dict:
     def make_dict(pairs=()) -> dict:
         result: dict[Any, Any] = {}
         for pair in sequence(pairs):
+            checkpoint_execution(step=True)
             if not isinstance(pair, (list, tuple)) or len(pair) != 2:
                 raise ValueError("Dictionary entries must be key/value pairs")
             key, value = pair
@@ -1219,23 +1220,15 @@ def _make_collections_module() -> dict:
             result[key] = value
         return result
 
-    def snapshot(entries) -> list:
-        result: list[Any] = []
-        for entry in entries:
-            checkpoint_execution(step=True)
-            if len(result) >= MAX_SEQUENCE_RESULT_UNITS:
-                raise ValueError("Sequence resource limit exceeded")
-            result.append(entry)
-        return result
-
     def keys(value) -> list:
-        return snapshot(mapping(value))
+        return _collection_snapshot(mapping(value))
 
     def values(value) -> list:
-        return snapshot(mapping(value).values())
+        return _collection_snapshot(mapping(value).values())
 
     def items(value) -> list:
-        return snapshot(mapping(value).items())
+        # Each retained pair also owns two tuple slots.
+        return _collection_snapshot(mapping(value).items(), units_per_item=3)
 
     def has(value, key) -> bool:
         if type(value) is _OrderedSet:
