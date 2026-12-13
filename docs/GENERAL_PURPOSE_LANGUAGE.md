@@ -3410,9 +3410,13 @@ run. Governed `sip` continues to use the program's standard input.
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to
-the exact stored TARL ALLOW proof before writing. The reference host checks
-permission before evaluating a `pour` operand and checks again at
-publication. Reference logging and test-reporting imports use the same
+the exact stored TARL ALLOW proof before writing. Both hosts check
+permission before evaluating a `pour` operand and check again at
+publication. The verified Node launcher can reuse the
+[stdout process](EXECUTION_CONTROL.md#ordinary-node-stdout) within one run.
+Each write requires fresh authorization and a separate receipt when audited.
+The broker flushes the record directly to stdout. Losing a reply stops the
+run without retrying that write. Reference logging and test-reporting imports use the same
 journal with their existing policy targets. Time-bound approvals must
 remain live after intent storage. The journal contains identifiers,
 timestamps, and status. Output text stays out of it.

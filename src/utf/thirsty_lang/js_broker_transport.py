@@ -1,4 +1,4 @@
-"""Bounded private data transport for one verified Node launch."""
+"""Separate bounded data and stdout broker sessions for one verified Node launch."""
 
 import json
 from collections.abc import Callable
@@ -56,17 +56,18 @@ _WORKER_SOURCE = r"""
 'use strict';
 const {spawn} = require('node:child_process');
 const {workerData} = require('node:worker_threads');
-const {port, ready, python, args, limit} = workerData;
+const {port, ready, python, args, limit, publication} = workerData;
 const signal = new Int32Array(ready);
 const child = spawn(python, args, {
-  stdio: ['pipe', 'pipe', 'ignore'],
+  stdio: publication ? ['pipe', 'inherit', 'ignore', 'pipe'] : ['pipe', 'pipe', 'ignore'],
   windowsHide: true,
 });
 let failed = false;
 child.on('error', () => { failed = true; });
 child.stdin.on('error', () => { failed = true; });
 const closed = new Promise(resolve => child.once('close', resolve));
-const chunks = child.stdout[Symbol.asyncIterator]();
+const control = publication ? child.stdio[3] : child.stdout;
+const chunks = control[Symbol.asyncIterator]();
 let chunk = Buffer.alloc(0), offset = 0;
 let busy = false;
 let closing = false;
@@ -115,6 +116,8 @@ async function exchange(input) {
     const outLength = header.readUInt32BE(1);
     const errLength = header.readUInt32BE(5);
     if (outLength > limit || errLength > limit) throw new Error('Oversized private broker frame');
+    if (publication && (outLength !== 0 || ![0, 1, 2, 124].includes(header[0]) ||
+        (header[0] === 0 && errLength !== 0))) throw new Error('Invalid stdout acknowledgment');
     const stdout = await receive(outLength);
     const stderr = await receive(errLength);
     finish({status: header[0], stdout, stderr});
@@ -147,14 +150,13 @@ port.on('message', input => {
 
 _BOOTSTRAP_BODY = (
     f"const privateBrokerLimit = {JSON_WIRE_LIMIT};\n"
-    f"const privateBrokerWorker = {json.dumps(_WORKER_SOURCE)};\n"
-    + r"""
+    f"const privateBrokerWorker = {json.dumps(_WORKER_SOURCE)};\n" + r"""
 const childProcesses = require('node:child_process');
 const {Worker, MessageChannel, receiveMessageOnPort} = require('node:worker_threads');
-let privateBrokerSession;
-const privateBrokerArgs = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy', '--private-json'];
+let privateBrokerSession, stdoutBrokerSession;
+const brokerArgs = ['-I', '-B', '-m', 'utf.thirsty_lang.js_policy'];
 
-function startPrivateBroker(python) {
+function startPrivateBroker(python, publication) {
   const {port1, port2} = new MessageChannel();
   const ready = new SharedArrayBuffer(4);
   try {
@@ -162,7 +164,8 @@ function startPrivateBroker(python) {
       eval: true,
       workerData: {
         port: port2, ready, python, limit: privateBrokerLimit,
-        args: [...privateBrokerArgs.slice(0, -1), '--private-session'],
+        publication,
+        args: [...brokerArgs, publication ? '--stdout-session' : '--private-session'],
       },
       transferList: [port2],
     });
@@ -176,24 +179,37 @@ function startPrivateBroker(python) {
 }
 
 function brokerSpawnSync(command, args, options) {
+  const direct = Array.isArray(args) && args.length === brokerArgs.length;
   if (command !== process.env.THIRSTY_JS_PYTHON || !Array.isArray(args) ||
-      args.length !== privateBrokerArgs.length ||
-      !args.every((arg, index) => arg === privateBrokerArgs[index])) {
+      !brokerArgs.every((arg, i) => arg === args[i]) ||
+      (!direct && (args.length !== brokerArgs.length + 1 || args[brokerArgs.length] !== '--private-json'))) {
     return childProcesses.spawnSync(command, args, options);
   }
-  // Match the verified private JSON ABI. All other subprocess launches retain
-  // their existing behavior, including stdout's direct publication channel.
   if (!options || options.maxBuffer !== privateBrokerLimit ||
       options.windowsHide !== true || !Buffer.isBuffer(options.input) ||
-      options.input.length === 0 || options.input.length > privateBrokerLimit ||
-      !Array.isArray(options.stdio) || options.stdio.length !== 3 ||
-      !options.stdio.every(stream => stream === 'pipe') ||
-      Object.keys(options).length !== 4) {
+      options.input.length === 0 || !Array.isArray(options.stdio) ||
+      options.stdio.length !== 3 || Object.keys(options).length !== 4) {
     return {error: true};
   }
   try {
-    privateBrokerSession ??= startPrivateBroker(command);
-    const {port, signal} = privateBrokerSession;
+    let output = 'pipe';
+    if (direct) {
+      // Other direct operations and records larger than the framing limit
+      // keep their original one-shot transport. Never retry a submitted frame.
+      if (options.input.length > privateBrokerLimit) {
+        return childProcesses.spawnSync(command, args, options);
+      }
+      const op = JSON.parse(options.input.toString('utf8')).op;
+      if (op !== 'check-write' && op !== 'write') {
+        return childProcesses.spawnSync(command, args, options);
+      }
+      if (op === 'write') output = 'inherit';
+    }
+    if (options.input.length > privateBrokerLimit || options.stdio[0] !== 'pipe' ||
+        options.stdio[1] !== output || options.stdio[2] !== 'pipe') return {error: true};
+    const {port, signal} = direct
+      ? (stdoutBrokerSession ??= startPrivateBroker(command, true))
+      : (privateBrokerSession ??= startPrivateBroker(command, false));
     Atomics.store(signal, 0, 0);
     port.postMessage(options.input);
     // The verified launcher's deadline owns this wait and the entire process tree.
@@ -215,11 +231,12 @@ const programChildProcesses = Object.create(childProcesses, {
 });
 
 function closePrivateBroker() {
-  if (privateBrokerSession) {
+  for (const session of [privateBrokerSession, stdoutBrokerSession]) {
+    if (!session) continue;
     try {
-      privateBrokerSession.port.postMessage(null);
+      session.port.postMessage(null);
     } finally {
-      privateBrokerSession.port.close();
+      session.port.close();
     }
   }
 }

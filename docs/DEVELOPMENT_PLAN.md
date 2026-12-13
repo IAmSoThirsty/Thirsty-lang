@@ -920,6 +920,7 @@ uses the same commands at the compiler's guest statement locations.
 
 | Issue | Classification | Next concrete work |
 |---|---|---|
+| Repeated ordinary Node output started a process for each check and write, exhausting the execution deadline | Fixed in local development | The verified launcher reuses one stdout process per launch for bounded requests. Each request enters the policy broker independently. The private data and shield paths remain separate. See `test_js_broker_transport.py` and `test_stdout_receipts.py`. |
 | Authorized guest stdout could accumulate across a run without an output cap | Fixed in local development | Both ordinary hosts have a host-selected canonical UTF-8 stdout budget. Oversize records stop execution before publication. Reference calls and cascades share the budget. See `test_stdout_budget.py`. |
 | Oversized source and deeply nested syntax could reach decoding or recursive analysis without a common limit | Fixed in local development | Source reads, tokens, grammar nesting, AST size and pass diagnostics are bounded before either host runs code. See [frontend source limits](EXECUTION_CONTROL.md#frontend-source-limits) and `test_frontend_limits.py`. |
 | Reference imports lacked shared source limits and Node checked total dependency bytes after initial analysis | Fixed in local development | Both import paths cap attempts, nesting, and total source bytes, including repeated cached expansion. See [local source import budget](EXECUTION_CONTROL.md#local-source-import-budget) and `test_source_import_budget.py`. |

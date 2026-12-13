@@ -47,6 +47,25 @@ This transport changes the verified launcher. Existing artifact bytes,
 signatures, and program source locations remain usable through the same
 artifact verification rules.
 
+### Ordinary Node stdout
+
+The verified launcher starts a separate stdout broker on the first
+eligible output request. The broker processes one request at a time and
+exits with the launch. Every `pour` still checks permission before the
+operand runs. It checks again just before publication. Nested output
+performs its own checks in evaluation order. Each request gets fresh
+policy, authority, effect-bound and audit checks.
+
+The broker writes the approved UTF-8 bytes and newline directly to
+inherited stdout. A separate pipe on descriptor 3 carries bounded
+acknowledgments and diagnostics to the worker. The private data broker
+continues to refuse stdout operations. Records larger than the frame
+limit use the original direct process, subject to the same output budget.
+A missing or malformed reply ends execution. The launcher never resends a
+record whose publication is uncertain. The deadline still covers the
+entire process tree. Shielded dispatch uses its separate grant and stop
+controls.
+
 ## Windows process containment
 
 On Windows 10 and Windows Server 2016 or later, `thirsty contain` can

@@ -689,7 +689,12 @@ Governed Node execution requires the adjacent `.thirsty` source, the installed l
 package, Node.js, the host-selected policy and a host-asserted subject. The launcher
 recompiles with that policy, compares the complete artifact and passes the verified
 bytes to Node. The canonical TARL broker authorizes source output such as `pour`
-as `write` to `stdout`. Only an explicit ALLOW permits the write. A binding
+as `write` to `stdout`. Only an explicit ALLOW permits the write.
+An ordinary `pour` checks permission before evaluating the operand and
+requires a fresh decision at publication. Reusing the stdout broker within
+a verified launch preserves both checks and the cumulative byte allowance.
+If the broker reply is lost, the host stops without replaying the write.
+A binding
 named `main` is an ordinary variable in this host. A policy can restrict
 `authority` or `authority_subject`. These bare subjects are unauthenticated.
 The host accepts scalar and flat typed reservoir annotations, including indexed reads

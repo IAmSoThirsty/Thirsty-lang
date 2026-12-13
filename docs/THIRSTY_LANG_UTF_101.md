@@ -1590,7 +1590,10 @@ wasm-pyodide
 ```
 
 The governed JavaScript profile runs checked guest code on Node and delegates
-stdout to the installed TARL capability broker. Put the policy under host control.
+stdout to the installed TARL capability broker. Repeated output in an ordinary
+run can share one broker process. Each `pour` still requires permission before
+evaluating its operand and again before writing. If a reply is lost, the host
+stops without repeating the write. Put the policy under host control.
 For example, grant `when action == "write" and target == "stdout" and authority == "reader" => ALLOW`
 and use `when true => DENY` as the fallback.
 

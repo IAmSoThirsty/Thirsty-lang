@@ -1,9 +1,10 @@
 """Canonical stdout and import checks for the governed JavaScript host.
 
-The host sends one UTF-8 JSON request per process. A bind validates the policy
+The host sends a UTF-8 JSON request for every check. A bind validates the policy
 and asserted subject, check-write requests permission, and write requests it
 again immediately before publishing UTF-8 bytes to stdout. JSON operations
-send their results over a pipe read by the verified Node host.
+send their results over a pipe read by the verified Node host. Verified stdout
+sessions publish directly on inherited stdout and acknowledge on descriptor 3.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
@@ -436,6 +438,7 @@ def _serve(
     *,
     private_json: bool = False,
     private_session: bool = False,
+    stdout_session: bool = False,
     tasks: TaskScope | None = None,
     streams: https_stream.HttpsStreamScope | None = None,
     network_budget: NetworkBudget | None = None,
@@ -464,6 +467,10 @@ def _serve(
         op = request.get("op")
         if type(op) is not str:
             raise ValueError("expected an operation name")
+        if stdout_session and (
+            private_json or private_session or op not in ("check-write", "write")
+        ):
+            raise ValueError("Unexpected stdout session operation")
         keys = {"op", "policy", "authority"}
         context_schema = None
         schema_hash = os.environ.get("THIRSTY_JS_CONTEXT_SCHEMA_HASH")
@@ -1421,9 +1428,25 @@ def _session_network_budget() -> NetworkBudget | None:
     return NetworkBudget(int(operations), int(input_bytes))
 
 
+def _serve_stdout_session() -> int:
+    """Keep the pipe and process alive, with fresh admission for every request."""
+    mode = os.fstat(3).st_mode
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+        raise ValueError("Missing stdout broker control pipe")
+
+    def publish(request: BinaryIO, _reply: BinaryIO, diagnostics: TextIO) -> int:
+        # Never copy output into the acknowledgment or replay a lost response.
+        return _serve(request, sys.stdout.buffer, diagnostics, stdout_session=True)
+
+    with os.fdopen(3, "wb") as control:
+        return serve_session(sys.stdin.buffer, control, publish)
+
+
 def main() -> int:
     try:
         arguments = sys.argv[1:]
+        if arguments == ["--stdout-session"]:
+            return _serve_stdout_session()
         if arguments == ["--private-session"]:
             network_budget = _session_network_budget()
             deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))
