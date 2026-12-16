@@ -389,8 +389,10 @@ factory aliases and unknown foreign values still require runtime checks.
 known returned callbacks and nested collection types, rather than `Task[T]`.
 The dynamic noncallable route raises after evaluating its callee and arguments
 once. Thread-pool awaiting, source order, errors, and governance propagation
-remain; no new async protocol is added. Explicit/host `Task` descriptors remain
-gradual where no corresponding runtime task-value contract is defined.
+remain. The current checker treats DNS and HTTPS task handles as opaque
+values. It rejects direct calls and member access and preserves both
+pipeline fallback types. See `tests/test_opaque_task_operations.py` for
+the distinction between `Task[Any]` and an unknown `Any` value.
 
 Governed call entry and exit use independently owned JSON projections of exact
 JSON values and registered native structs, fountains, and enums. The

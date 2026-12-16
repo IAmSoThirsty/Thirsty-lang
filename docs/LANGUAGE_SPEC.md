@@ -620,9 +620,14 @@ every known callable alternative. See [choosing a pipeline stage](GENERAL_PURPOS
 collections and known returned callable choices; it does not wrap that type in
 `Task`. Statement operands are still checked. Runtime cascade awaits completion,
 propagates errors and governance restrictions, and evaluates callee/argument
-expressions once even when the callee is noncallable. Explicit/host `Task`
-descriptors remain gradual in call/member/pipe contexts pending a runtime
-task-value contract. No new asynchronous language protocol is introduced.
+expressions once even when the callee is noncallable.
+
+A statically known `Task[T]` handle is opaque, including `Task[Any]`.
+Calling a handle reports `E031`. Member access and assignment report
+`E901`. As a noncallable pipeline stage it preserves the left type for
+`|` and the handle type for `->`. These operations do not consume the
+result. Explicit `Any` retains dynamic checks. See
+[shared task operations](GENERAL_PURPOSE_LANGUAGE.md#shared-task-operations).
 
 ### Governed native call contexts (M3.5)
 

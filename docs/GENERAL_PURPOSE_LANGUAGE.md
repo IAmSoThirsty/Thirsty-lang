@@ -178,19 +178,38 @@ drink item = new Record("report", Status.Pending)
 item.status = Status.Complete
 ```
 
-Enum values retain their enum identity. Struct construction checks arity and
-field types; later field writes are checked too. These are nominal runtime
-types. Struct validation occurs at construction and field replacement; mutation
-through an alias to a nested container can still escape those checks.
-Nested collection annotations such as `Dict[String, Reservoir[Int]]`
-are parsed and literal elements are checked, including function arguments and
-returns. Interface constructors create read-only method
+Enum and struct values retain their declaration identity. The runtime
+checks struct arity and field types at construction and validates later
+field writes. Nested collection annotations apply to function arguments
+and returns too. Interface constructors create read-only method
 implementations. Structural conformance and polymorphic generic functions remain
 planned.
 
 Ordinary `and`/`or` short-circuit and return the selected operand. TARL retains
 its stricter eager validation rules for policy expressions. An uncaught language
 `throw` is an error with a failing CLI exit; handled `spillage` remains usable.
+
+### Nested values in a struct field
+
+The reference and governed Node hosts keep the element contract on a shared
+reservoir when a struct accepts it, including through field replacement.
+The existing `Any` alias still points to the same reservoir. In this program
+the Boolean write fails before mutation. The integer write succeeds and is
+visible through the field. With permission to write stdout the program prints
+`rejected` followed by `2`.
+
+~~~thirsty
+struct Record { data: Dict[String, Reservoir[Int]] }
+drink shared: Any = [1]
+drink other: Any = {"items": shared}
+drink row = new Record(other)
+spillage { push(shared, false) } error { pour "rejected" }
+push(shared, 2)
+pour row.data["items"][1]
+~~~
+
+This guarantee covers supported guest writes. A host that changes its own
+Python list directly operates outside the interpreter's write checks.
 
 ## Indexing and slicing: M3.1
 
@@ -680,12 +699,20 @@ The type of `cascade expression` is now the expression's awaited result. For
 example, cascading a known `Int`-returning function yields `Int`; a known
 returned callable retains its signature for later calls and pipes. Nested
 collections, assignments, and return checks use that result directly. Declaring
-such an `Int` result as `Task[Int]` is a mismatch. Explicit/host `Task`
-descriptors remain gradual until a runtime task-value contract exists. The
-runtime still awaits work and preserves errors and governance restrictions;
-this adds no async syntax or scheduler guarantees. A noncallable cascade call
-now rejects after evaluating its callee and arguments once, without repeating
-their effects.
+such an `Int` result as `Task[Int]` is a mismatch. Cascade propagates
+errors and governance restrictions. A dynamic call to a noncallable value
+fails after evaluating its callee and arguments once.
+
+DNS and HTTPS return opaque task handles. The checker rejects calling
+a known task with `E031` and reading or assigning one of its members
+with `E901`. This includes `Task[Any]`, which leaves the result type open
+while still requiring a task. Use [shared task operations](#shared-task-operations)
+to observe or join a handle under the applicable authority.
+
+For a task on the right of a pipeline, `7 | pending` keeps the integer
+and `7 -> pending` selects the same task. Both expressions evaluate both
+operands. Neither joins or consumes the task. An explicit `Any` binding
+can defer a check until execution.
 
 ### Governed native values and live snapshots
 

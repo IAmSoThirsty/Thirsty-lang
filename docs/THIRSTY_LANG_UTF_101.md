@@ -759,9 +759,10 @@ actual result type, including known returned callbacks and nested collections,
 instead of wrapping it in `Task[T]`. Invalid dynamic callees reject after the
 callee and argument expressions evaluate once; they are not evaluated again on
 the error path. Errors and caller/definer governance restrictions still
-propagate. Explicit/host `Task` descriptors remain gradual where a runtime
-task-value contract is not defined. No new async protocol or scheduler guarantee
-is supplied by the M3.5 correction. The reference host's M4.1 execution layer
+propagate. DNS and HTTPS return opaque handles. A known `Task[Any]` is
+still a task, so the checker rejects direct calls and field access. Use
+[shared task operations](GENERAL_PURPOSE_LANGUAGE.md#shared-task-operations)
+to join or cancel it. The reference host's M4.1 execution layer
 transfers ownership to a worker for the first cascade and runs nested
 cascades on that worker. Governed Node completes the same call on its
 current execution stack. Both hosts share the caller's finite limits across
