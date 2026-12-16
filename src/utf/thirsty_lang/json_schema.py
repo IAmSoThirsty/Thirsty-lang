@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 from graphlib import CycleError, TopologicalSorter
 from typing import cast
 from urllib.parse import unquote_to_bytes
@@ -23,7 +24,7 @@ _MAX_SCHEMA_BYTES = 65_536
 _MAX_VALIDATION_DEPTH = 192
 _MAX_VALIDATION_STEPS = 200_000
 _LOGICAL_ARRAYS = ("allOf", "anyOf", "oneOf")
-_APPLICATORS = frozenset((*_LOGICAL_ARRAYS, "not", "$ref"))
+_APPLICATORS = frozenset((*_LOGICAL_ARRAYS, "not", "$ref", "const", "enum"))
 _PERCENT_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 _POINTER_ESCAPE = re.compile(r"~(?![01])")
 _TYPES = {
@@ -146,7 +147,75 @@ def _resolve_reference(reference: object, definitions: dict) -> object:
     return definitions[name]
 
 
-def _check_schema(root: object) -> dict[int, object]:
+class _Validation:
+    """One bounded comparison budget per parse, shared by every alternative."""
+
+    def __init__(self, spellings: dict[int, str]) -> None:
+        self.spellings = spellings
+        self.remaining = _MAX_VALIDATION_STEPS
+        self.constants: dict[int, object] = {}
+        self.choices: dict[int, set[object]] = {}
+
+    def spend(self, depth: int, units: int = 1) -> None:
+        before = self.remaining
+        self.remaining -= units
+        if self.remaining < 0 or depth > _MAX_VALIDATION_DEPTH:
+            raise ValueError("JSON schema validation exceeds its depth or work limit")
+        if (before - 1) // 256 != (self.remaining - 1) // 256:
+            checkpoint_execution()
+
+    def key(self, item: object, depth: int = 0) -> object:
+        """Keys represent JSON values. No case folding or Unicode normalization."""
+        self.spend(depth)
+        if type(item) is dict:
+            return (
+                "object",
+                frozenset(
+                    (self.key(k, depth + 1), self.key(v, depth + 1))
+                    for k, v in item.items()
+                ),
+            )
+        if type(item) is list:
+            return ("array", tuple(self.key(v, depth + 1) for v in item))
+        if type(item) is str:
+            self.spend(depth, len(item) // 256)
+            return item
+        if type(item) in (int, float):
+            # Comparing binary floats could accept a different version or value.
+            # Use source digits without context rounding or expanding an exponent.
+            raw = self.spellings.get(id(item))
+            if raw is None:
+                raw = str(item)
+            self.spend(depth, len(raw) // 256)
+            try:
+                number = Decimal(raw)
+            except InvalidOperation:
+                raise ValueError("Invalid JSON literal number") from None
+            if not number.is_finite():
+                raise ValueError("Invalid JSON literal number")
+            if type(item) is float and number != Decimal(str(item)):
+                raise ValueError("JSON literal comparison would lose precision")
+            if not number:
+                return ("number", "0")
+            mantissa, exponent = format(number, "e").split("e")
+            return ("number", mantissa.rstrip("0").rstrip("."), exponent)
+        # All numeric keys are tagged, so neither Boolean can match an integer.
+        return item
+
+    def compile_literals(self, node: dict) -> None:
+        if "const" in node:
+            self.constants[id(node)] = self.key(node["const"])
+        if "enum" in node:
+            values = node["enum"]
+            if type(values) is not list or not values:
+                raise ValueError("JSON schema enum requires a nonempty array")
+            choices = {self.key(v) for v in values}
+            if len(choices) != len(values):
+                raise ValueError("JSON schema enum requires distinct values")
+            self.choices[id(node)] = choices
+
+
+def _check_schema(root: object, validation: _Validation) -> dict[int, object]:
     definitions = root.get("$defs", {}) if type(root) is dict else {}
     if type(definitions) is not dict:
         raise ValueError("JSON schema $defs must be an object")
@@ -157,9 +226,13 @@ def _check_schema(root: object) -> dict[int, object]:
         if type(node) is bool:
             return
         if type(node) is not dict:
-            raise ValueError("JSON schema must be a Boolean or a typed/applicator object")
+            raise ValueError(
+                "JSON schema must be a Boolean or a typed/applicator object"
+            )
         if "type" not in node and not _APPLICATORS.intersection(node):
-            raise ValueError("JSON schema requires a type or an applicator")
+            raise ValueError(
+                "JSON schema requires a type, literal constraint or applicator"
+            )
         allowed = set(_APPLICATORS)
         if is_root:
             allowed.add("$defs")
@@ -178,8 +251,11 @@ def _check_schema(root: object) -> dict[int, object]:
             for kind in kinds:
                 allowed.update(_KEYWORDS.get(kind, ()))
         if node.keys() - allowed:
-            raise ValueError("JSON schema contains an unsupported or inapplicable keyword")
+            raise ValueError(
+                "JSON schema contains an unsupported or inapplicable keyword"
+            )
 
+        validation.compile_literals(node)
         _check_structural_keywords(node, visit)
         edges: list[int] = []
         if "$ref" in node:
@@ -208,7 +284,9 @@ def _check_schema(root: object) -> dict[int, object]:
     try:
         TopologicalSorter(same_instance).prepare()
     except CycleError:
-        raise ValueError("JSON schema contains a same-instance reference cycle") from None
+        raise ValueError(
+            "JSON schema contains a same-instance reference cycle"
+        ) from None
     return references
 
 
@@ -262,16 +340,14 @@ class _SchemaMismatch(ValueError):
         return f"JSON schema mismatch at {pointer} ({self.rule})"
 
 
-def _validate(value: object, schema: object, references: dict[int, object]) -> None:
-    remaining = _MAX_VALIDATION_STEPS
-
+def _validate(
+    value: object,
+    schema: object,
+    references: dict[int, object],
+    validation: _Validation,
+) -> None:
     def visit(value: object, schema: object, path: tuple[str, ...], depth: int) -> None:
-        nonlocal remaining
-        remaining -= 1
-        if remaining < 0 or depth > _MAX_VALIDATION_DEPTH:
-            raise ValueError("JSON schema validation exceeds its depth or work limit")
-        if remaining & 255 == 0:
-            checkpoint_execution()
+        validation.spend(depth)
         if schema is True:
             return
         if schema is False:
@@ -287,6 +363,12 @@ def _validate(value: object, schema: object, references: dict[int, object]) -> N
 
         if "type" in rules:
             _validate_structure(value, rules, path, depth, visit)
+        if "const" in rules or "enum" in rules:
+            key = validation.key(value, depth)
+            if "const" in rules and key != validation.constants[id(rules)]:
+                raise _SchemaMismatch(path, "const")
+            if "enum" in rules and key not in validation.choices[id(rules)]:
+                raise _SchemaMismatch(path, "enum")
         if "$ref" in rules:
             visit(value, references[id(rules)], path, depth + 1)
         for child in rules.get("allOf", ()):
@@ -351,14 +433,19 @@ def _validate_structure(
 
 
 def parse_checked_json(
-    text: str, schema_text: str, parse: Callable[[str], object]
+    text: str,
+    schema_text: str,
+    parse: Callable[[str], object],
+    *,
+    spellings: dict[int, str] | None = None,
 ) -> object:
     """Return the complete document only after it satisfies the schema."""
     _scan_input(text)
     _scan_input(schema_text)
     schema, _ = _parse_document(schema_text, parse, schema=True)
-    references = _check_schema(schema)
+    validation = _Validation(spellings if spellings is not None else {})
+    references = _check_schema(schema, validation)
     document, costs = _parse_document(text, parse, schema=False)
-    _validate(document, schema, references)
+    _validate(document, schema, references, validation)
     _charge_document(*costs)
     return document

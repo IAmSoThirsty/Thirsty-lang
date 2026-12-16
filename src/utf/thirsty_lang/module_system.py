@@ -577,11 +577,11 @@ def _make_json_module() -> dict:
     def reject_constant(value: str) -> object:
         raise ValueError(f"Invalid JSON constant: {value}")
 
-    def decode(s: str) -> object:
+    def decode(s: str, parse_float: Callable[[str], float] = finite_float) -> object:
         return json.loads(
             s,
             object_pairs_hook=_unique_json_object,
-            parse_float=finite_float,
+            parse_float=parse_float,
             parse_constant=reject_constant,
         )
 
@@ -589,7 +589,18 @@ def _make_json_module() -> dict:
         return parse_json(s, decode)
 
     def parse_checked(s: str, schema: str) -> object:
-        return parse_checked_json(s, schema, decode)
+        # The decoded trees own their floats until validation finishes. Keep
+        # the original tokens local to this call for precise literal comparisons.
+        spellings: dict[int, str] = {}
+
+        def remember(raw: str) -> float:
+            value = finite_float(raw)
+            spellings[id(value)] = raw
+            return value
+
+        return parse_checked_json(
+            s, schema, lambda text: decode(text, remember), spellings=spellings
+        )
 
     def stringify(v: object) -> str:
         return json_output.stringify(v)

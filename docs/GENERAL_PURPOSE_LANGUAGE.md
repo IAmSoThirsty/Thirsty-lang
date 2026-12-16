@@ -3090,7 +3090,7 @@ pour json.get(input, "count")
 ~~~
 
 Use a Boolean schema, a typed object, or an object with at least one
-composition or reference keyword. `type` accepts a single name or a list of
+literal, composition or reference keyword. `type` accepts a single name or a list of
 distinct alternatives. Structural keywords apply to the declared types.
 
 | Type | Supported keywords |
@@ -3106,6 +3106,45 @@ record, or supply a schema to check each extra value. An omitted `items` accepts
 any array elements. Length counts Unicode scalars. An `integer` is a JSON token
 decoded into Thirsty-Lang `Int`, so `1` is accepted and `1.0` is decoded as a
 floating-point number. `number` accepts both representations.
+
+#### Pin a record version and its unit
+
+Use `const` for an exact value and `enum` for a finite set of accepted values.
+The following program accepts only version 2 records in milliseconds or seconds.
+It prints `ms`. Give the program permission to import `thirst::json` and write
+to stdout.
+
+~~~thirsty
+import "thirst::json" as json
+drink schema = '{
+  "type":"object",
+  "required":["version","unit"],
+  "properties":{
+    "version":{"type":"integer","const":2},
+    "unit":{"enum":["ms","s"]}
+  },
+  "additionalProperties":false
+}'
+drink record = json.parse_checked('{"version":2,"unit":"ms"}', schema)
+pour json.get(record, "unit")
+~~~
+
+The two keywords also work without a `type`. If the schema gives several
+constraints, all must pass. An enum must be a nonempty array of distinct JSON
+values. Objects match by key and value regardless of key order. Arrays match
+in order. Keys and strings compare by Unicode scalar sequence. A literal
+object is data even if one of its keys is `$ref`.
+
+Boolean values never match numbers. Numerically equal forms such as `1` and
+`1.0` match the same literal, so an enum containing both is invalid.
+Use `"type":"integer"` for a version that must use an integer token.
+Literal comparisons reject a fractional or exponent token if its decimal
+value changes when decoded and printed as the shortest round-trip float.
+This includes a nonzero value that underflows to zero. Use a JSON string
+for identifiers or exact decimals outside that range. Plain parsing and
+schemas without literal comparisons retain their existing decoding rules.
+
+#### Local definitions and composition
 
 Put reusable schemas in the root `$defs` object. Use `"$ref":"#/$defs/name"`
 to apply a definition, alongside any constraints at the same location.
@@ -3131,8 +3170,12 @@ three Unicode scalars.
 ~~~
 
 All definitions and branches are checked even if a document would not reach
-them. The validator rejects unknown keywords. Evaluation allows 200,000 schema
-visits and 192 levels of descent through data and schemas. A resource-limit
+them. The validator rejects unknown keywords. Validation allows 200,000 work units and
+192 levels of descent through data and schemas. Each schema visit and each
+literal value or object key inspected costs one unit. Long strings and
+numeric tokens cost an additional unit per full 256 characters. The validator
+charges schema constants and enum entries once, then charges the document
+value each time it reaches a literal test. A resource-limit
 failure aborts validation, including inside `anyOf`, `oneOf` or `not`.
 
 A schema is limited to 64 KiB, depth 32 and 4,096 value nodes. A document is

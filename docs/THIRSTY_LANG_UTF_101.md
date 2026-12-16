@@ -901,6 +901,15 @@ Both hosts provide the global functions `length`, `contains`, `split`,
 registry also includes `flood`, `condense` and `evaporate`. It reserves
 `strain`, `transmute` and `distill` as unsupported built-in calls.
 
+### Check a versioned JSON record
+
+After an authorized `thirst::json` import, `parse_checked` can pin a version
+with `{"type":"integer","const":2}` and restrict units with
+`{"enum":["ms","s"]}`. Mark both fields as required. A mismatch returns
+no record and spends no result units. See the
+[versioned record example](GENERAL_PURPOSE_LANGUAGE.md#pin-a-record-version-and-its-unit)
+for validation costs, number precision and nested values.
+
 ### 8.2 Sensitive capability map
 
 The reference host classifies 61 functions in
