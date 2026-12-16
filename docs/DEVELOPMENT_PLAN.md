@@ -438,6 +438,11 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [private output diagnostics](GENERAL_PURPOSE_LANGUAGE.md#private-output-diagnostics)
+keep denied log and test messages out of reference errors while preserving
+exact-message authorization and the original proof. See
+`test_native_output_privacy.py` for all six writers and the audit checks.
+
 M4 [ordered set results](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-costs)
 spend the shared sequence allowance on both hosts. See
 `test_ordered_set_result_budget.py` for aliases, distinct members,

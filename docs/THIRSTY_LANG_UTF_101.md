@@ -982,6 +982,11 @@ applicable action and target.
 | `thirst::test` | `describe`, `it` as `write` |
 | `thirst::sqlite` | `connect`, `execute`, `close` as `write`; `query` as `read` |
 
+The reference host checks the full message when authorizing a log or
+test report. A denied call names the method without printing the message.
+The original decision proof can contain the matched policy condition.
+See [private output diagnostics](GENERAL_PURPOSE_LANGUAGE.md#private-output-diagnostics).
+
 Other classified exports have no ambient host capability. For example,
 `tasks.cancel` retires an existing task without reading its result.
 Embeddings must review additional adapters and route external effects

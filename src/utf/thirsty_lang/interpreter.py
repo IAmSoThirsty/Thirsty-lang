@@ -397,6 +397,16 @@ class SpillageException(Exception):
         super().__init__(str(value))
 
 
+def _native_output_method(target: str) -> str | None:
+    """Return the public operation name without the message used for policy checks."""
+    for module in ("thirst::log", "thirst::test"):
+        for member in SENSITIVE_STDLIB_CAPABILITIES[module]:
+            method = f"{module}.{member}"
+            if target == method or target.startswith(method + ":"):
+                return method
+    return None
+
+
 class GovernanceViolation(Exception):
     """Raised when a governed function is denied at runtime.
 
@@ -406,6 +416,13 @@ class GovernanceViolation(Exception):
     """
 
     def __init__(self, name: str, reason: str, proof=None):
+        # The decision and its proof still bind the full target. A matched
+        # policy condition can also quote the message, so hide both fields.
+        if name.startswith("write thirst::"):
+            method = _native_output_method(name.removeprefix("write "))
+            if method is not None:
+                name = f"write {method}"
+                reason = "native output was not authorized"
         self.name = name
         self.reason = reason
         self.proof = proof
@@ -1618,6 +1635,8 @@ class Interpreter:
         if action != "import" and (
             _PURE_EXECUTION.get() or any(frame.pure for frame in frames)
         ):
+            if action == "write":
+                target = _native_output_method(target) or target
             raise RuntimeError(
                 f"effect '{action}' on '{target}' is not allowed in a 'pure' module"
             )

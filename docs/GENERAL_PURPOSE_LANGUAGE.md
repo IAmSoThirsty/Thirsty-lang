@@ -3666,6 +3666,20 @@ JavaScript. Use a serialization codec for machine-readable records. The
 covers the complete formatted line. Rebuild ordinary governed JavaScript
 and refresh any artifact signatures before running it with this compiler.
 
+### Private output diagnostics
+
+On the reference host, the four logging functions and the test reporters
+`describe` and `it` request `write` authority. A nonempty message forms
+part of the policy target. For example, `log.info("ready")` requests
+`thirst::log.info:ready`. Permission to write to `stdout` alone does not
+authorize that call. A rule can still distinguish two messages.
+
+If a write is refused, the diagnostic identifies the method and omits
+the message and the matched condition. Pure modules also omit the
+message from their effect error. The original proof remains available to
+the operator. A policy containing private text can put that literal in
+the proof's matched condition. Keep policies and proof archives private.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to
