@@ -862,19 +862,19 @@ import "thirst::fs" as fs
 ```
 
 The reference host registers 36 standard modules. Governed Node shares
-29 of them. These names use the `thirst::` prefix shown above.
+30 of them. These names use the `thirst::` prefix shown above.
 
 | Shared modules | Names |
 |---|---|
 | Collections and iteration | `collections`, `iter`, `range`, `reservoir` |
 | Numbers and time | `decimal`, `statistics`, `time`, `timezone` |
-| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `tscgb` |
+| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `toml`, `tscgb` |
 | Files and host data | `fs`, `file_chunks`, `file_lines`, `path`, `env`, `sqlite` |
 | Networking and tasks | `url`, `dns`, `async_dns`, `https`, `async_https`, `https_stream`, `tasks` |
 | Cryptography | `crypto` |
 
-The reference host also provides `http`, `process`, `log`, `test`, `net`,
-`yaml` and `toml`. Four shared modules have smaller Node dictionaries.
+The reference host also provides `http`, `process`, `log`, `test`, `net`
+and `yaml`. Four shared modules have smaller Node dictionaries.
 Node omits `time.sleep`, `fs.write_file`, `env.set`, `env.all` and the live
 SQLite calls `connect`, `query`, `execute` and `close`. Both hosts expose
 `sqlite.query_snapshot` and the two atomic file writers.
@@ -901,6 +901,24 @@ Both hosts provide the global functions `length`, `contains`, `split`,
 `abs`, `min`, `max`, `push`, `pop`, `size` and `get`. The reference
 registry also includes `flood`, `condense` and `evaporate`. It reserves
 `strain`, `transmute` and `distill` as unsupported built-in calls.
+
+### Edit a TOML configuration
+
+Both hosts can read and write configuration tables in memory. Importing
+the module grants no file access. Allow the import and standard output to
+run this example.
+
+```thirsty
+import "thirst::toml" as config
+drink settings = config.parse("port = 8080")
+settings["port"] = 8081
+pour config.dump(settings)
+```
+
+The result is `port = 8081`. Parsing uses six sequence units and writing
+the text uses eleven. Both operations share the run's allowance. A duplicate
+key raises a recoverable error. An exhausted allowance stops execution.
+Use quoted strings for dates you intend to send to a JSON consumer.
 
 ### Check a versioned JSON record
 

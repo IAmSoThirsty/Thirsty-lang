@@ -43,6 +43,7 @@ from utf.thirsty_lang import (
     https_tools,
     task_operations,
     timezone_tools,
+    toml_codec,
     url_tools,
 )
 from utf.thirsty_lang._casing_data import UNICODE_VERSION as CASING_VERSION
@@ -115,6 +116,7 @@ from utf.thirsty_lang.js_stdlib import (
     GuestOperationError,
     json_response,
     json_value_reply,
+    toml_response,
 )
 from utf.thirsty_lang.json_schema import JSON_MAX_RESULT_UNITS
 from utf.thirsty_lang.lexer import is_identifier_spelling
@@ -202,6 +204,7 @@ _URL_OPERATIONS: dict[str, Callable[[object], object]] = {
     url_tools.ENCODE_OP: url_tools.encode_component,
     url_tools.DECODE_OP: url_tools.decode_component,
 }
+_TOML_OPERATIONS = frozenset({"toml-parse", "toml-dump"})
 _JSON_OPERATIONS = frozenset({"json-parse", "json-parse-checked", "json-stringify"})
 _DATA_IMPORTS = {
     **dict.fromkeys(_URL_OPERATIONS, url_tools.MODULE),
@@ -210,6 +213,7 @@ _DATA_IMPORTS = {
     **dict.fromkeys(_GRAPHEME_OPERATIONS, grapheme_tools.MODULE),
     CRYPTO_COMPUTE: CRYPTO_MODULE,
     **dict.fromkeys(_JSON_OPERATIONS, "thirst::json"),
+    **dict.fromkeys(_TOML_OPERATIONS, toml_codec.MODULE),
     "normalize-text": TEXT_MODULE,
     SQLITE_SNAPSHOT_OPERATION: SQLITE_MODULE,
     **dict.fromkeys(_CSV_OPERATIONS, csv_codec.MODULE),
@@ -562,18 +566,23 @@ def _serve(
             elif op == "governed-call":
                 keys.add("name")
         result_limit = None
+        if op in _TOML_OPERATIONS and "result_units" not in request:
+            raise ValueError("Missing TOML result allowance")
         if (
             private_json
             and (
                 op in _UNICODE_RESULTS
                 or op in _CSV_OPERATIONS
                 or op in _JSON_OPERATIONS
+                or op in _TOML_OPERATIONS
             )
             and "result_units" in request
         ):
             keys.add("result_units")
             result_limit = request["result_units"]
-            if op in _JSON_OPERATIONS:
+            if op in _TOML_OPERATIONS:
+                ceiling = toml_codec.MAX_RESULT_UNITS
+            elif op in _JSON_OPERATIONS:
                 ceiling = JSON_MAX_RESULT_UNITS
             elif op in _CSV_OPERATIONS:
                 ceiling = csv_codec.MAX_RESULT_UNITS
@@ -1249,20 +1258,26 @@ def _serve(
             except (OSError, TypeError, ValueError):
                 print("Crypto operation failed", file=stderr)
                 return GUEST_OPERATION_FAILED
-        elif op in _JSON_OPERATIONS:
+        elif op in _JSON_OPERATIONS or op in _TOML_OPERATIONS:
+            label = "TOML" if op in _TOML_OPERATIONS else "JSON"
             try:
                 with _result_allowance(result_limit):
-                    output = json_response(op, request["value"], request.get("schema"))
+                    if op in _TOML_OPERATIONS:
+                        output = toml_response(op, request["value"])
+                    else:
+                        output = json_response(
+                            op, request["value"], request.get("schema")
+                        )
             except ExecutionStopped as error:
                 print(error, file=stderr)
                 if error.reason == TOTAL_SEQUENCE_LIMIT_ERROR:
                     return SEQUENCE_STOP_STATUS
                 return 1
             except GuestOperationError as error:
-                print(f"JSON operation failed: {error}", file=stderr)
+                print(f"{label} operation failed: {error}", file=stderr)
                 return GUEST_OPERATION_FAILED
             except (TypeError, ValueError, RecursionError):
-                print("Invalid governed Node JSON operation", file=stderr)
+                print(f"Invalid governed Node {label} operation", file=stderr)
                 return 1
         elif op in CLOCK_TARGETS:
             try:

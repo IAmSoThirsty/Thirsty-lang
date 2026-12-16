@@ -42,6 +42,7 @@ EXPORTS = {
     "iter": "unfold take map filter",
     "json": "parse parse_checked stringify get set",
     "csv": "parse stringify",
+    "toml": "parse dump",
     "crypto": (
         "sha256 hmac hmac_sha256 verify_hmac sign ed25519_sign public_key verify "
         "ed25519_verify random_bytes uuid4"
@@ -66,7 +67,6 @@ REFERENCE_MODULES = {
         "udp_bind udp_receive close"
     ),
     "yaml": "parse dump",
-    "toml": "parse dump",
 }
 REFERENCE_MEMBERS = {
     "time": {"sleep"},

@@ -1,6 +1,7 @@
 """Native dictionary capacity protects writes without blocking replacements."""
 
 import json
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from decimal import Decimal
 from io import StringIO
@@ -8,6 +9,7 @@ from threading import Barrier
 
 import pytest
 
+from utf.thirsty_lang import toml_codec
 from utf.thirsty_lang.module_system import STDLIB_MODULES, _unique_json_object
 from utf.thirsty_lang.mutable_contracts import (
     MAX_DICTIONARY_ENTRIES,
@@ -147,6 +149,12 @@ def test_reference_decoders_reject_oversized_tables(
         # Exercise the actual object hook independently of that earlier guard.
         with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
             json.loads(source, object_pairs_hook=_unique_json_object)
+    elif namespace == "thirst::toml":
+        # The guest byte cap now binds before a million entries can fit.
+        with pytest.raises(ValueError, match="byte limit"):
+            parser(source)
+        with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
+            toml_codec._measure(tomllib.loads(source), writing=False)
     else:
         with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
             parser(source)

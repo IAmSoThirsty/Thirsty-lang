@@ -3289,6 +3289,50 @@ as well as schema-checked documents. Text is limited to 1 MiB, with
 These bounds also apply to reference programs that previously used larger
 values. The HTTP module uses the same encoder for JSON request bodies.
 
+### Portable TOML configuration
+
+Use `thirst::toml` on the reference or governed Node host to edit a
+configuration in memory. A program needs permission to import this module.
+Reading a file, writing a replacement and printing a result each require
+their own permission.
+
+~~~thirsty
+import "thirst::toml" as config
+drink settings = config.parse("port = 8080")
+settings["port"] = 8081
+pour config.dump(settings)
+~~~
+
+This prints `port = 8081`. The input table costs six sequence units for a key,
+a value and four letters. The emitted document costs eleven more. A run with
+`--max-total-sequence-units 16` stops before output. At 17 it succeeds.
+
+`parse(text)` uses Python's `tomllib` on both hosts. It returns a string-keyed
+dictionary. Tables, arrays of tables, quoted keys, integers, floating-point
+values, Booleans and strings retain their types. Calendar values retain their
+local or offset form with microsecond precision. Compare offset datetimes by
+instant. A date and its spelling as text are different values. TOML permits
+`inf`, `-inf` and `nan`. Calendar values and non-finite numbers cannot be
+exported as JSON. Quote a date in the input if a consumer expects text.
+
+`dump(table)` writes scalar entries before child tables. It normalizes spacing
+and numeric spelling and omits comments. It rejects cycles, nulls,
+non-string keys, tuples and unsupported native values. A repeated child is
+serialized at every occurrence. Malformed input and unrepresentable data
+can be handled with `spillage`. An exhausted execution budget stops the run.
+
+Each document is limited to 1 MiB of UTF-8 text, 100,000 value nodes, 64
+levels below the root and 4,300 decimal digits per integer. These bounds
+also apply to reference programs that previously used larger values.
+Parsing charges two slots per table entry, one per array element and the
+UTF-16 length of keys and string values. Dumping charges the UTF-16 length
+of the complete result, including escapes, punctuation and repeated table
+paths. Both hosts validate each field before charging its scan steps, then
+check the cumulative UTF-8 bytes in keys, string values and integer digits.
+Escaping and formatting can still exceed the document limit.
+The private Node broker checks the remaining allowance before
+returning any result. Package manifests have a separate host interface.
+
 ### Portable CSV records
 
 Both hosts provide `thirst::csv` after TARL admits its import.

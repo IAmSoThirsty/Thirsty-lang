@@ -33,6 +33,7 @@ from utf.thirsty_lang import (
     text_tools,
     time_tools,
     timezone_tools,
+    toml_codec,
     url_tools,
 )
 from utf.thirsty_lang.execution import (
@@ -281,7 +282,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::sqlite": frozenset({"query_snapshot"}),
     "thirst::yaml": frozenset({"parse", "dump"}),
     "thirst::tscgb": frozenset({"encode", "decode"}),
-    "thirst::toml": frozenset({"parse", "dump"}),
+    toml_codec.MODULE: frozenset({"parse", "dump"}),
 }
 
 
@@ -1953,27 +1954,8 @@ def _make_tscgb_module() -> dict:
 
 
 def _make_toml_module() -> dict:
-    """thirst::toml — Standard TOML parsing and strict serialization."""
-    import tomllib
-
-    def parse(s: str, *, parse_float: Callable[[str], Any] = float) -> dict:
-        result = tomllib.loads(s, parse_float=parse_float)
-        # Visit nested tables and arrays without copying the decoded tree.
-        pending: list[Iterator[object]] = [iter((result,))]
-        while pending:
-            try:
-                value = next(pending[-1])
-            except StopIteration:
-                pending.pop()
-                continue
-            if type(value) is dict:
-                check_dictionary_size(value)
-                pending.append(iter(value.values()))
-            elif type(value) is list:
-                pending.append(iter(value))
-        return result
-
-    return {"parse": parse, "dump": dump_toml}
+    """The guest codec is bounded separately from trusted package manifests."""
+    return {"parse": toml_codec.parse, "dump": toml_codec.dump}
 
 
 # ============================================================
@@ -2021,7 +2003,7 @@ STDLIB_MODULES = {
     "thirst::net": _make_net_module,
     "thirst::sqlite": _make_sqlite_module,
     "thirst::yaml": _make_yaml_module,
-    "thirst::toml": _make_toml_module,
+    toml_codec.MODULE: _make_toml_module,
     "thirst::tscgb": _make_tscgb_module,
 }
 
