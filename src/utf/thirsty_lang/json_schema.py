@@ -443,9 +443,15 @@ def _validate_structure(
         properties = rules.get("properties", {})
         extra = rules.get("additionalProperties", True)
         for key in rules.get("required", ()):
+            validation.spend(depth, 1 + len(key) // 256)
             if key not in value:
                 raise _SchemaMismatch((*path, key), "required")
+        if not properties and extra is True:
+            return
         for key, item in value.items():
+            # A repeated reference can rescan every key without visiting a
+            # child schema, including when all properties are optional.
+            validation.spend(depth, 1 + len(key) // 256)
             if key in properties:
                 visit(item, properties[key], (*path, key), depth + 1)
             elif extra is False:

@@ -3216,11 +3216,15 @@ three Unicode scalars.
 All definitions and branches are checked even if a document would not reach
 them. The validator rejects unknown keywords. Validation allows 200,000 work units and
 192 levels of descent through data and schemas. Each schema visit and each
-literal value or object key inspected costs one unit. Long strings and
-numeric tokens cost an additional unit per full 256 characters. The validator
-charges schema constants and enum entries once, then charges the document
-value each time it reaches a literal test. A resource-limit
-failure aborts validation, including inside `anyOf`, `oneOf` or `not`.
+literal value or object key inspected costs one unit. Each `required` lookup
+and each member inspected for `properties` or `additionalProperties`
+counts separately, including on repeated visits through a reference.
+The validator skips the member scan when no field has a schema and extra
+fields are unrestricted. Strings, field names and numeric tokens cost an
+additional unit per full 256 characters. The validator charges schema
+constants and enum entries once, then charges the document value each time
+it reaches a literal test. A resource-limit failure aborts validation,
+including inside `anyOf`, `oneOf` or `not`.
 
 A schema is limited to 64 KiB, depth 32 and 4,096 value nodes. A document is
 limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate
