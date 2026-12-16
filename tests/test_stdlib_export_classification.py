@@ -43,7 +43,7 @@ def test_reviewed_inventory_covers_the_shipped_registry():
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::range"] == {"between"}
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::iter"] == {"unfold", "take", "map", "filter"}
     assert "normalize" in NO_AMBIENT_STDLIB_EXPORTS["thirst::text"]
-    assert NO_AMBIENT_STDLIB_EXPORTS["thirst::grapheme"] == {"split", "count"}
+    assert NO_AMBIENT_STDLIB_EXPORTS["thirst::grapheme"] == {"split", "count", "slice"}
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::casing"] == {"lower", "upper"}
     assert NO_AMBIENT_STDLIB_EXPORTS["thirst::timezone"] == {
         "format_local",
@@ -66,7 +66,7 @@ def test_reviewed_inventory_covers_the_shipped_registry():
         "stddev",
         "sample_stddev",
     }
-    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 110
+    assert sum(map(len, NO_AMBIENT_STDLIB_EXPORTS.values())) == 111
     file_effects = SENSITIVE_STDLIB_CAPABILITIES["thirst::fs"]
     assert file_effects["read_bytes"] == "read"
     assert file_effects["write_bytes_atomic"] == "write"

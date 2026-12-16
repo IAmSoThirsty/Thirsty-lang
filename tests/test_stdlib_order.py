@@ -33,7 +33,7 @@ EXPORTS = {
     "https": "get post",
     "https_stream": "get",
     "text": "split join replace find starts_with ends_with trim normalize",
-    "grapheme": "split count",
+    "grapheme": "split count slice",
     "casing": "lower upper",
     "binary": "encode_int decode_int",
     "path": "join dirname basename ext absolute relative",

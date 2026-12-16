@@ -38,6 +38,12 @@ def test_unicode_grapheme_break_conformance():
         value = "".join(expected)
         assert grapheme_tools.split(value) == expected, (line, tokens)
         assert grapheme_tools.count(value) == len(expected), (line, tokens)
+        for i, cluster in enumerate(expected):
+            assert grapheme_tools.slice_text(value, i, i + 1) == cluster, (line, i)
+            assert grapheme_tools.slice_text(value, i - len(expected), i + 1) == cluster
+            first, last = grapheme_tools.slice_offsets(value, i, i + 1)
+            encoded = value.encode("utf-16-le")
+            assert encoded[first * 2 : last * 2].decode("utf-16-le") == cluster
         tested += 1
     assert tested == 766
 

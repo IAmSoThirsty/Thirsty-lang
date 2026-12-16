@@ -465,7 +465,7 @@ errors and the distinction between a budget stop and denied publication.
 
 M4 [Unicode result costs](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
 extend the run-wide sequence allowance to trimming, normalization, locale
-casing and grapheme splitting. Both hosts account for UTF-16 expansion
+casing, grapheme splitting and grapheme slicing. Both hosts account for UTF-16 expansion
 and contraction. The private broker checks a bounded reply allowance and
 Node charges the actual returned units. See `test_unicode_result_budget.py`.
 
@@ -661,8 +661,8 @@ inside an empty function effect bound. The same namespace now offers explicit,
 bounded NFC, NFD, NFKC, and NFKD normalization through the Python supervisor's
 Unicode database on both hosts. The separate
 [grapheme namespace](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
-splits and counts Unicode 17.0 extended grapheme clusters on both hosts,
-with bounded scans, import authorization, and the full Unicode
+splits, counts and slices Unicode 17.0 extended grapheme clusters on both
+hosts with bounded scans, import authorization and the full Unicode
 conformance corpus. The [casing namespace](GENERAL_PURPOSE_LANGUAGE.md#locale-aware-unicode-casing)
 now applies bounded Unicode 17 lower and upper casing on both hosts, with
 explicit default, Turkish, Azerbaijani, and Lithuanian profiles.

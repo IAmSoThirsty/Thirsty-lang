@@ -42,6 +42,7 @@ import "thirst::grapheme" as g
         ('c.upper("ß", "und")', 2, 2),
         ('c.lower("İ", "und")', 2, 2),
         ('g.split("a\u0301💧")', 6, 2),
+        ('g.slice("X👩‍💻e\u0301Y", 1, -1)', 7, 5),
     ],
 )
 def test_exact_and_one_short_are_terminal_on_both_hosts(
@@ -88,6 +89,9 @@ pour size(g.split(c.lower(t.normalize(t.trim("   ")), "tr")))
         (grapheme_tools.split, ("a\u0301💧",), ["a\u0301", "💧"], 6, 1),
         (grapheme_tools.split, ("👩‍👩‍👧‍👦",), ["👩‍👩‍👧‍👦"], 12, 1),
         (grapheme_tools.count, ("e\u0301" * 129,), 129, 0, 2),
+        (grapheme_tools.slice_text, ("💧" * 257, 0, 1), "💧", 2, 2),
+        (grapheme_tools.slice_text, ("💧" * 257, -2, -1), "💧", 2, 4),
+        (grapheme_tools.slice_text, ("💧" * 257, 8, 3), "", 0, 2),
     ],
 )
 def test_exact_unit_and_step_costs(operation, args, expected, units, steps):
@@ -156,6 +160,13 @@ def exchange(op, value, units, *, policy="when true => ALLOW", **options):
             "SS",
         ),
         ("grapheme-split", "💧", {"grapheme_version": GRAPHEME_VERSION}, 3, ["💧"]),
+        (
+            "grapheme-slice",
+            "💧a\u0301Z",
+            {"grapheme_version": GRAPHEME_VERSION, "start": 1, "stop": -1},
+            2,
+            [2, 4],
+        ),
     ],
 )
 def test_private_limit_prevents_reply_and_preserves_admission(

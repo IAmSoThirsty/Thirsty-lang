@@ -4412,14 +4412,26 @@ drink family = @"\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
 drink sample = @"e\u{301}" + family + @"\u{1F1FA}\u{1F1F8}"
 drink total: Int = grapheme.count(sample)
 drink parts: Reservoir[String] = grapheme.split(sample)
+drink select: Callable[String, Int, Int, String] = grapheme.slice
+drink middle: String = select(sample, 1, -1)
 ~~~
 
 The example counts three clusters. Split returns the original spelling of
-each cluster, in order. Empty input yields zero or an empty list. Both
-operations accept at most 1 MiB of well-formed UTF-8 text and charge one
-step per block of up to 256 Unicode scalars scanned. Split limits the
-result to 65,536 parts. Count processes the same boundaries without
-building a list and accepts inputs containing more clusters.
+each cluster, in order. The slice selects the entire family emoji, including
+its joiners. No operation normalizes the text.
+
+`grapheme.slice(text, start, stop)` returns a String. Both positions are
+required integers. Positions start at zero and exclude the stop position.
+Negative positions count back from the end. Positions outside the text
+clamp to its ends. Empty and reversed intervals return the empty string.
+The split, count and slice functions also support typed callable bindings.
+
+All three accept up to 1 MiB of well-formed UTF-8 input. Each scan costs
+one step per started block of 256 Unicode scalars. Split returns at most
+65,536 parts. Count and slice stream boundaries without collecting a list
+and accept more clusters. Slice scans the full input once, or twice if
+either position is negative. It reserves only the UTF-16 units of the
+selected text before copying it.
 
 The policy must allow the `thirst::grapheme` import. The namespace can be
 used in functions with an empty effect bound after import. Node invokes

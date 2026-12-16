@@ -154,6 +154,7 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.grapheme_tools import signature as grapheme_signature
 from utf.thirsty_lang.https_stream import MODULE as HTTPS_STREAM_MODULE
 from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.invocation_instructions import (
@@ -2348,12 +2349,8 @@ class Checker:
             descriptor = ModuleType(
                 GRAPHEME_MODULE,
                 {
-                    "split": FunctionType(
-                        [StringType()], ReservoirType(StringType()), effects=frozenset()
-                    ),
-                    "count": FunctionType(
-                        [StringType()], IntType(), effects=frozenset()
-                    ),
+                    name: grapheme_signature(name)
+                    for name in ("split", "count", "slice")
                 },
             )
         elif stmt.module_path == BINARY_MODULE:

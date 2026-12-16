@@ -1472,9 +1472,11 @@ external head.
 ### Unicode grapheme clusters
 
 On both the reference and governed Node hosts, import `thirst::grapheme`
-to split or count Unicode 17.0 extended grapheme clusters. The import
-requires TARL admission. Grapheme splitting preserves the exact input
-characters. String indices and lengths continue to use scalar values.
+to split, count or slice Unicode 17.0 extended grapheme clusters. The
+import requires TARL admission. Use `grapheme.slice(text, 0, 8)` to keep
+up to eight clusters, or `grapheme.slice(text, 1, -1)` to omit the first
+and last. A slice preserves combining marks and emoji joiners with their
+clusters. Ordinary String indices and lengths still use scalar values.
 [Namespace reference](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
 
 ## 13. Hardened policy operation

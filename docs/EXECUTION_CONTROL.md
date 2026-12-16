@@ -481,7 +481,11 @@ remaining result allowance before encoding a reply.
 spend the UTF-16 length of their output. This includes `text.trim`,
 `text.normalize`, `casing.upper` and `casing.lower`. A grapheme split
 spends the original text length in UTF-16 units plus one slot per cluster.
-A grapheme count returns an integer and spends no sequence units. Invalid
+A grapheme count returns an integer and spends no sequence units.
+A grapheme slice reserves the selected UTF-16 units before copying any text.
+It scans the entire input even for empty intervals. A negative start or
+stop requires one extra full scan to count clusters. The broker checks the
+remaining allowance before returning the two UTF-16 offsets to Node. Invalid
 forms, profiles and individual size violations remain ordinary errors
 without a result charge.
 

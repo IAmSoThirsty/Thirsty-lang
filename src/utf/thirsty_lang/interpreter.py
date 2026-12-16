@@ -26,6 +26,7 @@ from utf.thirsty_lang import (
     async_dns,
     async_https,
     dns_tools,
+    grapheme_tools,
     https_stream,
     https_tools,
     task_operations,
@@ -1899,7 +1900,15 @@ class Interpreter:
                 "filter": partial(module["filter"], bind=self._bind_callable, invoke=self._invoke),
             }
         wrapped = {
-            name: self._bind_callable(function) for name, function in module.items()
+            name: self._bind_callable(
+                function,
+                signature=(
+                    partial(grapheme_tools.signature, name)
+                    if module_path == grapheme_tools.MODULE
+                    else None
+                ),
+            )
+            for name, function in module.items()
         }
         for name, action in policy.items():
             fn = module[name]

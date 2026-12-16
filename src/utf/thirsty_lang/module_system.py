@@ -181,7 +181,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
             "median",
         }
     ),
-    grapheme_tools.MODULE: frozenset({"split", "count"}),
+    grapheme_tools.MODULE: frozenset({"split", "count", "slice"}),
     casing_tools.MODULE: frozenset({"lower", "upper"}),
     decimal_statistics.MODULE: frozenset(
         {"variance", "sample_variance", "stddev", "sample_stddev"}
@@ -340,7 +340,11 @@ def _make_text_module() -> dict:
 
 
 def _make_grapheme_module() -> dict:
-    return {"split": grapheme_tools.split, "count": grapheme_tools.count}
+    return {
+        "split": grapheme_tools.split,
+        "count": grapheme_tools.count,
+        "slice": grapheme_tools.slice_text,
+    }
 
 
 def _make_time_module() -> dict:

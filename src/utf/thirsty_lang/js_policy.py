@@ -177,15 +177,21 @@ _STATIC_FUNCTIONS = {
     "MATCHES",
 }
 _CSV_OPERATIONS = {"csv-parse": csv_codec.parse, "csv-stringify": csv_codec.stringify}
-_GRAPHEME_OPERATIONS = {
+_GRAPHEME_OPERATIONS: dict[str, Callable[..., object]] = {
     grapheme_tools.SPLIT_OP: grapheme_tools.split,
     grapheme_tools.COUNT_OP: grapheme_tools.count,
+    grapheme_tools.SLICE_OP: grapheme_tools.slice_offsets,
 }
 _CASING_OPERATIONS = {
     casing_tools.LOWER_OP: casing_tools.lower,
     casing_tools.UPPER_OP: casing_tools.upper,
 }
-_UNICODE_RESULTS = {"normalize-text", *_CASING_OPERATIONS, grapheme_tools.SPLIT_OP}
+_UNICODE_RESULTS = {
+    "normalize-text",
+    *_CASING_OPERATIONS,
+    grapheme_tools.SPLIT_OP,
+    grapheme_tools.SLICE_OP,
+}
 _TZ_INSTANT_OPERATIONS: dict[str, Callable[[int, str], str | int]] = {
     timezone_tools.FORMAT_OP: timezone_tools.format_local,
     timezone_tools.OFFSET_OP: timezone_tools.offset_seconds,
@@ -545,6 +551,12 @@ def _serve(
                     keys.add("occurrence")
             elif op in _GRAPHEME_OPERATIONS:
                 keys.add("grapheme_version")
+                if op == grapheme_tools.SLICE_OP:
+                    keys.update({"start", "stop", "result_units"})
+                    for field in ("start", "stop"):
+                        position = request.get(field)
+                        if type(position) is not int or abs(position) > MAX_TEXT_BYTES:
+                            raise ValueError("Invalid grapheme slice position")
             elif op == "json-parse-checked":
                 keys.add("schema")
             elif op == "governed-call":
@@ -1081,6 +1093,8 @@ def _serve(
                     return 1
                 data_operation = _GRAPHEME_OPERATIONS[op]
                 data_args = (request["value"],)
+                if op == grapheme_tools.SLICE_OP:
+                    data_args += (request["start"], request["stop"])
                 failure = "Grapheme operation failed"
             elif op in _CASING_OPERATIONS:
                 if request["casing_version"] != CASING_VERSION:
