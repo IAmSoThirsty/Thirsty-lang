@@ -3096,14 +3096,14 @@ distinct alternatives. Structural keywords apply to the declared types.
 | Type | Supported keywords |
 |---|---|
 | `object` | `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties` |
-| `array` | `items`, `minItems`, `maxItems` |
+| `array` | `prefixItems`, `items`, `minItems`, `maxItems`, `uniqueItems`, `contains`, `minContains`, `maxContains` |
 | `string` | `minLength`, `maxLength` |
 | `integer`, `number` | `minimum`, `maximum` |
 | `boolean`, `null` | `type` only |
 
 An omitted `additionalProperties` accepts extra fields. Use `false` to close a
-record, or supply a schema to check each extra value. An omitted `items` accepts
-any array elements. Length counts Unicode scalars. An `integer` is a JSON token
+record, or supply a schema to check each extra value. An omitted `items` leaves the array tail
+unconstrained by an element schema. Length counts Unicode scalars. An `integer` is a JSON token
 decoded into Thirsty-Lang `Int`, so `1` is accepted and `1.0` is decoded as a
 floating-point number. `number` accepts both representations.
 
@@ -3143,6 +3143,50 @@ value changes when decoded and printed as the shortest round-trip float.
 This includes a nonzero value that underflows to zero. Use a JSON string
 for identifiers or exact decimals outside that range. Plain parsing and
 schemas without literal comparisons retain their existing decoding rules.
+
+#### Validate an ordered batch
+
+Use the first entry for a format version and the rest for step names. This
+program prints `accepted` for a version 2 batch that includes a review. As
+in the record example, the policy must allow the import and stdout write.
+
+~~~thirsty
+import "thirst::json" as json
+drink schema = '{
+  "type":"array",
+  "minItems":2,
+  "prefixItems":[{"const":2}],
+  "items":{"enum":["build","review","deliver"]},
+  "uniqueItems":true,
+  "contains":{"const":"review"},
+  "minContains":1,
+  "maxContains":1
+}'
+drink batch = json.parse_checked('[2,"build","review"]', schema)
+pour "accepted"
+~~~
+
+Each schema in `prefixItems` checks the corresponding position if present.
+Use a nonempty list of schemas. Require positions with `minItems`. The
+`items` schema applies to the remaining entries, so `"items":false`
+closes the tail. The header and tail both participate in the other checks.
+
+* `uniqueItems` accepts a Boolean. When true, every entry must be distinct
+  using the JSON literal equality and precision rules above. The error
+  points to the first repeated position without printing the value.
+* `contains` checks every entry against one schema. It counts matches at
+  any position. The minimum defaults to one and the maximum is unbounded.
+  Use `"minContains":0,"maxContains":0` to forbid any match.
+* In this checked subset, count bounds require an adjacent `contains` and
+  nonnegative integer tokens. An inverted range is a schema error. Declare
+  the array type explicitly, either alone or in a type list.
+
+The work budget includes each prefix, tail and membership schema visit.
+Checking uniqueness charges for each entry and its nested values using the
+same rates as a literal comparison. Only a schema mismatch counts as a
+nonmatch. Precision and work errors abort the parse. The entire batch
+must pass before the program receives it. Checking a step name gives
+the caller no authority to perform that step.
 
 #### Local definitions and composition
 

@@ -45,7 +45,15 @@ _BOUNDS = {
 }
 _KEYWORDS = {
     "object": ("properties", "required", "additionalProperties", *_BOUNDS[dict]),
-    "array": ("items", *_BOUNDS[list]),
+    "array": (
+        "prefixItems",
+        "items",
+        "uniqueItems",
+        "contains",
+        "minContains",
+        "maxContains",
+        *_BOUNDS[list],
+    ),
     "string": _BOUNDS[str],
     "integer": _BOUNDS[int],
     "number": _BOUNDS[float],
@@ -280,7 +288,7 @@ def _check_schema(root: object, validation: _Validation) -> dict[int, object]:
     for schema in definitions.values():
         visit(schema)
     # Only in-place applicators create graph edges. Structural descent through
-    # properties and items can reach a recursive definition on a smaller input.
+    # properties or array elements can reach a definition on a smaller input.
     try:
         TopologicalSorter(same_instance).prepare()
     except CycleError:
@@ -304,7 +312,24 @@ def _check_structural_keywords(schema: dict, visit: Callable[[object], None]) ->
         or len(set(required)) != len(required)
     ):
         raise ValueError("JSON schema required must list unique strings")
-    for key in ("additionalProperties", "items"):
+    if "prefixItems" in schema:
+        prefix = schema["prefixItems"]
+        if type(prefix) is not list or not prefix:
+            raise ValueError("JSON schema prefixItems requires a nonempty array")
+        for child in prefix:
+            visit(child)
+    if "uniqueItems" in schema and type(schema["uniqueItems"]) is not bool:
+        raise ValueError("JSON schema uniqueItems requires a Boolean")
+    for bound in ("minContains", "maxContains"):
+        if bound in schema:
+            if "contains" not in schema:
+                raise ValueError(f"JSON schema {bound} requires contains")
+            if type(schema[bound]) is not int or schema[bound] < 0:
+                raise ValueError(f"Invalid JSON schema bound: {bound}")
+    if "maxContains" in schema and schema.get("minContains", 1) > schema["maxContains"]:
+        raise ValueError("Invalid JSON schema range: minContains exceeds maxContains")
+
+    for key in ("additionalProperties", "items", "contains"):
         if key in schema:
             visit(schema[key])
 
@@ -362,7 +387,7 @@ def _validate(
             return True
 
         if "type" in rules:
-            _validate_structure(value, rules, path, depth, visit)
+            _validate_structure(value, rules, path, depth, visit, validation)
         if "const" in rules or "enum" in rules:
             key = validation.key(value, depth)
             if "const" in rules and key != validation.constants[id(rules)]:
@@ -393,6 +418,7 @@ def _validate_structure(
     path: tuple[str, ...],
     depth: int,
     visit: Callable[[object, object, tuple[str, ...], int], None],
+    validation: _Validation,
 ) -> None:
     declared = rules["type"]
     kinds = [declared] if type(declared) is str else declared
@@ -427,9 +453,48 @@ def _validate_structure(
             elif extra is not True:
                 # Data-controlled names do not appear in diagnostics.
                 visit(item, extra, (*path, "*"), depth + 1)
-    elif type(value) is list and "items" in rules:
-        for index, item in enumerate(value):
-            visit(item, rules["items"], (*path, str(index)), depth + 1)
+    elif type(value) is list:
+        _validate_array(value, rules, path, depth + 1, visit, validation)
+
+
+def _validate_array(
+    values: list,
+    rules: dict,
+    path: tuple[str, ...],
+    element_depth: int,
+    visit: Callable[[object, object, tuple[str, ...], int], None],
+    validation: _Validation,
+) -> None:
+    prefix = rules.get("prefixItems", ())
+    for index in range(min(len(prefix), len(values))):
+        visit(values[index], prefix[index], (*path, str(index)), element_depth)
+    if "items" in rules:
+        for index in range(len(prefix), len(values)):
+            visit(values[index], rules["items"], (*path, str(index)), element_depth)
+
+    if rules.get("uniqueItems", False):
+        seen: set[object] = set()
+        for index, item in enumerate(values):
+            key = validation.key(item, element_depth)
+            if key in seen:
+                raise _SchemaMismatch((*path, str(index)), "uniqueItems")
+            seen.add(key)
+
+    if "contains" in rules:
+        # Count the prefix too. A failed bound or precision check must escape
+        # even when earlier elements have already met the minimum.
+        matches = 0
+        for index, item in enumerate(values):
+            try:
+                visit(item, rules["contains"], (*path, str(index)), element_depth)
+            except _SchemaMismatch:
+                continue
+            matches += 1
+        if matches < rules.get("minContains", 1):
+            rule = "minContains" if "minContains" in rules else "contains"
+            raise _SchemaMismatch(path, rule)
+        if "maxContains" in rules and matches > rules["maxContains"]:
+            raise _SchemaMismatch(path, "maxContains")
 
 
 def parse_checked_json(

@@ -910,6 +910,15 @@ no record and spends no result units. See the
 [versioned record example](GENERAL_PURPOSE_LANGUAGE.md#pin-a-record-version-and-its-unit)
 for validation costs, number precision and nested values.
 
+### Validate a batch before processing it
+
+For an array such as `[2,"build","review"]`, use `prefixItems` for the
+version and `items` for the remaining step names. Set `minItems` to
+require the header. Set `uniqueItems` to true to reject duplicates.
+Use `contains` with `minContains` and `maxContains` to count matching
+entries across the whole array. The [ordered batch example](GENERAL_PURPOSE_LANGUAGE.md#validate-an-ordered-batch)
+checks the data on both hosts. Effects still require policy approval.
+
 ### 8.2 Sensitive capability map
 
 The reference host classifies 61 functions in
