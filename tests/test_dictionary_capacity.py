@@ -10,7 +10,11 @@ from threading import Barrier
 import pytest
 
 from utf.thirsty_lang import toml_codec
-from utf.thirsty_lang.module_system import STDLIB_MODULES, _unique_json_object
+from utf.thirsty_lang.module_system import (
+    STDLIB_MODULES,
+    _decode_yaml,
+    _unique_json_object,
+)
 from utf.thirsty_lang.mutable_contracts import (
     MAX_DICTIONARY_ENTRIES,
     checked_removal,
@@ -156,5 +160,8 @@ def test_reference_decoders_reject_oversized_tables(
         with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
             toml_codec._measure(tomllib.loads(source), writing=False)
     else:
-        with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
+        assert namespace == "thirst::yaml"
+        with pytest.raises(ValueError, match="byte limit"):
             parser(source)
+        with pytest.raises(ValueError, match="Dictionary entry limit exceeded"):
+            _decode_yaml(source)

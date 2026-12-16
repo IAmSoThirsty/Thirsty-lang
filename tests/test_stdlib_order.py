@@ -43,6 +43,7 @@ EXPORTS = {
     "json": "parse parse_checked stringify get set",
     "csv": "parse stringify",
     "toml": "parse dump",
+    "yaml": "parse dump",
     "crypto": (
         "sha256 hmac hmac_sha256 verify_hmac sign ed25519_sign public_key verify "
         "ed25519_verify random_bytes uuid4"
@@ -66,7 +67,6 @@ REFERENCE_MODULES = {
         "tcp_connect tcp_listen tcp_accept tcp_send tcp_receive udp_send "
         "udp_bind udp_receive close"
     ),
-    "yaml": "parse dump",
 }
 REFERENCE_MEMBERS = {
     "time": {"sleep"},

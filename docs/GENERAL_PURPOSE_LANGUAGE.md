@@ -2805,9 +2805,9 @@ application record boundaries.
 - JSON parsing rejects duplicate object keys and non-finite numbers; JSON output
   requires string object keys and finite numbers. TOML parsing uses `tomllib`;
   the validated serializer rejects unsupported values such as null.
-- YAML supports an explicit YAML 1.2 subset: JSON documents or flat scalar
-  mappings. Nested YAML, anchors, tags, and ambiguous plain scalars fail rather
-  than silently changing meaning. YAML output is JSON, a compatible subset.
+- The [portable YAML subset](#portable-yaml-subset) accepts JSON documents
+  and flat scalar mappings. It emits Unicode JSON and applies the same
+  execution limits on both hosts.
 - SQLite `query(handle, sql[, params])` is read-only under a deny-by-default
   authorizer. `execute(handle, sql[, params])` is a separate write action.
   Neither permits ATTACH/DETACH or extension loading; query also denies PRAGMAs
@@ -3288,6 +3288,48 @@ as well as schema-checked documents. Text is limited to 1 MiB, with
 4,300 decimal digits per integer. Invalid Unicode scalars are rejected.
 These bounds also apply to reference programs that previously used larger
 values. The HTTP module uses the same encoder for JSON request bodies.
+
+### Portable YAML subset
+
+Both hosts accept JSON documents and flat YAML mappings with one scalar per
+line. Use JSON syntax for nested data. Importing `thirst::yaml` allows
+in-memory conversion. The policy must separately allow printing, reading
+from a file or writing a replacement.
+
+~~~thirsty
+import "thirst::yaml" as y
+drink settings = y.parse("workers: 3")
+settings["workers"] = 4
+pour y.dump(settings)
+~~~
+
+This prints `{"workers": 4}`. Parsing the mapping uses nine sequence units
+for the key slot, value slot and seven letters. Dumping the result uses 14
+more. With `--max-total-sequence-units 23` this example succeeds. With 22,
+execution stops before printing, even inside a `spillage` block.
+
+For a flat mapping, start a key with an ASCII letter or underscore and
+continue with letters, digits, underscores or hyphens. Separate key and
+value with a colon and space. Blank lines and full-line comments are
+ignored. Use lowercase `true`, `false`, `null`, the null spelling `~`, finite
+JSON numbers or quoted strings. Double a single quote inside a single-quoted
+string. Plain words can contain spaces, digits, underscores, dots, slashes
+and hyphens after their first letter or underscore. Quote text to preserve
+a numeric spelling or a literal such as `"true"`. Repeated keys, nested
+block mappings, aliases, anchors, tags and ambiguous scalars raise errors.
+
+`parse` charges one slot per list item and two per mapping entry, plus the
+UTF-16 units of all strings and keys. `dump` emits JSON text with literal
+Unicode and charges the exact UTF-16 length including escapes and spacing.
+For example, dumping `"é"` uses three units and four UTF-8 bytes. Use lists
+for arrays and strings for keys. Tuples, dates, non-finite numbers and
+cyclic structures are rejected. Repeated references count each time.
+
+Each document is limited to 1 MiB of UTF-8, 100,000 value nodes, 64 levels
+below the root and 4,300 decimal digits per integer. Malformed input is
+recoverable and spends no result units. Execution steps still count. A
+run that exhausts its step or result allowance stops before it can publish
+the document.
 
 ### Portable TOML configuration
 

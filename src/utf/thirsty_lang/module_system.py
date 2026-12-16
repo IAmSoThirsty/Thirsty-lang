@@ -1792,7 +1792,7 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict:
     return result
 
 
-def _make_yaml_module() -> dict:
+def _decode_yaml(s: str) -> object:
     """A strict YAML 1.2 subset: JSON or a flat scalar mapping.
 
     Nested block YAML, tags, anchors, aliases, folded strings, and ambiguous
@@ -1831,47 +1831,45 @@ def _make_yaml_module() -> dict:
     def reject_constant(value: str) -> object:
         raise ValueError(f"Unsupported YAML constant: {value}")
 
+    def mapping(pairs: list[tuple[str, Any]]) -> dict:
+        # Configuration keys can contain private labels. Keep them out of diagnostics.
+        try:
+            return _unique_json_object(pairs)
+        except ValueError:
+            raise ValueError("Invalid YAML mapping") from None
+
+    stripped = s.strip()
+    if stripped and (
+        stripped[0] in '{["-0123456789' or stripped in ("true", "false", "null")
+    ):
+        return json.loads(
+            stripped,
+            object_pairs_hook=mapping,
+            parse_constant=reject_constant,
+            parse_float=finite_float,
+        )
+    result: dict[str, Any] = {}
+    for line in s.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0].isspace() or ": " not in line:
+            raise ValueError("Only flat YAML scalar mappings or JSON are supported")
+        key, value = line.split(": ", 1)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*", key):
+            raise ValueError("Unsupported YAML key; use JSON for complex keys")
+        if key in result:
+            raise ValueError("Duplicate YAML key")
+        check_dictionary_entry(result, key)
+        result[key] = scalar(value.strip())
+    return result
+
+
+def _make_yaml_module() -> dict:
     def parse(s: str) -> object:
-        stripped = s.strip()
-        if stripped and (
-            stripped[0] in '{["-0123456789' or stripped in ("true", "false", "null")
-        ):
-            return json.loads(
-                stripped,
-                object_pairs_hook=_unique_json_object,
-                parse_constant=reject_constant,
-                parse_float=finite_float,
-            )
-        result: dict[str, Any] = {}
-        for line in s.splitlines():
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            if line[0].isspace() or ": " not in line:
-                raise ValueError("Only flat YAML scalar mappings or JSON are supported")
-            key, value = line.split(": ", 1)
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*", key):
-                raise ValueError("Unsupported YAML key; use JSON for complex keys")
-            if key in result:
-                raise ValueError(f"Duplicate key: {key}")
-            check_dictionary_entry(result, key)
-            result[key] = scalar(value.strip())
-        return result
+        return parse_json(s, _decode_yaml)
 
     def dump(v: object) -> str:
-        def validate(value: object) -> None:
-            if isinstance(value, dict):
-                if any(not isinstance(key, str) for key in value):
-                    raise TypeError("YAML JSON subset requires string mapping keys")
-                for item in value.values():
-                    validate(item)
-            elif isinstance(value, list):
-                for item in value:
-                    validate(item)
-            elif value is not None and type(value) not in (str, int, float, bool):
-                raise TypeError("Unsupported YAML value")
-
-        validate(v)
-        return json.dumps(v, ensure_ascii=False, allow_nan=False)
+        return json_output.stringify_yaml(v)
 
     return {"parse": parse, "dump": dump}
 

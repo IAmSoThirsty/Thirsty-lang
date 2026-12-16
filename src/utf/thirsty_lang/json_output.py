@@ -20,8 +20,8 @@ class JsonOutputTooLarge(ValueError):
         super().__init__("JSON text exceeds the 1 MiB limit")
 
 
-def _quoted_width(text: str) -> int:
-    """Match json.dumps(ensure_ascii=True) including DEL and surrogate pairs."""
+def _quoted_width(text: str, *, ascii_only: bool = True) -> int:
+    """Count UTF-16 output units, including JSON escapes and surrogate pairs."""
     width = 2
     for index, char in enumerate(text):
         if index % 256 == 0:
@@ -33,15 +33,28 @@ def _quoted_width(text: str) -> int:
             width += 1
         elif 0xD800 <= code <= 0xDFFF:
             raise ValueError("JSON contains an invalid Unicode scalar")
+        elif not ascii_only and code >= 32:
+            width += 1 if code <= 0xFFFF else 2
         else:
             width += 6 if code <= 0xFFFF else 12
     return width
 
 
 def stringify(value: object) -> str:
+    """Serialize the portable ASCII JSON representation."""
+    return _stringify(value, yaml=False)
+
+
+def stringify_yaml(value: object) -> str:
+    """Preserve the YAML subset's Unicode JSON spelling and list-only arrays."""
+    return _stringify(value, yaml=True)
+
+
+def _stringify(value: object, *, yaml: bool) -> str:
     """Bound repeated aliases by their expanded size and reject active cycles."""
     remaining = JSON_MAX_NODES
     units = 0
+    extra_bytes = 0
     active: set[int] = set()
 
     # Match the Node traversal before the broker checks exact escaped width.
@@ -49,13 +62,19 @@ def stringify(value: object) -> str:
     content_left = JSON_TEXT_LIMIT
 
     def measure_text(text: str) -> int:
-        nonlocal content_left
+        nonlocal content_left, extra_bytes
         if len(text) > content_left:
             raise JsonOutputTooLarge()
-        content_left -= utf16_units(text)
+        text_units = utf16_units(text)
+        content_left -= text_units
         if content_left < 0:
             raise JsonOutputTooLarge()
-        return _quoted_width(text)
+        width = _quoted_width(text, ascii_only=not yaml)
+        if yaml:
+            # Control escapes are ASCII. Only literal non-ASCII text can
+            # consume more bytes than UTF-16 units in the resulting document.
+            extra_bytes += len(text.encode("utf8")) - text_units
+        return width
 
     def snapshot(item: object, depth: int) -> object:
         nonlocal remaining, units, content_left
@@ -81,6 +100,8 @@ def stringify(value: object) -> str:
             if not math.isfinite(item):
                 raise ValueError("JSON numbers must be finite")
             units += len(repr(item))
+        elif yaml and type(item) is tuple:
+            raise TypeError("Unsupported YAML tuple")
         elif type(item) in (list, tuple, dict):
             identity = id(item)
             if identity in active:
@@ -110,12 +131,12 @@ def stringify(value: object) -> str:
         return item
 
     frozen = snapshot(value, 0)
-    if units > JSON_TEXT_LIMIT:
+    if units + extra_bytes > JSON_TEXT_LIMIT:
         raise JsonOutputTooLarge()
     charge_sequence_result(units)
     result = json.dumps(
-        frozen, ensure_ascii=True, allow_nan=False, separators=(", ", ": ")
+        frozen, ensure_ascii=not yaml, allow_nan=False, separators=(", ", ": ")
     )
-    if len(result) != units:
+    if (utf16_units(result) if yaml else len(result)) != units:
         raise RuntimeError("JSON output size mismatch")
     return result

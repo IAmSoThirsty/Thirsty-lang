@@ -862,19 +862,19 @@ import "thirst::fs" as fs
 ```
 
 The reference host registers 36 standard modules. Governed Node shares
-30 of them. These names use the `thirst::` prefix shown above.
+31 of them. These names use the `thirst::` prefix shown above.
 
 | Shared modules | Names |
 |---|---|
 | Collections and iteration | `collections`, `iter`, `range`, `reservoir` |
 | Numbers and time | `decimal`, `statistics`, `time`, `timezone` |
-| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `toml`, `tscgb` |
+| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `toml`, `yaml`, `tscgb` |
 | Files and host data | `fs`, `file_chunks`, `file_lines`, `path`, `env`, `sqlite` |
 | Networking and tasks | `url`, `dns`, `async_dns`, `https`, `async_https`, `https_stream`, `tasks` |
 | Cryptography | `crypto` |
 
-The reference host also provides `http`, `process`, `log`, `test`, `net`
-and `yaml`. Four shared modules have smaller Node dictionaries.
+The reference host also provides `http`, `process`, `log`, `test` and `net`.
+Four shared modules have smaller Node dictionaries.
 Node omits `time.sleep`, `fs.write_file`, `env.set`, `env.all` and the live
 SQLite calls `connect`, `query`, `execute` and `close`. Both hosts expose
 `sqlite.query_snapshot` and the two atomic file writers.
@@ -919,6 +919,24 @@ The result is `port = 8081`. Parsing uses six sequence units and writing
 the text uses eleven. Both operations share the run's allowance. A duplicate
 key raises a recoverable error. An exhausted allowance stops execution.
 Use quoted strings for dates you intend to send to a JSON consumer.
+
+### Edit a YAML configuration
+
+Import `thirst::yaml` and allow standard output to run this example on
+either host. The module accepts flat scalar mappings and JSON documents.
+
+```thirsty
+import "thirst::yaml" as y
+drink settings = y.parse("workers: 3")
+settings["workers"] = 4
+pour y.dump(settings)
+```
+
+The program prints `{"workers": 4}`. Parsing takes nine sequence units and
+dumping the result takes 14. Use JSON syntax for nested lists and mappings.
+The output preserves Unicode text. File access requires its own permission.
+See the [portable YAML subset](GENERAL_PURPOSE_LANGUAGE.md#portable-yaml-subset)
+for accepted values, size limits and failure handling.
 
 ### Check a versioned JSON record
 

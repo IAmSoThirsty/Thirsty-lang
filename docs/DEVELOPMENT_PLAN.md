@@ -459,6 +459,11 @@ on both hosts. The private broker enforces the remaining allowance.
 See `test_json_result_budget.py` for nested data, schema failure, exact
 limits and atomic publication after a successful policy decision.
 
+M4 and M5 share the [portable YAML subset](GENERAL_PURPOSE_LANGUAGE.md#portable-yaml-subset)
+across both hosts. The broker enforces YAML import permission and the
+remaining result allowance. See `test_portable_yaml.py` for Unicode byte
+and sequence limits, invalid inputs and atomic replacement under policy.
+
 M4 and M5 share [TOML configuration](GENERAL_PURPOSE_LANGUAGE.md#portable-toml-configuration)
 on the reference and governed Node hosts. The private broker checks import
 authority and the remaining result allowance. See `test_portable_toml.py`
@@ -928,7 +933,7 @@ uses the same commands at the compiler's guest statement locations.
 
 | Issue | Classification | Next concrete work |
 |---|---|---|
-| Positional access to standard module dictionaries selected different functions across hosts | Fixed in local development | Governed Node keeps reference order for supported exports across 30 shared modules. See `test_stdlib_order.py` and the [host inventory](THIRSTY_LANG_UTF_101.md#81-imports). The reference host retains six additional modules and eight additional members. |
+| Positional access to standard module dictionaries selected different functions across hosts | Fixed in local development | Governed Node keeps reference order for supported exports across 31 shared modules. See `test_stdlib_order.py` and the [host inventory](THIRSTY_LANG_UTF_101.md#81-imports). The reference host retains five additional modules and eight additional members. |
 | Identical floating-point records consumed different byte budgets on the two ordinary hosts | Fixed in local development | Both hosts use the same fixed and scientific notation boundaries. The 75-byte example in `test_stdout_display.py` now fits on both. |
 | Ordinary output could expand a shared value before checking its byte budget and reveal host implementation details | Fixed for guest stdout in local development | Both hosts traverse nested output incrementally and use portable struct and callable displays. See `test_stdout_display.py`. Rebuild and re-sign ordinary governed JS artifacts when upgrading. |
 | Repeated ordinary Node output started a process for each check and write, exhausting the execution deadline | Fixed in local development | The verified launcher reuses one stdout process per launch for bounded requests. Each request enters the policy broker independently. The private data and shield paths remain separate. See `test_js_broker_transport.py` and `test_stdout_receipts.py`. |

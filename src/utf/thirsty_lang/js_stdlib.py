@@ -80,6 +80,7 @@ NODE_MODULES = (
     "thirst::json",
     CSV_MODULE,
     toml_codec.MODULE,
+    "thirst::yaml",
     CRYPTO_MODULE,
     SQLITE_MODULE,
     TSCGB_MODULE,
@@ -183,7 +184,7 @@ def json_value_reply(value: object) -> bytes:
     return _json_reply(_json_value(value, encode=True))
 
 
-def toml_response(operation: str, value: object) -> bytes:
+def configuration_response(operation: str, value: object) -> bytes:
     """Keep wire errors terminal, malformed guest data recoverable and private."""
     from utf.thirsty_lang.module_system import (
         NO_AMBIENT_STDLIB_EXPORTS,
@@ -191,34 +192,45 @@ def toml_response(operation: str, value: object) -> bytes:
         validate_stdlib_exports,
     )
 
-    namespace = toml_codec.MODULE
+    if operation in ("toml-parse", "toml-dump"):
+        namespace, label = toml_codec.MODULE, "TOML"
+    elif operation in ("yaml-parse", "yaml-dump"):
+        namespace, label = "thirst::yaml", "YAML"
+    else:
+        raise ValueError("Unknown configuration operation")
+    toml = namespace == toml_codec.MODULE
     codec = resolve_import(namespace)
     validate_stdlib_exports(namespace, codec)
     if (
         type(codec) is not dict
         or not {"parse", "dump"} <= NO_AMBIENT_STDLIB_EXPORTS[namespace]
     ):
-        raise ValueError("Invalid reference TOML module")
-    if operation == "toml-parse":
+        raise ValueError(f"Invalid reference {label} module")
+    if operation in ("toml-parse", "yaml-parse"):
         if type(value) is not str:
-            raise ValueError("Expected TOML text")
+            raise ValueError(f"Expected {label} text")
         try:
             document = codec["parse"](value)
         except (ValueError, TypeError, RecursionError) as error:
-            raise GuestOperationError("Invalid TOML document") from error
-        if type(document) is not dict:
+            raise GuestOperationError(f"Invalid {label} document") from error
+        if toml and type(document) is not dict:
             raise ValueError("Invalid TOML table response")
-        return _json_reply(_json_value(document, encode=True, toml=True))
-    if operation != "toml-dump":
-        raise ValueError("Unknown TOML operation")
-    decoded = _json_value(value, encode=False, toml=True)
+        return _json_reply(_json_value(document, encode=True, toml=toml))
+    decoded = _json_value(value, encode=False, toml=toml)
     try:
         text = codec["dump"](decoded)
     except (ValueError, TypeError, RecursionError) as error:
-        raise GuestOperationError("Invalid TOML value") from error
+        raise GuestOperationError(f"Invalid {label} value") from error
     if type(text) is not str or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
-        raise ValueError("Invalid TOML text response")
+        raise ValueError(f"Invalid {label} text response")
     return _json_reply(text)
+
+
+def toml_response(operation: str, value: object) -> bytes:
+    """Keep the TOML-only private entry point restricted to its two operations."""
+    if operation not in ("toml-parse", "toml-dump"):
+        raise ValueError("Unknown TOML operation")
+    return configuration_response(operation, value)
 
 
 def json_response(operation: str, value: object, schema: object = None) -> bytes:
@@ -885,7 +897,7 @@ function __collections() {
     }, 1)],
   ]);
 }
-function __encodeJson(value) {
+function __encodeJson(value/*__YAML_ARG__*/) {
   let remaining = __jsonMaxNodes, contentLeft = __jsonContentLimit;
   let wire = __jsonWireLimit;
   const active = new Set();
@@ -931,7 +943,7 @@ function __encodeJson(value) {
       return ['float', number];
     }
     const tuple = __immutableSequences.get(item);
-    const items = tuple?.kind === 'tuple' ? tuple.items : item;
+/*__YAML_TUPLE__*/    const items = tuple?.kind === 'tuple' ? tuple.items : item;
     const list = Array.isArray(items);
     if (!list && !(item instanceof Map)) throw new TypeError('Expected a JSON value');
     if (active.has(item)) throw new TypeError('Cyclic JSON values are unsupported');
