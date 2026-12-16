@@ -517,10 +517,19 @@ def _serve(
             if type(request["effects"]) is not list:
                 raise ValueError("expected an effect bound array")
             bound = checked_effects(request["effects"])
-        if "log" in request:
-            if op not in ("check-write", "write") or private_json or private_session:
-                raise ValueError("Logging requires the direct publication transport")
-            keys.update({"text", "log"})
+        record_field = None
+        for field in ("log", "report"):
+            if field not in request:
+                continue
+            if (
+                record_field
+                or op not in ("check-write", "write")
+                or private_json
+                or private_session
+            ):
+                raise ValueError("Expected a single direct output record")
+            record_field = field
+            keys.update({"text", field})
         if op == "write":
             if private_session:
                 raise ValueError("stdout requires the direct publication transport")
@@ -625,10 +634,14 @@ def _serve(
         network_input_bytes = None
         action, target = "write", "stdout"
         operation_module = None
-        log_method = None
-        if "log" in request:
-            log_method, target = js_log.record_target(request["log"], request["text"])
-            operation_module = js_log.MODULE
+        output_method = None
+        if record_field:
+            operation_module = (
+                js_log.TEST_MODULE if record_field == "report" else js_log.MODULE
+            )
+            output_method, target = js_log.record_target(
+                request[record_field], request["text"], module=operation_module
+            )
         source_integrity = None
         parts: tuple[str, ...] = ()
         metadata_path = ""
@@ -900,7 +913,7 @@ def _serve(
         and (action, target) not in bound
     ):
         print(
-            f"Governance denied: {action} {log_method or target} (effect outside declared bound)",
+            f"Governance denied: {action} {output_method or target} (effect outside declared bound)",
             file=stderr,
         )
         return 2
@@ -1075,8 +1088,8 @@ def _serve(
             return 2
         except CapabilityDenied as denial:
             denied_action, denied_target = denial.action, denial.target
-            if log_method is not None and denied_action == "write":
-                denied_target = log_method
+            if output_method is not None and denied_action == "write":
+                denied_target = output_method
             print(
                 f"Governance denied: {denied_action} {denied_target} ({denial.decision.verdict.value})",
                 file=stderr,

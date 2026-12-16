@@ -944,22 +944,31 @@ def _make_log_module() -> dict:
 def _make_test_module() -> dict:
     """thirst::test — Testing utilities."""
 
+    def equal(a: object, b: object) -> bool:
+        if a is None or b is None:
+            return a is b
+        if (type(a) is bool) != (type(b) is bool):
+            raise TypeError("Scalar equality cannot mix Bool with another type")
+        return compare_values(a, b, operator.eq)
+
     def assert_eq(a: object, b: object) -> None:
-        if a != b:
-            raise AssertionError(f"AssertionError: {a!r} != {b!r}")
+        if not equal(a, b):
+            raise AssertionError("AssertionError: expected equal values")
 
     def assert_ne(a: object, b: object) -> None:
-        if a == b:
-            raise AssertionError(f"AssertionError: {a!r} == {b!r}")
+        if equal(a, b):
+            raise AssertionError("AssertionError: expected different values")
 
     def assert_true(v: object) -> None:
         if not v:
-            raise AssertionError(f"AssertionError: {v!r} is not truthy")
+            raise AssertionError("AssertionError: expected a truthy value")
 
     def assert_raises(fn: Callable[..., Any], *args, **kwargs) -> None:
         from utf.thirsty_lang.execution import ExecutionError
         from utf.thirsty_lang.interpreter import GovernanceViolation
 
+        if not callable(fn):
+            raise TypeError("assert_raises expects a callable")
         try:
             fn(*args, **kwargs)
         except (GovernanceViolation, ExecutionError):
@@ -968,10 +977,7 @@ def _make_test_module() -> dict:
             return
         raise AssertionError("Expected exception but none raised")
 
-    describe_results = {}
-
     def describe(name: str, *, _emit: Callable[[str], None] | None = None) -> None:
-        describe_results["current"] = name
         (_emit or print)(f"\n  {name}")
 
     def it(name: str, *, _emit: Callable[[str], None] | None = None) -> None:

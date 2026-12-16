@@ -3689,10 +3689,52 @@ uses the method alone, such as `thirst::log.debug`. A grant for `stdout`
 alone cannot authorize a log record. Rebuild governed Node artifacts that
 import the module and renew any signatures before use.
 
+### Governed tests
+
+~~~thirsty
+import "thirst::test" as checks
+checks.assert_eq(2 + 3, 5)
+checks.it("ready")
+~~~
+
+Save this policy with the program.
+
+~~~tarl
+when action == "import" and target == "thirst::test" => ALLOW
+when action == "write" and target == "thirst::test.it:ready" => ALLOW
+when true => DENY
+~~~
+
+The reference and governed Node hosts provide the same six helpers.
+Each returns `none` on success.
+
+| Helper | Behavior |
+|---|---|
+| `assert_eq(a, b)` | Requires equal values under the language comparison rules. |
+| `assert_ne(a, b)` | Requires different values under the same rules. |
+| `assert_true(value)` | Requires a truthy value. Empty collections fail. |
+| `assert_raises(fn, ...args)` | Calls the function once and requires a recoverable error. |
+| `describe(name)` | Writes a blank line and a suite heading indented two spaces. |
+| `it(name)` | Writes four spaces, a check mark, a space and the test label. |
+
+A comparison between a Boolean and a number raises a type error. A failed
+assertion omits operand values from its message. Use `spillage` to handle
+a failed assertion. An uncaught failure stops the program with an error.
+
+Pass a callable to `assert_raises`. A non-callable argument is an error in
+the test itself. Callback policy denials, execution stops and required
+receipt failures propagate out of the helper. The callback keeps both
+the caller's and its own restrictions.
+
+Reports use the full target `thirst::test.describe:name` or
+`thirst::test.it:name`. For an empty label omit the colon and label.
+Each report consumes the shared stdout byte budget including indentation,
+the UTF-8 check mark when present and all newlines. A report prints the
+label you supply. Place it after the assertions it describes.
+
 ### Private output diagnostics
 
-Both hosts check the full message when authorizing a log write. The
-reference host also checks the test reporters `describe` and `it`.
+Both hosts check the full message when authorizing log writes and test reports.
 
 If a write is refused, the diagnostic identifies the method and omits
 the message and the matched condition. Pure modules also omit the
@@ -3709,8 +3751,8 @@ publication. The verified Node launcher can reuse the
 [stdout process](EXECUTION_CONTROL.md#ordinary-node-stdout) within one run.
 Each write requires fresh authorization and a separate receipt when audited.
 The broker flushes the record directly to stdout. Losing a reply stops the
-run without retrying that write. Both hosts journal log records, and the
-reference host journals test reports, with their method-specific targets. Time-bound approvals must
+run without retrying that write. Both hosts journal log records and test
+reports with their method-specific targets. Time-bound approvals must
 remain live after intent storage. The journal contains identifiers,
 timestamps, and status. Output text stays out of it.
 

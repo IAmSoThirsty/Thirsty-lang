@@ -594,6 +594,7 @@ def host_prelude(
     toml: bool = False,
     yaml: bool = False,
     logging: bool = False,
+    testing: bool = False,
     crypto: bool = False,
     graphemes: bool = False,
     casing: bool = False,
@@ -671,7 +672,9 @@ def host_prelude(
             + (_FOUNTAIN_TYPE_TEST_RUNTIME if fountain_type_tests else ""),
         )
         .replace(
-            "/*__LOG_INITIAL__*/", "fields.log === undefined && " if logging else ""
+            "/*__LOG_INITIAL__*/",
+            ("fields.log === undefined && " if logging else "")
+            + ("fields.report === undefined && " if testing else ""),
         )
         .replace("/*__YAML_REPLY__*/", js_yaml.REPLY_OPS if yaml else "")
         .replace("/*__YAML_TYPES__*/", js_yaml.REPLY_TYPES if yaml else "")
@@ -857,6 +860,7 @@ def host_prelude(
         + (CSV_RUNTIME if csv else "")
         + (js_toml.RUNTIME if toml else "")
         + (js_log.RUNTIME if logging else "")
+        + (js_log.TEST_RUNTIME if testing else "")
         + (js_yaml.RUNTIME if yaml else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (js_casing.RUNTIME if casing else "")

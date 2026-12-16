@@ -45,6 +45,7 @@ EXPORTS = {
     "toml": "parse dump",
     "yaml": "parse dump",
     "log": "info warn error debug",
+    "test": "assert_eq assert_ne assert_true assert_raises describe it",
     "crypto": (
         "sha256 hmac hmac_sha256 verify_hmac sign ed25519_sign public_key verify "
         "ed25519_verify random_bytes uuid4"
@@ -62,7 +63,6 @@ EXPORTS = {
 REFERENCE_MODULES = {
     "http": "get post put delete",
     "process": "run exit args pid",
-    "test": "assert_eq assert_ne assert_true assert_raises describe it",
     "net": (
         "tcp_connect tcp_listen tcp_accept tcp_send tcp_receive udp_send "
         "udp_bind udp_receive close"

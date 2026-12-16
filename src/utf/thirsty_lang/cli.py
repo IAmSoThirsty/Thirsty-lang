@@ -2499,6 +2499,7 @@ def _transpile_to_js(
             toml=TOML_MODULE in imported_paths,
             yaml="thirst::yaml" in imported_paths,
             logging="thirst::log" in imported_paths,
+            testing="thirst::test" in imported_paths,
             graphemes=GRAPHEME_MODULE in imported_paths,
             casing=CASING_MODULE in imported_paths,
             timezones=TIMEZONE_MODULE in imported_paths,

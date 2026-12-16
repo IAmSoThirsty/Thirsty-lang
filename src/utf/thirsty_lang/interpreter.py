@@ -1980,11 +1980,11 @@ class Interpreter:
                     )
                     charge_network(input_bytes=https_tools.response_body_size(response))
                     return response
-                if module_path == "thirst::log":
+                if module_path in {"thirst::log", "thirst::test"}:
                     if len(args) != 1:
                         raise TypeError("Argument count mismatch")
                     if type(args[0]) is not str:
-                        # Authorize the same bounded rendering that the logger emits.
+                        # Authorize the same bounded rendering that the writer emits.
                         message = format_stdout(
                             args, self._execution_domain.check_stdout_size
                         )

@@ -82,6 +82,7 @@ NODE_MODULES = (
     toml_codec.MODULE,
     "thirst::yaml",
     "thirst::log",
+    "thirst::test",
     CRYPTO_MODULE,
     SQLITE_MODULE,
     TSCGB_MODULE,
