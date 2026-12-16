@@ -3666,13 +3666,33 @@ JavaScript. Use a serialization codec for machine-readable records. The
 covers the complete formatted line. Rebuild ordinary governed JavaScript
 and refresh any artifact signatures before running it with this compiler.
 
+### Governed logging
+
+~~~thirsty
+import "thirst::log" as log
+log.info("ready")
+~~~
+
+This policy permits the import and this one message on both hosts.
+
+~~~tarl
+when action == "import" and target == "thirst::log" => ALLOW
+when action == "write" and target == "thirst::log.info:ready" => ALLOW
+when true => DENY
+~~~
+
+The result is `[INFO] ready` and a newline. The prefix, message and newline
+consume 13 UTF-8 bytes of the shared stdout budget. The four methods
+`info`, `warn`, `error` and `debug` return `none` on success. Nontext values
+use the bounded display format of `pour`. An empty message
+uses the method alone, such as `thirst::log.debug`. A grant for `stdout`
+alone cannot authorize a log record. Rebuild governed Node artifacts that
+import the module and renew any signatures before use.
+
 ### Private output diagnostics
 
-On the reference host, the four logging functions and the test reporters
-`describe` and `it` request `write` authority. A nonempty message forms
-part of the policy target. For example, `log.info("ready")` requests
-`thirst::log.info:ready`. Permission to write to `stdout` alone does not
-authorize that call. A rule can still distinguish two messages.
+Both hosts check the full message when authorizing a log write. The
+reference host also checks the test reporters `describe` and `it`.
 
 If a write is refused, the diagnostic identifies the method and omits
 the message and the matched condition. Pure modules also omit the
@@ -3689,8 +3709,8 @@ publication. The verified Node launcher can reuse the
 [stdout process](EXECUTION_CONTROL.md#ordinary-node-stdout) within one run.
 Each write requires fresh authorization and a separate receipt when audited.
 The broker flushes the record directly to stdout. Losing a reply stops the
-run without retrying that write. Reference logging and test-reporting imports use the same
-journal with their existing policy targets. Time-bound approvals must
+run without retrying that write. Both hosts journal log records, and the
+reference host journals test reports, with their method-specific targets. Time-bound approvals must
 remain live after intent storage. The journal contains identifiers,
 timestamps, and status. Output text stays out of it.
 

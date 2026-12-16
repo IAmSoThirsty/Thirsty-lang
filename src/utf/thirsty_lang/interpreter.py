@@ -1980,6 +1980,15 @@ class Interpreter:
                     )
                     charge_network(input_bytes=https_tools.response_body_size(response))
                     return response
+                if module_path == "thirst::log":
+                    if len(args) != 1:
+                        raise TypeError("Argument count mismatch")
+                    if type(args[0]) is not str:
+                        # Authorize the same bounded rendering that the logger emits.
+                        message = format_stdout(
+                            args, self._execution_domain.check_stdout_size
+                        )
+                        args = (message[:-1],)
                 target_detail = args[0] if args else ""
                 if __is_fs or __is_chunk:
                     from utf.thirsty_lang.js_input import file_path_string

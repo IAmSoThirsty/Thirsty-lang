@@ -24,6 +24,7 @@ from utf.thirsty_lang import (
     js_dns,
     js_https,
     js_https_stream,
+    js_log,
     js_tasks,
     js_timezone,
     js_toml,
@@ -592,6 +593,7 @@ def host_prelude(
     csv: bool = False,
     toml: bool = False,
     yaml: bool = False,
+    logging: bool = False,
     crypto: bool = False,
     graphemes: bool = False,
     casing: bool = False,
@@ -667,6 +669,9 @@ def host_prelude(
             "/*__TYPE_TEST_RUNTIME__*/",
             (_TYPE_TEST_RUNTIME if type_tests or fountain_type_tests else "")
             + (_FOUNTAIN_TYPE_TEST_RUNTIME if fountain_type_tests else ""),
+        )
+        .replace(
+            "/*__LOG_INITIAL__*/", "fields.log === undefined && " if logging else ""
         )
         .replace("/*__YAML_REPLY__*/", js_yaml.REPLY_OPS if yaml else "")
         .replace("/*__YAML_TYPES__*/", js_yaml.REPLY_TYPES if yaml else "")
@@ -851,6 +856,7 @@ def host_prelude(
         + (FILE_LINES_RUNTIME if file_lines else "")
         + (CSV_RUNTIME if csv else "")
         + (js_toml.RUNTIME if toml else "")
+        + (js_log.RUNTIME if logging else "")
         + (js_yaml.RUNTIME if yaml else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (js_casing.RUNTIME if casing else "")
@@ -1263,7 +1269,7 @@ function __broker(op, fields = {}) {
 /*__GENERATOR_REQUIRE_LIVE__*/  if (!__python || !__authority || !__authority.trim()) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
-  if (op === 'check-write' && __stdoutBytesLeft === 0n) __stop('stdout byte limit exceeded');
+  if (op === 'check-write' && /*__LOG_INITIAL__*/__stdoutBytesLeft === 0n) __stop('stdout byte limit exceeded');
   if (op === 'write') {
     const size = BigInt(Buffer.byteLength(fields.text, 'utf8')) + 1n;
     if (size > __stdoutBytesLeft) __stop('stdout byte limit exceeded');

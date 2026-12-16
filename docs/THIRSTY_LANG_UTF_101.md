@@ -862,18 +862,19 @@ import "thirst::fs" as fs
 ```
 
 The reference host registers 36 standard modules. Governed Node shares
-31 of them. These names use the `thirst::` prefix shown above.
+32 of them. These names use the `thirst::` prefix shown above.
 
 | Shared modules | Names |
 |---|---|
 | Collections and iteration | `collections`, `iter`, `range`, `reservoir` |
 | Numbers and time | `decimal`, `statistics`, `time`, `timezone` |
 | Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `toml`, `yaml`, `tscgb` |
+| Logging | `log` |
 | Files and host data | `fs`, `file_chunks`, `file_lines`, `path`, `env`, `sqlite` |
 | Networking and tasks | `url`, `dns`, `async_dns`, `https`, `async_https`, `https_stream`, `tasks` |
 | Cryptography | `crypto` |
 
-The reference host also provides `http`, `process`, `log`, `test` and `net`.
+The reference host also provides `http`, `process`, `test` and `net`.
 Four shared modules have smaller Node dictionaries.
 Node omits `time.sleep`, `fs.write_file`, `env.set`, `env.all` and the live
 SQLite calls `connect`, `query`, `execute` and `close`. Both hosts expose
@@ -982,8 +983,8 @@ applicable action and target.
 | `thirst::test` | `describe`, `it` as `write` |
 | `thirst::sqlite` | `connect`, `execute`, `close` as `write`; `query` as `read` |
 
-The reference host checks the full message when authorizing a log or
-test report. A denied call names the method without printing the message.
+Both hosts check the full message when authorizing a log. The reference
+host also checks test reports. A denial names the method and omits the message.
 The original decision proof can contain the matched policy condition.
 See [private output diagnostics](GENERAL_PURPOSE_LANGUAGE.md#private-output-diagnostics).
 
@@ -1013,6 +1014,18 @@ to the entry directory. Look for a location such as
 `at "table/report.thirsty":2:12` on standard error. Use `thirsty run --trace`
 when you also need the reference host traceback. Terminal governance
 denials and execution stops use their existing diagnostics.
+
+### Write a governed log message
+
+```thirsty
+import "thirst::log" as log
+log.info("ready")
+```
+
+Both hosts print `[INFO] ready` followed by a newline when policy permits
+the `thirst::log` import and the write to `thirst::log.info:ready`.
+That line uses 13 bytes of the stdout budget. The other methods are
+`warn`, `error` and `debug`. Each method returns `none` on success.
 
 ## 9. All seven installed CLIs
 
