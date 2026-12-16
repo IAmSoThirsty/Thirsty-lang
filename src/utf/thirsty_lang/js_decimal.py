@@ -10,7 +10,7 @@ from utf.thirsty_lang.decimal_value import (
     ROUNDINGS,
 )
 
-DECIMAL_RUNTIME = (
+_MODULE_PREFIX = (
     f"const __decimalDigits = {MAX_DIGITS}, __decimalScale = {MAX_SCALE}, "
     f"__decimalText = {MAX_TEXT}, __decimalMaxSamples = {MAX_SAMPLES};\n"
     f"const __decimalRoundings = {json.dumps(ROUNDINGS)};\n" + r"""
@@ -154,7 +154,9 @@ function __medianDecimal(values, places, mode) {
 function __decimalModule() {
   return new Map([
     ['parse', __stdlibFunction(__parseDecimal, 1)],
-    ['from_int', __stdlibFunction(value => {
+"""
+)
+_CONVERSIONS = r"""    ['from_int', __stdlibFunction(value => {
       if (typeof value !== 'bigint') throw new TypeError('Expected an Int');
       return __makeDecimal(value, 0);
     }, 1)],
@@ -177,11 +179,16 @@ function __decimalModule() {
       const decimal = __expectDecimal(__quantizeDecimal(value, scale, rounding));
       return __renderDecimal(decimal.coefficient * __decimalPow(scale - decimal.scale), scale);
     }, 3)],
-    ['sum', __stdlibFunction(values =>
+"""
+_STATISTICS = r"""    ['sum', __stdlibFunction(values =>
       __makeDecimal(__sumDecimalCoefficients(__decimalSampleCoefficients(values)), __decimalScale), 1)],
     ['mean', __stdlibFunction(__meanDecimal, 3)],
     ['median', __stdlibFunction(__medianDecimal, 3)],
-  ]);
+"""
+_MODULE_END = """  ]);
 }
 """
-)
+
+DECIMAL_RUNTIME = _MODULE_PREFIX + _CONVERSIONS + _STATISTICS + _MODULE_END
+# The v1 signature covers the complete artifact, including export order.
+SHIELD_V1_DECIMAL_RUNTIME = _MODULE_PREFIX + _STATISTICS + _CONVERSIONS + _MODULE_END
