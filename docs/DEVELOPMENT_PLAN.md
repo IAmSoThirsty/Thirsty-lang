@@ -1,6 +1,6 @@
 # Priority corrections and General Purpose Language
 
-Updated 2026-12-15 for Thirsty-Lang 0.9.24. This edition includes M3.1–M3.5
+Updated 2026-12-15 for Thirsty-Lang 0.9.25. This edition includes M3.1–M3.5
 sequence, type and governance work and M4.1 reference execution controls.
 It adds runtime checks on typed mutable aliases, the local TSCG-B v1 text-frame
 module, the packaged data-report example, the governed Node host and the
@@ -389,8 +389,10 @@ factory aliases and unknown foreign values still require runtime checks.
 known returned callbacks and nested collection types, rather than `Task[T]`.
 The dynamic noncallable route raises after evaluating its callee and arguments
 once. Thread-pool awaiting, source order, errors, and governance propagation
-remain; no new async protocol is added. Explicit/host `Task` descriptors remain
-gradual where no corresponding runtime task-value contract is defined.
+remain. The current checker treats DNS and HTTPS task handles as opaque
+values. It rejects direct calls and member access and preserves both
+pipeline fallback types. See `tests/test_opaque_task_operations.py` for
+the distinction between `Task[Any]` and an unknown `Any` value.
 
 Governed call entry and exit use independently owned JSON projections of exact
 JSON values and registered native structs, fountains, and enums. The
@@ -436,6 +438,21 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [governed tests](GENERAL_PURPOSE_LANGUAGE.md#governed-tests) provide
+all six `thirst::test` helpers on both hosts. See `test_portable_testing.py`
+for guarded callbacks, assertion privacy, test report authorization, byte
+limits and failure before and after dispatch.
+
+M4 [governed logging](GENERAL_PURPOSE_LANGUAGE.md#governed-logging)
+supports all four log levels on the reference and governed Node hosts.
+Message-specific policy checks, private diagnostics, shared byte limits
+and audited publication are covered in `test_governed_logging.py`.
+
+M4 [private output diagnostics](GENERAL_PURPOSE_LANGUAGE.md#private-output-diagnostics)
+keep denied log and test messages out of reference errors while preserving
+exact-message authorization and the original proof. See
+`test_native_output_privacy.py` for all six writers and the audit checks.
+
 M4 [ordered set results](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-costs)
 spend the shared sequence allowance on both hosts. See
 `test_ordered_set_result_budget.py` for aliases, distinct members,
@@ -456,6 +473,17 @@ cover ordinary and schema-checked decoding, plus exact ASCII serialization
 on both hosts. The private broker enforces the remaining allowance.
 See `test_json_result_budget.py` for nested data, schema failure, exact
 limits and atomic publication after a successful policy decision.
+
+M4 and M5 share the [portable YAML subset](GENERAL_PURPOSE_LANGUAGE.md#portable-yaml-subset)
+across both hosts. The broker enforces YAML import permission and the
+remaining result allowance. See `test_portable_yaml.py` for Unicode byte
+and sequence limits, invalid inputs and atomic replacement under policy.
+
+M4 and M5 share [TOML configuration](GENERAL_PURPOSE_LANGUAGE.md#portable-toml-configuration)
+on the reference and governed Node hosts. The private broker checks import
+authority and the remaining result allowance. See `test_portable_toml.py`
+for calendar values, nested tables, numeric fidelity, malformed input,
+budget stops and permission-gated atomic replacement.
 
 M4 [CSV result costs](GENERAL_PURPOSE_LANGUAGE.md#csv-result-costs)
 cover decoded tables and serialized records on both hosts. The broker
@@ -920,7 +948,7 @@ uses the same commands at the compiler's guest statement locations.
 
 | Issue | Classification | Next concrete work |
 |---|---|---|
-| Positional access to standard module dictionaries selected different functions across hosts | Fixed in local development | Governed Node keeps reference order for supported exports across 29 shared modules. See `test_stdlib_order.py` and the [host inventory](THIRSTY_LANG_UTF_101.md#81-imports). The reference host retains seven additional modules and eight additional members. |
+| Positional access to standard module dictionaries selected different functions across hosts | Fixed in local development | Governed Node keeps reference order for supported exports across 33 shared modules. See `test_stdlib_order.py` and the [host inventory](THIRSTY_LANG_UTF_101.md#81-imports). The reference host retains three additional modules and eight additional members. |
 | Identical floating-point records consumed different byte budgets on the two ordinary hosts | Fixed in local development | Both hosts use the same fixed and scientific notation boundaries. The 75-byte example in `test_stdout_display.py` now fits on both. |
 | Ordinary output could expand a shared value before checking its byte budget and reveal host implementation details | Fixed for guest stdout in local development | Both hosts traverse nested output incrementally and use portable struct and callable displays. See `test_stdout_display.py`. Rebuild and re-sign ordinary governed JS artifacts when upgrading. |
 | Repeated ordinary Node output started a process for each check and write, exhausting the execution deadline | Fixed in local development | The verified launcher reuses one stdout process per launch for bounded requests. Each request enters the policy broker independently. The private data and shield paths remain separate. See `test_js_broker_transport.py` and `test_stdout_receipts.py`. |

@@ -30,7 +30,7 @@ from utf._version import PACKAGE_VERSION as _package_version
 from utf.lsp_transport import write_message as _write_message
 
 if _package_version is None:
-    PACKAGE_VERSION = "0.9.24"
+    PACKAGE_VERSION = "0.9.25"
 else:
     PACKAGE_VERSION = _package_version
 

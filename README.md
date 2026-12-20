@@ -9,11 +9,11 @@ Robotics and swarm implementation are deferred while the language foundation
 and its verification take priority. The plan identifies implemented work,
 compatibility changes, and remaining milestones.
 
-**Version 0.9.24** requires governance by default. Pure calculations can run
+**Version 0.9.25** requires governance by default. Pure calculations can run
 immediately. Programs that print, read files, or import modules need an allowing
 TARL policy and the required host authority. The reference interpreter and the
 installed Node host also support a one-use signed stdout shield.
-[Changes in 0.9.24](CHANGELOG.md#0924---2026-12-15) · [Shield example](docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
+[Changes in 0.9.25](CHANGELOG.md#0925---2026-12-15) · [Shield example](docs/DEFENSIVE_COMPARTMENTS.md#the-first-program)
 
 ```text
   source  →  verdict  →  proof  →  audit  →  governed effect
@@ -57,7 +57,7 @@ These mechanisms expose inspectable authorization evidence. They do not prove
 arbitrary programs correct, provide an OS sandbox, or establish Python parity.
 The development plan keeps those limits and remaining language work explicit.
 
-The 0.9.24 reference interpreter includes finite cooperative execution limits, explicit
+The 0.9.25 reference interpreter includes finite cooperative execution limits, explicit
 interpreter/import ownership, cancellation, and idle scheduler teardown. It also
 repairs lexical scope in governed functions and methods. See
 [execution control](docs/EXECUTION_CONTROL.md) for the supported contract and
@@ -78,18 +78,18 @@ At mediated execution boundaries:
 
 ## Install
 
-Run this command from the directory containing the 0.9.24 wheel.
+Run this command from the directory containing the 0.9.25 wheel.
 
 ```bash
-python -m pip install ./thirsty_lang-0.9.24-py3-none-any.whl
+python -m pip install ./thirsty_lang-0.9.25-py3-none-any.whl
 ```
 
 For a source installation, run `python -m pip install .` in a clean checkout
-of `pypi-v0.9.24`. Check the installed version with `thirsty --version`.
+of `pypi-v0.9.25`. Check the installed version with `thirsty --version`.
 
 ## Canonical Manual
 
-Read the [0.9.24 manual](docs/THIRSTY_LANG_UTF_101.md) or open the [0.9.24 PDF](output/pdf/Thirsty-Lang-UTF-101.pdf). The wheel includes the same PDF. Print its installed path with the following command.
+Read the [0.9.25 manual](docs/THIRSTY_LANG_UTF_101.md) or open the [0.9.25 PDF](output/pdf/Thirsty-Lang-UTF-101.pdf). The wheel includes the same PDF. Print its installed path with the following command.
 
 ```bash
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"

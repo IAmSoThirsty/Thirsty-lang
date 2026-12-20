@@ -3,7 +3,9 @@
 import json
 import math
 import re
+from datetime import date, time
 
+from utf.thirsty_lang import toml_codec
 from utf.thirsty_lang.async_dns import MODULE as ASYNC_DNS_MODULE
 from utf.thirsty_lang.async_https import MODULE as ASYNC_HTTPS_MODULE
 from utf.thirsty_lang.binary_codec import MODULE as BINARY_MODULE
@@ -77,6 +79,10 @@ NODE_MODULES = (
     "thirst::collections",
     "thirst::json",
     CSV_MODULE,
+    toml_codec.MODULE,
+    "thirst::yaml",
+    "thirst::log",
+    "thirst::test",
     CRYPTO_MODULE,
     SQLITE_MODULE,
     TSCGB_MODULE,
@@ -98,7 +104,7 @@ JSON_WIRE_LIMIT = 16 * JSON_TEXT_LIMIT
 _JSON_INTEGER_LIMIT = 10**JSON_INTEGER_DIGITS
 
 
-def _json_value(value: object, *, encode: bool) -> object:
+def _json_value(value: object, *, encode: bool, toml: bool = False) -> object:
     """Translate exact JSON values without rounding integers or reordering maps."""
     remaining = JSON_MAX_NODES
 
@@ -116,7 +122,9 @@ def _json_value(value: object, *, encode: bool) -> object:
                         f"JSON integer exceeds the {JSON_INTEGER_DIGITS}-digit Node limit"
                     )
                 return ["int", str(item)]
-            if type(item) is float and math.isfinite(item):
+            if toml and isinstance(item, (date, time)):
+                return [type(item).__name__, toml_codec.calendar_wire(item)]
+            if type(item) is float and (toml or math.isfinite(item)):
                 return ["float", repr(item)]
             if type(item) is list:
                 return ["list", [visit(member, depth + 1) for member in item]]
@@ -127,6 +135,11 @@ def _json_value(value: object, *, encode: bool) -> object:
                 ]
         elif type(item) is list and len(item) == 2:
             tag, payload = item
+            if toml and type(payload) is str:
+                if tag in ("date", "time", "datetime"):
+                    return toml_codec.from_calendar(tag, payload)
+                if tag == "float" and payload in ("inf", "-inf", "nan"):
+                    return float(payload)
             if tag == "int" and type(payload) is str:
                 if len(payload.removeprefix("-")) > JSON_INTEGER_DIGITS:
                     raise ValueError(
@@ -171,6 +184,55 @@ class GuestOperationError(ValueError):
 def json_value_reply(value: object) -> bytes:
     """Encode a structured reference value for the private Node data channel."""
     return _json_reply(_json_value(value, encode=True))
+
+
+def configuration_response(operation: str, value: object) -> bytes:
+    """Keep wire errors terminal, malformed guest data recoverable and private."""
+    from utf.thirsty_lang.module_system import (
+        NO_AMBIENT_STDLIB_EXPORTS,
+        resolve_import,
+        validate_stdlib_exports,
+    )
+
+    if operation in ("toml-parse", "toml-dump"):
+        namespace, label = toml_codec.MODULE, "TOML"
+    elif operation in ("yaml-parse", "yaml-dump"):
+        namespace, label = "thirst::yaml", "YAML"
+    else:
+        raise ValueError("Unknown configuration operation")
+    toml = namespace == toml_codec.MODULE
+    codec = resolve_import(namespace)
+    validate_stdlib_exports(namespace, codec)
+    if (
+        type(codec) is not dict
+        or not {"parse", "dump"} <= NO_AMBIENT_STDLIB_EXPORTS[namespace]
+    ):
+        raise ValueError(f"Invalid reference {label} module")
+    if operation in ("toml-parse", "yaml-parse"):
+        if type(value) is not str:
+            raise ValueError(f"Expected {label} text")
+        try:
+            document = codec["parse"](value)
+        except (ValueError, TypeError, RecursionError) as error:
+            raise GuestOperationError(f"Invalid {label} document") from error
+        if toml and type(document) is not dict:
+            raise ValueError("Invalid TOML table response")
+        return _json_reply(_json_value(document, encode=True, toml=toml))
+    decoded = _json_value(value, encode=False, toml=toml)
+    try:
+        text = codec["dump"](decoded)
+    except (ValueError, TypeError, RecursionError) as error:
+        raise GuestOperationError(f"Invalid {label} value") from error
+    if type(text) is not str or len(text.encode("utf-8")) > MAX_TEXT_BYTES:
+        raise ValueError(f"Invalid {label} text response")
+    return _json_reply(text)
+
+
+def toml_response(operation: str, value: object) -> bytes:
+    """Keep the TOML-only private entry point restricted to its two operations."""
+    if operation not in ("toml-parse", "toml-dump"):
+        raise ValueError("Unknown TOML operation")
+    return configuration_response(operation, value)
 
 
 def json_response(operation: str, value: object, schema: object = None) -> bytes:
@@ -837,7 +899,7 @@ function __collections() {
     }, 1)],
   ]);
 }
-function __encodeJson(value) {
+function __encodeJson(value/*__YAML_ARG__*/) {
   let remaining = __jsonMaxNodes, contentLeft = __jsonContentLimit;
   let wire = __jsonWireLimit;
   const active = new Set();
@@ -883,7 +945,7 @@ function __encodeJson(value) {
       return ['float', number];
     }
     const tuple = __immutableSequences.get(item);
-    const items = tuple?.kind === 'tuple' ? tuple.items : item;
+/*__YAML_TUPLE__*/    const items = tuple?.kind === 'tuple' ? tuple.items : item;
     const list = Array.isArray(items);
     if (!list && !(item instanceof Map)) throw new TypeError('Expected a JSON value');
     if (active.has(item)) throw new TypeError('Cyclic JSON values are unsupported');

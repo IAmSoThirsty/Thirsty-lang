@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 from graphlib import CycleError, TopologicalSorter
 from typing import cast
 from urllib.parse import unquote_to_bytes
@@ -23,7 +24,7 @@ _MAX_SCHEMA_BYTES = 65_536
 _MAX_VALIDATION_DEPTH = 192
 _MAX_VALIDATION_STEPS = 200_000
 _LOGICAL_ARRAYS = ("allOf", "anyOf", "oneOf")
-_APPLICATORS = frozenset((*_LOGICAL_ARRAYS, "not", "$ref"))
+_APPLICATORS = frozenset((*_LOGICAL_ARRAYS, "not", "$ref", "const", "enum"))
 _PERCENT_ESCAPE = re.compile(r"%(?![0-9a-fA-F]{2})")
 _POINTER_ESCAPE = re.compile(r"~(?![01])")
 _TYPES = {
@@ -44,7 +45,15 @@ _BOUNDS = {
 }
 _KEYWORDS = {
     "object": ("properties", "required", "additionalProperties", *_BOUNDS[dict]),
-    "array": ("items", *_BOUNDS[list]),
+    "array": (
+        "prefixItems",
+        "items",
+        "uniqueItems",
+        "contains",
+        "minContains",
+        "maxContains",
+        *_BOUNDS[list],
+    ),
     "string": _BOUNDS[str],
     "integer": _BOUNDS[int],
     "number": _BOUNDS[float],
@@ -146,7 +155,75 @@ def _resolve_reference(reference: object, definitions: dict) -> object:
     return definitions[name]
 
 
-def _check_schema(root: object) -> dict[int, object]:
+class _Validation:
+    """One bounded comparison budget per parse, shared by every alternative."""
+
+    def __init__(self, spellings: dict[int, str]) -> None:
+        self.spellings = spellings
+        self.remaining = _MAX_VALIDATION_STEPS
+        self.constants: dict[int, object] = {}
+        self.choices: dict[int, set[object]] = {}
+
+    def spend(self, depth: int, units: int = 1) -> None:
+        before = self.remaining
+        self.remaining -= units
+        if self.remaining < 0 or depth > _MAX_VALIDATION_DEPTH:
+            raise ValueError("JSON schema validation exceeds its depth or work limit")
+        if (before - 1) // 256 != (self.remaining - 1) // 256:
+            checkpoint_execution()
+
+    def key(self, item: object, depth: int = 0) -> object:
+        """Keys represent JSON values. No case folding or Unicode normalization."""
+        self.spend(depth)
+        if type(item) is dict:
+            return (
+                "object",
+                frozenset(
+                    (self.key(k, depth + 1), self.key(v, depth + 1))
+                    for k, v in item.items()
+                ),
+            )
+        if type(item) is list:
+            return ("array", tuple(self.key(v, depth + 1) for v in item))
+        if type(item) is str:
+            self.spend(depth, len(item) // 256)
+            return item
+        if type(item) in (int, float):
+            # Comparing binary floats could accept a different version or value.
+            # Use source digits without context rounding or expanding an exponent.
+            raw = self.spellings.get(id(item))
+            if raw is None:
+                raw = str(item)
+            self.spend(depth, len(raw) // 256)
+            try:
+                number = Decimal(raw)
+            except InvalidOperation:
+                raise ValueError("Invalid JSON literal number") from None
+            if not number.is_finite():
+                raise ValueError("Invalid JSON literal number")
+            if type(item) is float and number != Decimal(str(item)):
+                raise ValueError("JSON literal comparison would lose precision")
+            if not number:
+                return ("number", "0")
+            mantissa, exponent = format(number, "e").split("e")
+            return ("number", mantissa.rstrip("0").rstrip("."), exponent)
+        # All numeric keys are tagged, so neither Boolean can match an integer.
+        return item
+
+    def compile_literals(self, node: dict) -> None:
+        if "const" in node:
+            self.constants[id(node)] = self.key(node["const"])
+        if "enum" in node:
+            values = node["enum"]
+            if type(values) is not list or not values:
+                raise ValueError("JSON schema enum requires a nonempty array")
+            choices = {self.key(v) for v in values}
+            if len(choices) != len(values):
+                raise ValueError("JSON schema enum requires distinct values")
+            self.choices[id(node)] = choices
+
+
+def _check_schema(root: object, validation: _Validation) -> dict[int, object]:
     definitions = root.get("$defs", {}) if type(root) is dict else {}
     if type(definitions) is not dict:
         raise ValueError("JSON schema $defs must be an object")
@@ -157,9 +234,13 @@ def _check_schema(root: object) -> dict[int, object]:
         if type(node) is bool:
             return
         if type(node) is not dict:
-            raise ValueError("JSON schema must be a Boolean or a typed/applicator object")
+            raise ValueError(
+                "JSON schema must be a Boolean or a typed/applicator object"
+            )
         if "type" not in node and not _APPLICATORS.intersection(node):
-            raise ValueError("JSON schema requires a type or an applicator")
+            raise ValueError(
+                "JSON schema requires a type, literal constraint or applicator"
+            )
         allowed = set(_APPLICATORS)
         if is_root:
             allowed.add("$defs")
@@ -178,8 +259,11 @@ def _check_schema(root: object) -> dict[int, object]:
             for kind in kinds:
                 allowed.update(_KEYWORDS.get(kind, ()))
         if node.keys() - allowed:
-            raise ValueError("JSON schema contains an unsupported or inapplicable keyword")
+            raise ValueError(
+                "JSON schema contains an unsupported or inapplicable keyword"
+            )
 
+        validation.compile_literals(node)
         _check_structural_keywords(node, visit)
         edges: list[int] = []
         if "$ref" in node:
@@ -204,11 +288,13 @@ def _check_schema(root: object) -> dict[int, object]:
     for schema in definitions.values():
         visit(schema)
     # Only in-place applicators create graph edges. Structural descent through
-    # properties and items can reach a recursive definition on a smaller input.
+    # properties or array elements can reach a definition on a smaller input.
     try:
         TopologicalSorter(same_instance).prepare()
     except CycleError:
-        raise ValueError("JSON schema contains a same-instance reference cycle") from None
+        raise ValueError(
+            "JSON schema contains a same-instance reference cycle"
+        ) from None
     return references
 
 
@@ -226,7 +312,24 @@ def _check_structural_keywords(schema: dict, visit: Callable[[object], None]) ->
         or len(set(required)) != len(required)
     ):
         raise ValueError("JSON schema required must list unique strings")
-    for key in ("additionalProperties", "items"):
+    if "prefixItems" in schema:
+        prefix = schema["prefixItems"]
+        if type(prefix) is not list or not prefix:
+            raise ValueError("JSON schema prefixItems requires a nonempty array")
+        for child in prefix:
+            visit(child)
+    if "uniqueItems" in schema and type(schema["uniqueItems"]) is not bool:
+        raise ValueError("JSON schema uniqueItems requires a Boolean")
+    for bound in ("minContains", "maxContains"):
+        if bound in schema:
+            if "contains" not in schema:
+                raise ValueError(f"JSON schema {bound} requires contains")
+            if type(schema[bound]) is not int or schema[bound] < 0:
+                raise ValueError(f"Invalid JSON schema bound: {bound}")
+    if "maxContains" in schema and schema.get("minContains", 1) > schema["maxContains"]:
+        raise ValueError("Invalid JSON schema range: minContains exceeds maxContains")
+
+    for key in ("additionalProperties", "items", "contains"):
         if key in schema:
             visit(schema[key])
 
@@ -262,16 +365,14 @@ class _SchemaMismatch(ValueError):
         return f"JSON schema mismatch at {pointer} ({self.rule})"
 
 
-def _validate(value: object, schema: object, references: dict[int, object]) -> None:
-    remaining = _MAX_VALIDATION_STEPS
-
+def _validate(
+    value: object,
+    schema: object,
+    references: dict[int, object],
+    validation: _Validation,
+) -> None:
     def visit(value: object, schema: object, path: tuple[str, ...], depth: int) -> None:
-        nonlocal remaining
-        remaining -= 1
-        if remaining < 0 or depth > _MAX_VALIDATION_DEPTH:
-            raise ValueError("JSON schema validation exceeds its depth or work limit")
-        if remaining & 255 == 0:
-            checkpoint_execution()
+        validation.spend(depth)
         if schema is True:
             return
         if schema is False:
@@ -286,7 +387,13 @@ def _validate(value: object, schema: object, references: dict[int, object]) -> N
             return True
 
         if "type" in rules:
-            _validate_structure(value, rules, path, depth, visit)
+            _validate_structure(value, rules, path, depth, visit, validation)
+        if "const" in rules or "enum" in rules:
+            key = validation.key(value, depth)
+            if "const" in rules and key != validation.constants[id(rules)]:
+                raise _SchemaMismatch(path, "const")
+            if "enum" in rules and key not in validation.choices[id(rules)]:
+                raise _SchemaMismatch(path, "enum")
         if "$ref" in rules:
             visit(value, references[id(rules)], path, depth + 1)
         for child in rules.get("allOf", ()):
@@ -311,6 +418,7 @@ def _validate_structure(
     path: tuple[str, ...],
     depth: int,
     visit: Callable[[object, object, tuple[str, ...], int], None],
+    validation: _Validation,
 ) -> None:
     declared = rules["type"]
     kinds = [declared] if type(declared) is str else declared
@@ -335,9 +443,15 @@ def _validate_structure(
         properties = rules.get("properties", {})
         extra = rules.get("additionalProperties", True)
         for key in rules.get("required", ()):
+            validation.spend(depth, 1 + len(key) // 256)
             if key not in value:
                 raise _SchemaMismatch((*path, key), "required")
+        if not properties and extra is True:
+            return
         for key, item in value.items():
+            # A repeated reference can rescan every key without visiting a
+            # child schema, including when all properties are optional.
+            validation.spend(depth, 1 + len(key) // 256)
             if key in properties:
                 visit(item, properties[key], (*path, key), depth + 1)
             elif extra is False:
@@ -345,20 +459,64 @@ def _validate_structure(
             elif extra is not True:
                 # Data-controlled names do not appear in diagnostics.
                 visit(item, extra, (*path, "*"), depth + 1)
-    elif type(value) is list and "items" in rules:
-        for index, item in enumerate(value):
-            visit(item, rules["items"], (*path, str(index)), depth + 1)
+    elif type(value) is list:
+        _validate_array(value, rules, path, depth + 1, visit, validation)
+
+
+def _validate_array(
+    values: list,
+    rules: dict,
+    path: tuple[str, ...],
+    element_depth: int,
+    visit: Callable[[object, object, tuple[str, ...], int], None],
+    validation: _Validation,
+) -> None:
+    prefix = rules.get("prefixItems", ())
+    for index in range(min(len(prefix), len(values))):
+        visit(values[index], prefix[index], (*path, str(index)), element_depth)
+    if "items" in rules:
+        for index in range(len(prefix), len(values)):
+            visit(values[index], rules["items"], (*path, str(index)), element_depth)
+
+    if rules.get("uniqueItems", False):
+        seen: set[object] = set()
+        for index, item in enumerate(values):
+            key = validation.key(item, element_depth)
+            if key in seen:
+                raise _SchemaMismatch((*path, str(index)), "uniqueItems")
+            seen.add(key)
+
+    if "contains" in rules:
+        # Count the prefix too. A failed bound or precision check must escape
+        # even when earlier elements have already met the minimum.
+        matches = 0
+        for index, item in enumerate(values):
+            try:
+                visit(item, rules["contains"], (*path, str(index)), element_depth)
+            except _SchemaMismatch:
+                continue
+            matches += 1
+        if matches < rules.get("minContains", 1):
+            rule = "minContains" if "minContains" in rules else "contains"
+            raise _SchemaMismatch(path, rule)
+        if "maxContains" in rules and matches > rules["maxContains"]:
+            raise _SchemaMismatch(path, "maxContains")
 
 
 def parse_checked_json(
-    text: str, schema_text: str, parse: Callable[[str], object]
+    text: str,
+    schema_text: str,
+    parse: Callable[[str], object],
+    *,
+    spellings: dict[int, str] | None = None,
 ) -> object:
     """Return the complete document only after it satisfies the schema."""
     _scan_input(text)
     _scan_input(schema_text)
     schema, _ = _parse_document(schema_text, parse, schema=True)
-    references = _check_schema(schema)
+    validation = _Validation(spellings if spellings is not None else {})
+    references = _check_schema(schema, validation)
     document, costs = _parse_document(text, parse, schema=False)
-    _validate(document, schema, references)
+    _validate(document, schema, references, validation)
     _charge_document(*costs)
     return document

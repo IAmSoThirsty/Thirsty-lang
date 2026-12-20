@@ -1,6 +1,6 @@
 # Thirsty-Lang Grammar (Tier 1)
 
-**Edition:** Thirsty-Lang 0.9.24
+**Edition:** Thirsty-Lang 0.9.25
 
 **Scope:** syntax accepted by `utf.thirsty_lang.lexer.Lexer` and
 `utf.thirsty_lang.parser.Parser`
@@ -15,7 +15,7 @@ with this document.
 Several words used by higher tiers are reserved by the Tier 1 lexer. Some also
 have a Tier 1 parse form: `shield` and `detect` wrap a block; `sanitize` and
 `armor` wrap an expression; `morph` declares a callable transform; and `defend`
-records a strategy form. Version 0.9.24 implements the one-use stdout profile
+records a strategy form. Version 0.9.25 implements the one-use stdout profile
 for a governed module containing exactly one top-level `shield` block. See the
 [shield contract](DEFENSIVE_COMPARTMENTS.md) and [governance model](governance_model.md).
 
@@ -403,7 +403,7 @@ fountain_field   = identifier [ ":" type_name ] [ "=" expression ] ;
 ```
 
 Fountain inheritance, mixin lists, and interface lists after the fountain name
-are not supported by the 0.9.24 parser. A constructor is an ordinary method
+are not supported by the 0.9.25 parser. A constructor is an ordinary method
 named `init`, written `glass init(...) { ... }`.
 
 ### 5.3 Error handling and cleanup
@@ -490,7 +490,7 @@ promote, reject, governed, requires, ensures, enum, struct, interface,
 symbol, module, core, strict, pure, and, or, not, true, false, none
 ```
 
-This is the complete 0.9.24 `KEYWORDS` set. Reservation does not mean that each
+This is the complete 0.9.25 `KEYWORDS` set. Reservation does not mean that each
 word starts a Tier 1 parser production. Some tokens exist for higher-tier and
 forward-compatibility work.
 

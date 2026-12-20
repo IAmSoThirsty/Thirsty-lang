@@ -1,6 +1,6 @@
 # Thirsty-Lang Language Specification
 
-**Version:** Thirsty-Lang 0.9.24
+**Version:** Thirsty-Lang 0.9.25
 **Copyright:** 2026 Thirsty's Projects LLC (Apache 2.0)
 
 This is the concise normative family specification. For the integrated
@@ -620,9 +620,14 @@ every known callable alternative. See [choosing a pipeline stage](GENERAL_PURPOS
 collections and known returned callable choices; it does not wrap that type in
 `Task`. Statement operands are still checked. Runtime cascade awaits completion,
 propagates errors and governance restrictions, and evaluates callee/argument
-expressions once even when the callee is noncallable. Explicit/host `Task`
-descriptors remain gradual in call/member/pipe contexts pending a runtime
-task-value contract. No new asynchronous language protocol is introduced.
+expressions once even when the callee is noncallable.
+
+A statically known `Task[T]` handle is opaque, including `Task[Any]`.
+Calling a handle reports `E031`. Member access and assignment report
+`E901`. As a noncallable pipeline stage it preserves the left type for
+`|` and the handle type for `->`. These operations do not consume the
+result. Explicit `Any` retains dynamic checks. See
+[shared task operations](GENERAL_PURPOSE_LANGUAGE.md#shared-task-operations).
 
 ### Governed native call contexts (M3.5)
 
@@ -968,7 +973,7 @@ A version 1 frame starts with `TSGB`, followed by a one-byte version, one-byte
 flags and a two-byte big-endian payload length. The trailer contains CRC32 of
 the header and payload, then SHA-256 of those bytes and the stored CRC32.
 
-The 0.9.24 standard library exposes the single-frame UTF-8 text profile:
+The 0.9.25 standard library exposes the single-frame UTF-8 text profile:
 
 ```thirsty
 import "thirst::tscgb" as frames

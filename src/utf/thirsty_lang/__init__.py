@@ -127,7 +127,7 @@ def main():
 
 
 if _package_version is None:
-    __version__ = "0.9.24"  # fallback
+    __version__ = "0.9.25"  # fallback
 else:
     __version__ = _package_version
 

@@ -1,6 +1,6 @@
 # Governed Value Context
 
-Thirsty-Lang 0.9.24 implements native-value projection and integrity checks at
+Thirsty-Lang 0.9.25 implements native-value projection and integrity checks at
 governed call boundaries. This document explains the original defects, the
 implemented contract and the remaining work on portable identity.
 [M3.5 verification record](operations/M3_VALUE_IDENTITY_VERIFICATION.md)

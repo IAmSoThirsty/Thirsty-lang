@@ -5,6 +5,35 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.25] - 2026-12-15
+
+Development commits 231–240 after 0.9.1, ending at `531e1185b5a825a3ae16ac4114d2e9b4d969ea9f`. Local release tag `pypi-v0.9.25`.
+
+The reference and governed Node hosts now share 33 standard modules. Use
+`thirst::toml` and `thirst::yaml` for bounded configuration data, and
+`thirst::log` and `thirst::test` for governed reporting. Test callbacks
+retain their authority and execution limits. Rebuild governed JavaScript
+artifacts for these modules and renew their signatures.
+
+JSON contracts now support literal choices, positional array checks and
+bounded object work. Task operations preserve opaque handles and pipeline
+result types. Standalone stdout shields retain their signed v1 byte order.
+Denied reports omit their payload from diagnostics. Operator proofs may
+still include policy literals. Assertion errors omit operand values.
+Passing a non-callable to `assert_raises` is now a test error. Boolean
+and numeric values follow the same comparison rules as guest expressions.
+
+- Check JSON schema const and enum values with exact bounded equality (`6929c8c124aa`)
+- Preserve the signed v1 shield byte order for Decimal exports (`1d3e8fcf3034`)
+- Validate JSON array positions, distinct entries and match counts on both hosts (`d319962d1093`)
+- Charge checked JSON object lookups and member scans against the shared work limit (`d7ca294dac6e`)
+- Enforce opaque task operations and preserve pipeline result types (`c97bb05df6ab`)
+- Support bounded TOML configuration on the reference and governed Node hosts (`9394cd7f809d`)
+- Enforce shared YAML budgets and authority on reference and governed Node hosts (`a64f2252380b`)
+- Keep denied log and test messages out of diagnostics without changing policy checks (`f1806d559986`)
+- Govern log records on both hosts with exact write authority and audited output (`0b8168f9c91e`)
+- Run governed test assertions and audited reports on the reference and Node hosts (`531e1185b5a8`)
+
 ## [0.9.24] - 2026-12-15
 
 Development commits 221–230 after 0.9.1, ending at `76a170a8ea344bcab0425ac4af22441d9a0af4ab`. Local release tag `pypi-v0.9.24`.

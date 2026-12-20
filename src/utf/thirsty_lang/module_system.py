@@ -33,6 +33,7 @@ from utf.thirsty_lang import (
     text_tools,
     time_tools,
     timezone_tools,
+    toml_codec,
     url_tools,
 )
 from utf.thirsty_lang.execution import (
@@ -281,7 +282,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
     "thirst::sqlite": frozenset({"query_snapshot"}),
     "thirst::yaml": frozenset({"parse", "dump"}),
     "thirst::tscgb": frozenset({"encode", "decode"}),
-    "thirst::toml": frozenset({"parse", "dump"}),
+    toml_codec.MODULE: frozenset({"parse", "dump"}),
 }
 
 
@@ -577,11 +578,11 @@ def _make_json_module() -> dict:
     def reject_constant(value: str) -> object:
         raise ValueError(f"Invalid JSON constant: {value}")
 
-    def decode(s: str) -> object:
+    def decode(s: str, parse_float: Callable[[str], float] = finite_float) -> object:
         return json.loads(
             s,
             object_pairs_hook=_unique_json_object,
-            parse_float=finite_float,
+            parse_float=parse_float,
             parse_constant=reject_constant,
         )
 
@@ -589,7 +590,18 @@ def _make_json_module() -> dict:
         return parse_json(s, decode)
 
     def parse_checked(s: str, schema: str) -> object:
-        return parse_checked_json(s, schema, decode)
+        # The decoded trees own their floats until validation finishes. Keep
+        # the original tokens local to this call for precise literal comparisons.
+        spellings: dict[int, str] = {}
+
+        def remember(raw: str) -> float:
+            value = finite_float(raw)
+            spellings[id(value)] = raw
+            return value
+
+        return parse_checked_json(
+            s, schema, lambda text: decode(text, remember), spellings=spellings
+        )
 
     def stringify(v: object) -> str:
         return json_output.stringify(v)
@@ -932,22 +944,31 @@ def _make_log_module() -> dict:
 def _make_test_module() -> dict:
     """thirst::test — Testing utilities."""
 
+    def equal(a: object, b: object) -> bool:
+        if a is None or b is None:
+            return a is b
+        if (type(a) is bool) != (type(b) is bool):
+            raise TypeError("Scalar equality cannot mix Bool with another type")
+        return compare_values(a, b, operator.eq)
+
     def assert_eq(a: object, b: object) -> None:
-        if a != b:
-            raise AssertionError(f"AssertionError: {a!r} != {b!r}")
+        if not equal(a, b):
+            raise AssertionError("AssertionError: expected equal values")
 
     def assert_ne(a: object, b: object) -> None:
-        if a == b:
-            raise AssertionError(f"AssertionError: {a!r} == {b!r}")
+        if equal(a, b):
+            raise AssertionError("AssertionError: expected different values")
 
     def assert_true(v: object) -> None:
         if not v:
-            raise AssertionError(f"AssertionError: {v!r} is not truthy")
+            raise AssertionError("AssertionError: expected a truthy value")
 
     def assert_raises(fn: Callable[..., Any], *args, **kwargs) -> None:
         from utf.thirsty_lang.execution import ExecutionError
         from utf.thirsty_lang.interpreter import GovernanceViolation
 
+        if not callable(fn):
+            raise TypeError("assert_raises expects a callable")
         try:
             fn(*args, **kwargs)
         except (GovernanceViolation, ExecutionError):
@@ -956,10 +977,7 @@ def _make_test_module() -> dict:
             return
         raise AssertionError("Expected exception but none raised")
 
-    describe_results = {}
-
     def describe(name: str, *, _emit: Callable[[str], None] | None = None) -> None:
-        describe_results["current"] = name
         (_emit or print)(f"\n  {name}")
 
     def it(name: str, *, _emit: Callable[[str], None] | None = None) -> None:
@@ -1780,7 +1798,7 @@ def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict:
     return result
 
 
-def _make_yaml_module() -> dict:
+def _decode_yaml(s: str) -> object:
     """A strict YAML 1.2 subset: JSON or a flat scalar mapping.
 
     Nested block YAML, tags, anchors, aliases, folded strings, and ambiguous
@@ -1819,47 +1837,45 @@ def _make_yaml_module() -> dict:
     def reject_constant(value: str) -> object:
         raise ValueError(f"Unsupported YAML constant: {value}")
 
+    def mapping(pairs: list[tuple[str, Any]]) -> dict:
+        # Configuration keys can contain private labels. Keep them out of diagnostics.
+        try:
+            return _unique_json_object(pairs)
+        except ValueError:
+            raise ValueError("Invalid YAML mapping") from None
+
+    stripped = s.strip()
+    if stripped and (
+        stripped[0] in '{["-0123456789' or stripped in ("true", "false", "null")
+    ):
+        return json.loads(
+            stripped,
+            object_pairs_hook=mapping,
+            parse_constant=reject_constant,
+            parse_float=finite_float,
+        )
+    result: dict[str, Any] = {}
+    for line in s.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        if line[0].isspace() or ": " not in line:
+            raise ValueError("Only flat YAML scalar mappings or JSON are supported")
+        key, value = line.split(": ", 1)
+        if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*", key):
+            raise ValueError("Unsupported YAML key; use JSON for complex keys")
+        if key in result:
+            raise ValueError("Duplicate YAML key")
+        check_dictionary_entry(result, key)
+        result[key] = scalar(value.strip())
+    return result
+
+
+def _make_yaml_module() -> dict:
     def parse(s: str) -> object:
-        stripped = s.strip()
-        if stripped and (
-            stripped[0] in '{["-0123456789' or stripped in ("true", "false", "null")
-        ):
-            return json.loads(
-                stripped,
-                object_pairs_hook=_unique_json_object,
-                parse_constant=reject_constant,
-                parse_float=finite_float,
-            )
-        result: dict[str, Any] = {}
-        for line in s.splitlines():
-            if not line.strip() or line.lstrip().startswith("#"):
-                continue
-            if line[0].isspace() or ": " not in line:
-                raise ValueError("Only flat YAML scalar mappings or JSON are supported")
-            key, value = line.split(": ", 1)
-            if not re.fullmatch(r"[A-Za-z_][A-Za-z_0-9-]*", key):
-                raise ValueError("Unsupported YAML key; use JSON for complex keys")
-            if key in result:
-                raise ValueError(f"Duplicate key: {key}")
-            check_dictionary_entry(result, key)
-            result[key] = scalar(value.strip())
-        return result
+        return parse_json(s, _decode_yaml)
 
     def dump(v: object) -> str:
-        def validate(value: object) -> None:
-            if isinstance(value, dict):
-                if any(not isinstance(key, str) for key in value):
-                    raise TypeError("YAML JSON subset requires string mapping keys")
-                for item in value.values():
-                    validate(item)
-            elif isinstance(value, list):
-                for item in value:
-                    validate(item)
-            elif value is not None and type(value) not in (str, int, float, bool):
-                raise TypeError("Unsupported YAML value")
-
-        validate(v)
-        return json.dumps(v, ensure_ascii=False, allow_nan=False)
+        return json_output.stringify_yaml(v)
 
     return {"parse": parse, "dump": dump}
 
@@ -1942,27 +1958,8 @@ def _make_tscgb_module() -> dict:
 
 
 def _make_toml_module() -> dict:
-    """thirst::toml — Standard TOML parsing and strict serialization."""
-    import tomllib
-
-    def parse(s: str, *, parse_float: Callable[[str], Any] = float) -> dict:
-        result = tomllib.loads(s, parse_float=parse_float)
-        # Visit nested tables and arrays without copying the decoded tree.
-        pending: list[Iterator[object]] = [iter((result,))]
-        while pending:
-            try:
-                value = next(pending[-1])
-            except StopIteration:
-                pending.pop()
-                continue
-            if type(value) is dict:
-                check_dictionary_size(value)
-                pending.append(iter(value.values()))
-            elif type(value) is list:
-                pending.append(iter(value))
-        return result
-
-    return {"parse": parse, "dump": dump_toml}
+    """The guest codec is bounded separately from trusted package manifests."""
+    return {"parse": toml_codec.parse, "dump": toml_codec.dump}
 
 
 # ============================================================
@@ -2010,7 +2007,7 @@ STDLIB_MODULES = {
     "thirst::net": _make_net_module,
     "thirst::sqlite": _make_sqlite_module,
     "thirst::yaml": _make_yaml_module,
-    "thirst::toml": _make_toml_module,
+    toml_codec.MODULE: _make_toml_module,
     "thirst::tscgb": _make_tscgb_module,
 }
 

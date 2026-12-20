@@ -42,6 +42,10 @@ EXPORTS = {
     "iter": "unfold take map filter",
     "json": "parse parse_checked stringify get set",
     "csv": "parse stringify",
+    "toml": "parse dump",
+    "yaml": "parse dump",
+    "log": "info warn error debug",
+    "test": "assert_eq assert_ne assert_true assert_raises describe it",
     "crypto": (
         "sha256 hmac hmac_sha256 verify_hmac sign ed25519_sign public_key verify "
         "ed25519_verify random_bytes uuid4"
@@ -59,14 +63,10 @@ EXPORTS = {
 REFERENCE_MODULES = {
     "http": "get post put delete",
     "process": "run exit args pid",
-    "test": "assert_eq assert_ne assert_true assert_raises describe it",
-    "log": "info warn error debug",
     "net": (
         "tcp_connect tcp_listen tcp_accept tcp_send tcp_receive udp_send "
         "udp_bind udp_receive close"
     ),
-    "yaml": "parse dump",
-    "toml": "parse dump",
 }
 REFERENCE_MEMBERS = {
     "time": {"sleep"},

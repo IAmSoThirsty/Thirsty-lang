@@ -64,7 +64,7 @@ sys.path.insert(0, str(Path.cwd()))
 import utf.thirsty_lang as tl
 from utf.tarl.lsp import PACKAGE_VERSION
 assert Path(tl.__file__).is_relative_to(Path.cwd())
-assert tl.__version__ == "0.9.24"
+assert tl.__version__ == "0.9.25"
 assert PACKAGE_VERSION == tl.__version__
 """,
         ],

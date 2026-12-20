@@ -1,6 +1,6 @@
 # Execution control and lexical scope
 
-Thirsty-Lang 0.9.24 gives each reference interpreter finite cooperative
+Thirsty-Lang 0.9.25 gives each reference interpreter finite cooperative
 execution limits, ownership of its active state, shared import scheduling and
 explicit teardown. Native callables resolve lexical names in their defining
 scope. Process isolation and the broader M4 portable-execution requirements

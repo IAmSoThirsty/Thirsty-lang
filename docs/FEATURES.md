@@ -1,6 +1,6 @@
 # Thirsty-Lang — Feature Reference
 
-> Feature reference for Thirsty-Lang 0.9.24. See
+> Feature reference for Thirsty-Lang 0.9.25. See
 > [STATUS.md](STATUS.md) for the authoritative capability-to-test map and
 > [THREAT_MODEL.md](THREAT_MODEL.md) for security acceptance status. The
 > [canonical Thirsty-Lang UTF 101 manual](THIRSTY_LANG_UTF_101.md) is the integrated

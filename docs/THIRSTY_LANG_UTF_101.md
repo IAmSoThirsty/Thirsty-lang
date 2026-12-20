@@ -1,6 +1,6 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.24**
+- **Canonical bridge manual for Thirsty-Lang 0.9.25**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.24 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.25 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.24 wheel configuration packages these namespaces:
+The 0.9.25 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.24 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in the source archive and wheel.
+The [0.9.25 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in the source archive and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.24 Python package build and are not part of its
+are not included in the 0.9.25 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Place the 0.9.24 wheel in your working directory and create an isolated environment.
+Place the 0.9.25 wheel in your working directory and create an isolated environment.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.24-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.25-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.24-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.25-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -759,9 +759,10 @@ actual result type, including known returned callbacks and nested collections,
 instead of wrapping it in `Task[T]`. Invalid dynamic callees reject after the
 callee and argument expressions evaluate once; they are not evaluated again on
 the error path. Errors and caller/definer governance restrictions still
-propagate. Explicit/host `Task` descriptors remain gradual where a runtime
-task-value contract is not defined. No new async protocol or scheduler guarantee
-is supplied by the M3.5 correction. The reference host's M4.1 execution layer
+propagate. DNS and HTTPS return opaque handles. A known `Task[Any]` is
+still a task, so the checker rejects direct calls and field access. Use
+[shared task operations](GENERAL_PURPOSE_LANGUAGE.md#shared-task-operations)
+to join or cancel it. The reference host's M4.1 execution layer
 transfers ownership to a worker for the first cascade and runs nested
 cascades on that worker. Governed Node completes the same call on its
 current execution stack. Both hosts share the caller's finite limits across
@@ -861,19 +862,20 @@ import "thirst::fs" as fs
 ```
 
 The reference host registers 36 standard modules. Governed Node shares
-29 of them. These names use the `thirst::` prefix shown above.
+33 of them. These names use the `thirst::` prefix shown above.
 
 | Shared modules | Names |
 |---|---|
 | Collections and iteration | `collections`, `iter`, `range`, `reservoir` |
 | Numbers and time | `decimal`, `statistics`, `time`, `timezone` |
-| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `tscgb` |
+| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `toml`, `yaml`, `tscgb` |
+| Logging and tests | `log`, `test` |
 | Files and host data | `fs`, `file_chunks`, `file_lines`, `path`, `env`, `sqlite` |
 | Networking and tasks | `url`, `dns`, `async_dns`, `https`, `async_https`, `https_stream`, `tasks` |
 | Cryptography | `crypto` |
 
-The reference host also provides `http`, `process`, `log`, `test`, `net`,
-`yaml` and `toml`. Four shared modules have smaller Node dictionaries.
+The reference host also provides `http`, `process` and `net`.
+Four shared modules have smaller Node dictionaries.
 Node omits `time.sleep`, `fs.write_file`, `env.set`, `env.all` and the live
 SQLite calls `connect`, `query`, `execute` and `close`. Both hosts expose
 `sqlite.query_snapshot` and the two atomic file writers.
@@ -901,6 +903,60 @@ Both hosts provide the global functions `length`, `contains`, `split`,
 registry also includes `flood`, `condense` and `evaporate`. It reserves
 `strain`, `transmute` and `distill` as unsupported built-in calls.
 
+### Edit a TOML configuration
+
+Both hosts can read and write configuration tables in memory. Importing
+the module grants no file access. Allow the import and standard output to
+run this example.
+
+```thirsty
+import "thirst::toml" as config
+drink settings = config.parse("port = 8080")
+settings["port"] = 8081
+pour config.dump(settings)
+```
+
+The result is `port = 8081`. Parsing uses six sequence units and writing
+the text uses eleven. Both operations share the run's allowance. A duplicate
+key raises a recoverable error. An exhausted allowance stops execution.
+Use quoted strings for dates you intend to send to a JSON consumer.
+
+### Edit a YAML configuration
+
+Import `thirst::yaml` and allow standard output to run this example on
+either host. The module accepts flat scalar mappings and JSON documents.
+
+```thirsty
+import "thirst::yaml" as y
+drink settings = y.parse("workers: 3")
+settings["workers"] = 4
+pour y.dump(settings)
+```
+
+The program prints `{"workers": 4}`. Parsing takes nine sequence units and
+dumping the result takes 14. Use JSON syntax for nested lists and mappings.
+The output preserves Unicode text. File access requires its own permission.
+See the [portable YAML subset](GENERAL_PURPOSE_LANGUAGE.md#portable-yaml-subset)
+for accepted values, size limits and failure handling.
+
+### Check a versioned JSON record
+
+After an authorized `thirst::json` import, `parse_checked` can pin a version
+with `{"type":"integer","const":2}` and restrict units with
+`{"enum":["ms","s"]}`. Mark both fields as required. A mismatch returns
+no record and spends no result units. See the
+[versioned record example](GENERAL_PURPOSE_LANGUAGE.md#pin-a-record-version-and-its-unit)
+for validation costs, number precision and nested values.
+
+### Validate a batch before processing it
+
+For an array such as `[2,"build","review"]`, use `prefixItems` for the
+version and `items` for the remaining step names. Set `minItems` to
+require the header. Set `uniqueItems` to true to reject duplicates.
+Use `contains` with `minContains` and `maxContains` to count matching
+entries across the whole array. The [ordered batch example](GENERAL_PURPOSE_LANGUAGE.md#validate-an-ordered-batch)
+checks the data on both hosts. Effects still require policy approval.
+
 ### 8.2 Sensitive capability map
 
 The reference host classifies 61 functions in
@@ -926,6 +982,11 @@ applicable action and target.
 | `thirst::log` | `info`, `warn`, `error`, `debug` as `write` |
 | `thirst::test` | `describe`, `it` as `write` |
 | `thirst::sqlite` | `connect`, `execute`, `close` as `write`; `query` as `read` |
+
+Both hosts check the full message when authorizing a log or test report.
+A denial names the method and omits the message.
+The original decision proof can contain the matched policy condition.
+See [private output diagnostics](GENERAL_PURPOSE_LANGUAGE.md#private-output-diagnostics).
 
 Other classified exports have no ambient host capability. For example,
 `tasks.cancel` retires an existing task without reading its result.
@@ -954,9 +1015,35 @@ to the entry directory. Look for a location such as
 when you also need the reference host traceback. Terminal governance
 denials and execution stops use their existing diagnostics.
 
+### Write a governed log message
+
+```thirsty
+import "thirst::log" as log
+log.info("ready")
+```
+
+Both hosts print `[INFO] ready` followed by a newline when policy permits
+the `thirst::log` import and the write to `thirst::log.info:ready`.
+That line uses 13 bytes of the stdout budget. The other methods are
+`warn`, `error` and `debug`. Each method returns `none` on success.
+
+### Run a test on both hosts
+
+```thirsty
+import "thirst::test" as checks
+checks.assert_eq(2 + 3, 5)
+checks.it("ready")
+```
+
+Permit the import of `thirst::test` and the write to `thirst::test.it:ready`.
+The assertion succeeds silently. The final call prints a check mark and
+the word `ready`. Change the expected value to `6` to see a failure before
+the report. See [governed tests](GENERAL_PURPOSE_LANGUAGE.md#governed-tests)
+for callback checks and the complete policy.
+
 ## 9. All seven installed CLIs
 
-The following is the 0.9.24 command family. Use each command's `--help` for
+The following is the 0.9.25 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -2091,7 +2178,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.24-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.25-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -2132,12 +2219,12 @@ those requirements, and file execution bypasses the global module cache.
 ### Docker behavior does not match the published package
 
 Verify the exact versioned GHCR image and digest. Do not use the stale Docker
-Hub 0.8.1 image as evidence for 0.9.24. Verify publication of the requested image
+Hub 0.8.1 image as evidence for 0.9.25. Verify publication of the requested image
 separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.24 |
+| Term | Meaning in Thirsty-Lang 0.9.25 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -2253,7 +2340,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.24 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.25 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

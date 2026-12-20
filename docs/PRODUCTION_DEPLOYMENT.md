@@ -1,6 +1,6 @@
 # Production Deployment Requirement
 
-**Applies to:** Thirsty-Lang 0.9.24 · **Audience:** operators embedding the
+**Applies to:** Thirsty-Lang 0.9.25 · **Audience:** operators embedding the
 governed runtime to authorize real-world, high-risk actions.
 
 Canonical end-to-end reference: [THIRSTY_LANG_UTF_101.md](THIRSTY_LANG_UTF_101.md).

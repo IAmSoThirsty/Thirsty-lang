@@ -2191,10 +2191,14 @@ class Checker:
                 )
         elif isinstance(stmt.target, MemberAccess):
             object_type = self._check_expr(stmt.target.obj)
-            expected_types = [
-                self._check_member_type(item, stmt.target, assignment=True)
-                for item in _alternatives(object_type)
-            ]
+            expected_types = []
+            for item in _alternatives(object_type):
+                prior = len(self.errors)
+                member = self._check_member_type(item, stmt.target, assignment=True)
+                # Only a resolved field imposes a value type. Error is also a
+                # real guest type, so distinguish it by the lookup diagnostic.
+                if len(self.errors) == prior:
+                    expected_types.append(member)
             if instructions is not None:
                 destination = MemberDestination(
                     stmt.target.obj, object_type, stmt.target.member
@@ -2914,9 +2918,7 @@ class Checker:
                 result = self._check_call_signature(
                     stage, [expr.left], [value_type], expr, expr.right
                 )
-            elif isinstance(stage, TaskType) or (
-                return_input and isinstance(stage, AnyType)
-            ):
+            elif return_input and isinstance(stage, AnyType):
                 result = AnyType()
             else:
                 result = value_type if return_input else stage
@@ -2951,7 +2953,7 @@ class Checker:
             if callee_type.signature is None:
                 return callee_type.instance_type
             signatures = (callee_type.signature,)
-        elif isinstance(callee_type, (AnyType, TaskType)):
+        elif isinstance(callee_type, AnyType):
             return AnyType()
         elif isinstance(callee_type, ErrorType):
             return callee_type
@@ -3037,7 +3039,7 @@ class Checker:
         result_ok: bool | None = None,
     ) -> Type:
         """Member access respects constructor/instance identity through choices."""
-        if isinstance(object_type, (AnyType, TaskType, FountainType)):
+        if isinstance(object_type, (AnyType, FountainType)):
             return AnyType()
         if isinstance(object_type, ModuleType):
             member_type = object_type.exports.get(expr.member)

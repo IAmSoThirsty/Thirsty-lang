@@ -24,9 +24,12 @@ from utf.thirsty_lang import (
     js_dns,
     js_https,
     js_https_stream,
+    js_log,
     js_tasks,
     js_timezone,
+    js_toml,
     js_url,
+    js_yaml,
 )
 from utf.thirsty_lang.execution import (
     FILE_INPUT_LIMIT_ERROR,
@@ -588,6 +591,10 @@ def host_prelude(
     pure: bool = False,
     strict: bool = False,
     csv: bool = False,
+    toml: bool = False,
+    yaml: bool = False,
+    logging: bool = False,
+    testing: bool = False,
     crypto: bool = False,
     graphemes: bool = False,
     casing: bool = False,
@@ -664,6 +671,18 @@ def host_prelude(
             (_TYPE_TEST_RUNTIME if type_tests or fountain_type_tests else "")
             + (_FOUNTAIN_TYPE_TEST_RUNTIME if fountain_type_tests else ""),
         )
+        .replace(
+            "/*__LOG_INITIAL__*/",
+            ("fields.log === undefined && " if logging else "")
+            + ("fields.report === undefined && " if testing else ""),
+        )
+        .replace("/*__YAML_REPLY__*/", js_yaml.REPLY_OPS if yaml else "")
+        .replace("/*__YAML_TYPES__*/", js_yaml.REPLY_TYPES if yaml else "")
+        .replace("/*__TOML_DISPLAY__*/", js_toml.DISPLAY if toml else "")
+        .replace("/*__TOML_NESTED__*/", js_toml.NESTED if toml else "")
+        .replace("/*__TOML_EQUALITY__*/", js_toml.EQUALITY if toml else "")
+        .replace("/*__TOML_REPLY__*/", js_toml.REPLY_OPS if toml else "")
+        .replace("/*__TOML_TYPES__*/", js_toml.REPLY_TYPES if toml else "")
         .replace("/*__FOUNTAIN_DISPLAY__*/", FOUNTAIN_DISPLAY if fountains else "")
         .replace("/*__FOUNTAIN_EQUALITY__*/", FOUNTAIN_EQUALITY if fountains else "")
         .replace(
@@ -824,9 +843,10 @@ def host_prelude(
             "/*__UNFOLD_REFINEMENT__*/", UNFOLD_REFINEMENT if typed_unfolds else ""
         )
         + f"\n__pure = {json.dumps(pure)}; __strict = {json.dumps(strict)};\n"
-        + NODE_STDLIB.replace(
-            "/*__FOUNTAIN_MEMBER__*/", FOUNTAIN_MEMBER if fountains else ""
-        ).replace(
+        + NODE_STDLIB.replace("/*__YAML_ARG__*/", ", yaml = false" if yaml else "")
+        .replace("/*__YAML_TUPLE__*/", js_yaml.TUPLE_CHECK if yaml else "")
+        .replace("/*__FOUNTAIN_MEMBER__*/", FOUNTAIN_MEMBER if fountains else "")
+        .replace(
             "/*__SOURCE_MEMBER_READ__*/",
             (
                 "  const exports = __sourceExports.get(value);\n"
@@ -838,6 +858,10 @@ def host_prelude(
         + (FILE_CHUNK_RUNTIME if file_chunks else "")
         + (FILE_LINES_RUNTIME if file_lines else "")
         + (CSV_RUNTIME if csv else "")
+        + (js_toml.RUNTIME if toml else "")
+        + (js_log.RUNTIME if logging else "")
+        + (js_log.TEST_RUNTIME if testing else "")
+        + (js_yaml.RUNTIME if yaml else "")
         + (GRAPHEME_RUNTIME if graphemes else "")
         + (js_casing.RUNTIME if casing else "")
         + (js_timezone.RUNTIME if timezones else "")
@@ -1249,7 +1273,7 @@ function __broker(op, fields = {}) {
 /*__GENERATOR_REQUIRE_LIVE__*/  if (!__python || !__authority || !__authority.trim()) {
     __failTerminal('Governance denied: launch with thirsty run-js and a host authority', 2);
   }
-  if (op === 'check-write' && __stdoutBytesLeft === 0n) __stop('stdout byte limit exceeded');
+  if (op === 'check-write' && /*__LOG_INITIAL__*/__stdoutBytesLeft === 0n) __stop('stdout byte limit exceeded');
   if (op === 'write') {
     const size = BigInt(Buffer.byteLength(fields.text, 'utf8')) + 1n;
     if (size > __stdoutBytesLeft) __stop('stdout byte limit exceeded');
@@ -1261,7 +1285,7 @@ function __broker(op, fields = {}) {
     request.effects = Array.from(__effectBound, effect => JSON.parse(effect));
   }
   const input = Buffer.from(JSON.stringify(request), 'utf8');
-  const reply = /*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__TASK_READY_REPLY__*//*__HTTPS_REPLY__*//*__HTTPS_STREAM_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
+  const reply = /*__YAML_REPLY__*//*__TOML_REPLY__*//*__CSV_REPLY__*//*__CRYPTO_REPLY__*//*__SQLITE_REPLY__*//*__GRAPHEME_REPLY__*//*__CASING_REPLY__*//*__TIMEZONE_REPLY__*//*__URL_REPLY__*//*__DNS_REPLY__*//*__ASYNC_DNS_REPLY__*//*__ASYNC_HTTPS_REPLY__*//*__TASK_READY_REPLY__*//*__HTTPS_REPLY__*//*__HTTPS_STREAM_REPLY__*/op === 'json-parse' || op === 'json-parse-checked' ||
     op === 'json-stringify' || op === 'read-file' || op === 'read-bytes' ||
     /*__CHUNK_REPLY__*//*__LINE_REPLY__*/op === 'read-env' || op === 'file-exists' || op === 'list-directory' ||
     op === 'write-file' || op === 'write-bytes' || op === 'make-directory' ||
@@ -1305,7 +1329,7 @@ function __brokerResult(op, reply, result) {
         if (value !== true) throw new Error('Invalid governed call reply');
         return value;
       }
-/*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__TASK_READY_TYPES__*//*__HTTPS_TYPES__*//*__HTTPS_STREAM_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
+/*__YAML_TYPES__*//*__TOML_TYPES__*//*__CSV_PARSE_REPLY__*//*__CRYPTO_COMPUTE_REPLY__*//*__SQLITE_ROWS_REPLY__*//*__GRAPHEME_TYPES__*//*__CASING_TYPES__*//*__TIMEZONE_TYPES__*//*__URL_TYPES__*//*__DNS_TYPES__*//*__ASYNC_DNS_TYPES__*//*__ASYNC_HTTPS_TYPES__*//*__TASK_READY_TYPES__*//*__HTTPS_TYPES__*//*__HTTPS_STREAM_TYPES__*/      if (op === 'json-parse' || op === 'json-parse-checked') return __decodeJson(value);
       if (op === 'file-exists' || op === 'make-directory' || op === 'remove-entry'/*__LINE_CHECK__*/) {
         if (typeof value !== 'boolean') throw new Error('Expected a boolean reply');
         return value;
@@ -1491,7 +1515,7 @@ function __setMember(value, target, name, loc) {
   return value;
 }
 function __displayNominal(value, nominal, active) {
-/*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__TASK_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
+/*__TOML_DISPLAY__*//*__FOUNTAIN_DISPLAY__*//*__INTERFACE_DISPLAY__*//*__UNFOLD_DISPLAY__*//*__TASK_DISPLAY__*/  if (!nominal.record) return nominal.name + '.' + nominal.variant;
   if (active.has(value)) return nominal.name + '(...)';
   active.add(value);
   const parts = [];
@@ -1506,7 +1530,7 @@ function __displayNominal(value, nominal, active) {
 function __equalNominal(left, right) {
   if (!left || !right || left.tag !== right.tag) return false;
   if (left === right) return true;
-/*__FOUNTAIN_EQUALITY__*//*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
+/*__TOML_EQUALITY__*//*__FOUNTAIN_EQUALITY__*//*__INTERFACE_EQUALITY__*//*__PAYLOAD_ENUM_EQUALITY__*/  if (!left.record || !right.record) return false;
   for (const [name, value] of left.record) {
     __step('struct equality');
     const other = right.record.get(name);
@@ -1671,7 +1695,7 @@ function __stdoutText(root) {
     const nominal = __nominalValues.get(value);
     const immutable = __immutableSequences.get(value);
     const result = __resultValues.get(value);
-    if (immutable?.kind === 'bytes') {
+/*__TOML_NESTED__*/    if (immutable?.kind === 'bytes') {
       check(immutable.items.length + 3);
       emit('b');
       __quotedSequence(immutable.items, true, emit);

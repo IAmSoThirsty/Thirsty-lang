@@ -1,6 +1,6 @@
 # General Purpose Language
 
-Thirsty-Lang 0.9.24, 15 December 2026. This reference describes the language
+Thirsty-Lang 0.9.25, 15 December 2026. This reference describes the language
 contracts shared by the checker and interpreter, the installed workloads and
 the subset available on the governed Node host. The reference runtime enforces
 typed mutable aliases and cooperative execution limits. Both hosts provide
@@ -178,19 +178,38 @@ drink item = new Record("report", Status.Pending)
 item.status = Status.Complete
 ```
 
-Enum values retain their enum identity. Struct construction checks arity and
-field types; later field writes are checked too. These are nominal runtime
-types. Struct validation occurs at construction and field replacement; mutation
-through an alias to a nested container can still escape those checks.
-Nested collection annotations such as `Dict[String, Reservoir[Int]]`
-are parsed and literal elements are checked, including function arguments and
-returns. Interface constructors create read-only method
+Enum and struct values retain their declaration identity. The runtime
+checks struct arity and field types at construction and validates later
+field writes. Nested collection annotations apply to function arguments
+and returns too. Interface constructors create read-only method
 implementations. Structural conformance and polymorphic generic functions remain
 planned.
 
 Ordinary `and`/`or` short-circuit and return the selected operand. TARL retains
 its stricter eager validation rules for policy expressions. An uncaught language
 `throw` is an error with a failing CLI exit; handled `spillage` remains usable.
+
+### Nested values in a struct field
+
+The reference and governed Node hosts keep the element contract on a shared
+reservoir when a struct accepts it, including through field replacement.
+The existing `Any` alias still points to the same reservoir. In this program
+the Boolean write fails before mutation. The integer write succeeds and is
+visible through the field. With permission to write stdout the program prints
+`rejected` followed by `2`.
+
+~~~thirsty
+struct Record { data: Dict[String, Reservoir[Int]] }
+drink shared: Any = [1]
+drink other: Any = {"items": shared}
+drink row = new Record(other)
+spillage { push(shared, false) } error { pour "rejected" }
+push(shared, 2)
+pour row.data["items"][1]
+~~~
+
+This guarantee covers supported guest writes. A host that changes its own
+Python list directly operates outside the interpreter's write checks.
 
 ## Indexing and slicing: M3.1
 
@@ -680,12 +699,20 @@ The type of `cascade expression` is now the expression's awaited result. For
 example, cascading a known `Int`-returning function yields `Int`; a known
 returned callable retains its signature for later calls and pipes. Nested
 collections, assignments, and return checks use that result directly. Declaring
-such an `Int` result as `Task[Int]` is a mismatch. Explicit/host `Task`
-descriptors remain gradual until a runtime task-value contract exists. The
-runtime still awaits work and preserves errors and governance restrictions;
-this adds no async syntax or scheduler guarantees. A noncallable cascade call
-now rejects after evaluating its callee and arguments once, without repeating
-their effects.
+such an `Int` result as `Task[Int]` is a mismatch. Cascade propagates
+errors and governance restrictions. A dynamic call to a noncallable value
+fails after evaluating its callee and arguments once.
+
+DNS and HTTPS return opaque task handles. The checker rejects calling
+a known task with `E031` and reading or assigning one of its members
+with `E901`. This includes `Task[Any]`, which leaves the result type open
+while still requiring a task. Use [shared task operations](#shared-task-operations)
+to observe or join a handle under the applicable authority.
+
+For a task on the right of a pipeline, `7 | pending` keeps the integer
+and `7 -> pending` selects the same task. Both expressions evaluate both
+operands. Neither joins or consumes the task. An explicit `Any` binding
+can defer a check until execution.
 
 ### Governed native values and live snapshots
 
@@ -2778,9 +2805,9 @@ application record boundaries.
 - JSON parsing rejects duplicate object keys and non-finite numbers; JSON output
   requires string object keys and finite numbers. TOML parsing uses `tomllib`;
   the validated serializer rejects unsupported values such as null.
-- YAML supports an explicit YAML 1.2 subset: JSON documents or flat scalar
-  mappings. Nested YAML, anchors, tags, and ambiguous plain scalars fail rather
-  than silently changing meaning. YAML output is JSON, a compatible subset.
+- The [portable YAML subset](#portable-yaml-subset) accepts JSON documents
+  and flat scalar mappings. It emits Unicode JSON and applies the same
+  execution limits on both hosts.
 - SQLite `query(handle, sql[, params])` is read-only under a deny-by-default
   authorizer. `execute(handle, sql[, params])` is a separate write action.
   Neither permits ATTACH/DETACH or extension loading; query also denies PRAGMAs
@@ -3090,22 +3117,105 @@ pour json.get(input, "count")
 ~~~
 
 Use a Boolean schema, a typed object, or an object with at least one
-composition or reference keyword. `type` accepts a single name or a list of
+literal, composition or reference keyword. `type` accepts a single name or a list of
 distinct alternatives. Structural keywords apply to the declared types.
 
 | Type | Supported keywords |
 |---|---|
 | `object` | `properties`, `required`, `additionalProperties`, `minProperties`, `maxProperties` |
-| `array` | `items`, `minItems`, `maxItems` |
+| `array` | `prefixItems`, `items`, `minItems`, `maxItems`, `uniqueItems`, `contains`, `minContains`, `maxContains` |
 | `string` | `minLength`, `maxLength` |
 | `integer`, `number` | `minimum`, `maximum` |
 | `boolean`, `null` | `type` only |
 
 An omitted `additionalProperties` accepts extra fields. Use `false` to close a
-record, or supply a schema to check each extra value. An omitted `items` accepts
-any array elements. Length counts Unicode scalars. An `integer` is a JSON token
+record, or supply a schema to check each extra value. An omitted `items` leaves the array tail
+unconstrained by an element schema. Length counts Unicode scalars. An `integer` is a JSON token
 decoded into Thirsty-Lang `Int`, so `1` is accepted and `1.0` is decoded as a
 floating-point number. `number` accepts both representations.
+
+#### Pin a record version and its unit
+
+Use `const` for an exact value and `enum` for a finite set of accepted values.
+The following program accepts only version 2 records in milliseconds or seconds.
+It prints `ms`. Give the program permission to import `thirst::json` and write
+to stdout.
+
+~~~thirsty
+import "thirst::json" as json
+drink schema = '{
+  "type":"object",
+  "required":["version","unit"],
+  "properties":{
+    "version":{"type":"integer","const":2},
+    "unit":{"enum":["ms","s"]}
+  },
+  "additionalProperties":false
+}'
+drink record = json.parse_checked('{"version":2,"unit":"ms"}', schema)
+pour json.get(record, "unit")
+~~~
+
+The two keywords also work without a `type`. If the schema gives several
+constraints, all must pass. An enum must be a nonempty array of distinct JSON
+values. Objects match by key and value regardless of key order. Arrays match
+in order. Keys and strings compare by Unicode scalar sequence. A literal
+object is data even if one of its keys is `$ref`.
+
+Boolean values never match numbers. Numerically equal forms such as `1` and
+`1.0` match the same literal, so an enum containing both is invalid.
+Use `"type":"integer"` for a version that must use an integer token.
+Literal comparisons reject a fractional or exponent token if its decimal
+value changes when decoded and printed as the shortest round-trip float.
+This includes a nonzero value that underflows to zero. Use a JSON string
+for identifiers or exact decimals outside that range. Plain parsing and
+schemas without literal comparisons retain their existing decoding rules.
+
+#### Validate an ordered batch
+
+Use the first entry for a format version and the rest for step names. This
+program prints `accepted` for a version 2 batch that includes a review. As
+in the record example, the policy must allow the import and stdout write.
+
+~~~thirsty
+import "thirst::json" as json
+drink schema = '{
+  "type":"array",
+  "minItems":2,
+  "prefixItems":[{"const":2}],
+  "items":{"enum":["build","review","deliver"]},
+  "uniqueItems":true,
+  "contains":{"const":"review"},
+  "minContains":1,
+  "maxContains":1
+}'
+drink batch = json.parse_checked('[2,"build","review"]', schema)
+pour "accepted"
+~~~
+
+Each schema in `prefixItems` checks the corresponding position if present.
+Use a nonempty list of schemas. Require positions with `minItems`. The
+`items` schema applies to the remaining entries, so `"items":false`
+closes the tail. The header and tail both participate in the other checks.
+
+* `uniqueItems` accepts a Boolean. When true, every entry must be distinct
+  using the JSON literal equality and precision rules above. The error
+  points to the first repeated position without printing the value.
+* `contains` checks every entry against one schema. It counts matches at
+  any position. The minimum defaults to one and the maximum is unbounded.
+  Use `"minContains":0,"maxContains":0` to forbid any match.
+* In this checked subset, count bounds require an adjacent `contains` and
+  nonnegative integer tokens. An inverted range is a schema error. Declare
+  the array type explicitly, either alone or in a type list.
+
+The work budget includes each prefix, tail and membership schema visit.
+Checking uniqueness charges for each entry and its nested values using the
+same rates as a literal comparison. Only a schema mismatch counts as a
+nonmatch. Precision and work errors abort the parse. The entire batch
+must pass before the program receives it. Checking a step name gives
+the caller no authority to perform that step.
+
+#### Local definitions and composition
 
 Put reusable schemas in the root `$defs` object. Use `"$ref":"#/$defs/name"`
 to apply a definition, alongside any constraints at the same location.
@@ -3131,9 +3241,17 @@ three Unicode scalars.
 ~~~
 
 All definitions and branches are checked even if a document would not reach
-them. The validator rejects unknown keywords. Evaluation allows 200,000 schema
-visits and 192 levels of descent through data and schemas. A resource-limit
-failure aborts validation, including inside `anyOf`, `oneOf` or `not`.
+them. The validator rejects unknown keywords. Validation allows 200,000 work units and
+192 levels of descent through data and schemas. Each schema visit and each
+literal value or object key inspected costs one unit. Each `required` lookup
+and each member inspected for `properties` or `additionalProperties`
+counts separately, including on repeated visits through a reference.
+The validator skips the member scan when no field has a schema and extra
+fields are unrestricted. Strings, field names and numeric tokens cost an
+additional unit per full 256 characters. The validator charges schema
+constants and enum entries once, then charges the document value each time
+it reaches a literal test. A resource-limit failure aborts validation,
+including inside `anyOf`, `oneOf` or `not`.
 
 A schema is limited to 64 KiB, depth 32 and 4,096 value nodes. A document is
 limited to 1 MiB, depth 64 and 100,000 value nodes. Both reject duplicate
@@ -3170,6 +3288,92 @@ as well as schema-checked documents. Text is limited to 1 MiB, with
 4,300 decimal digits per integer. Invalid Unicode scalars are rejected.
 These bounds also apply to reference programs that previously used larger
 values. The HTTP module uses the same encoder for JSON request bodies.
+
+### Portable YAML subset
+
+Both hosts accept JSON documents and flat YAML mappings with one scalar per
+line. Use JSON syntax for nested data. Importing `thirst::yaml` allows
+in-memory conversion. The policy must separately allow printing, reading
+from a file or writing a replacement.
+
+~~~thirsty
+import "thirst::yaml" as y
+drink settings = y.parse("workers: 3")
+settings["workers"] = 4
+pour y.dump(settings)
+~~~
+
+This prints `{"workers": 4}`. Parsing the mapping uses nine sequence units
+for the key slot, value slot and seven letters. Dumping the result uses 14
+more. With `--max-total-sequence-units 23` this example succeeds. With 22,
+execution stops before printing, even inside a `spillage` block.
+
+For a flat mapping, start a key with an ASCII letter or underscore and
+continue with letters, digits, underscores or hyphens. Separate key and
+value with a colon and space. Blank lines and full-line comments are
+ignored. Use lowercase `true`, `false`, `null`, the null spelling `~`, finite
+JSON numbers or quoted strings. Double a single quote inside a single-quoted
+string. Plain words can contain spaces, digits, underscores, dots, slashes
+and hyphens after their first letter or underscore. Quote text to preserve
+a numeric spelling or a literal such as `"true"`. Repeated keys, nested
+block mappings, aliases, anchors, tags and ambiguous scalars raise errors.
+
+`parse` charges one slot per list item and two per mapping entry, plus the
+UTF-16 units of all strings and keys. `dump` emits JSON text with literal
+Unicode and charges the exact UTF-16 length including escapes and spacing.
+For example, dumping `"é"` uses three units and four UTF-8 bytes. Use lists
+for arrays and strings for keys. Tuples, dates, non-finite numbers and
+cyclic structures are rejected. Repeated references count each time.
+
+Each document is limited to 1 MiB of UTF-8, 100,000 value nodes, 64 levels
+below the root and 4,300 decimal digits per integer. Malformed input is
+recoverable and spends no result units. Execution steps still count. A
+run that exhausts its step or result allowance stops before it can publish
+the document.
+
+### Portable TOML configuration
+
+Use `thirst::toml` on the reference or governed Node host to edit a
+configuration in memory. A program needs permission to import this module.
+Reading a file, writing a replacement and printing a result each require
+their own permission.
+
+~~~thirsty
+import "thirst::toml" as config
+drink settings = config.parse("port = 8080")
+settings["port"] = 8081
+pour config.dump(settings)
+~~~
+
+This prints `port = 8081`. The input table costs six sequence units for a key,
+a value and four letters. The emitted document costs eleven more. A run with
+`--max-total-sequence-units 16` stops before output. At 17 it succeeds.
+
+`parse(text)` uses Python's `tomllib` on both hosts. It returns a string-keyed
+dictionary. Tables, arrays of tables, quoted keys, integers, floating-point
+values, Booleans and strings retain their types. Calendar values retain their
+local or offset form with microsecond precision. Compare offset datetimes by
+instant. A date and its spelling as text are different values. TOML permits
+`inf`, `-inf` and `nan`. Calendar values and non-finite numbers cannot be
+exported as JSON. Quote a date in the input if a consumer expects text.
+
+`dump(table)` writes scalar entries before child tables. It normalizes spacing
+and numeric spelling and omits comments. It rejects cycles, nulls,
+non-string keys, tuples and unsupported native values. A repeated child is
+serialized at every occurrence. Malformed input and unrepresentable data
+can be handled with `spillage`. An exhausted execution budget stops the run.
+
+Each document is limited to 1 MiB of UTF-8 text, 100,000 value nodes, 64
+levels below the root and 4,300 decimal digits per integer. These bounds
+also apply to reference programs that previously used larger values.
+Parsing charges two slots per table entry, one per array element and the
+UTF-16 length of keys and string values. Dumping charges the UTF-16 length
+of the complete result, including escapes, punctuation and repeated table
+paths. Both hosts validate each field before charging its scan steps, then
+check the cumulative UTF-8 bytes in keys, string values and integer digits.
+Escaping and formatting can still exceed the document limit.
+The private Node broker checks the remaining allowance before
+returning any result. Package manifests have a separate host interface.
 
 ### Portable CSV records
 
@@ -3462,6 +3666,82 @@ JavaScript. Use a serialization codec for machine-readable records. The
 covers the complete formatted line. Rebuild ordinary governed JavaScript
 and refresh any artifact signatures before running it with this compiler.
 
+### Governed logging
+
+~~~thirsty
+import "thirst::log" as log
+log.info("ready")
+~~~
+
+This policy permits the import and this one message on both hosts.
+
+~~~tarl
+when action == "import" and target == "thirst::log" => ALLOW
+when action == "write" and target == "thirst::log.info:ready" => ALLOW
+when true => DENY
+~~~
+
+The result is `[INFO] ready` and a newline. The prefix, message and newline
+consume 13 UTF-8 bytes of the shared stdout budget. The four methods
+`info`, `warn`, `error` and `debug` return `none` on success. Nontext values
+use the bounded display format of `pour`. An empty message
+uses the method alone, such as `thirst::log.debug`. A grant for `stdout`
+alone cannot authorize a log record. Rebuild governed Node artifacts that
+import the module and renew any signatures before use.
+
+### Governed tests
+
+~~~thirsty
+import "thirst::test" as checks
+checks.assert_eq(2 + 3, 5)
+checks.it("ready")
+~~~
+
+Save this policy with the program.
+
+~~~tarl
+when action == "import" and target == "thirst::test" => ALLOW
+when action == "write" and target == "thirst::test.it:ready" => ALLOW
+when true => DENY
+~~~
+
+The reference and governed Node hosts provide the same six helpers.
+Each returns `none` on success.
+
+| Helper | Behavior |
+|---|---|
+| `assert_eq(a, b)` | Requires equal values under the language comparison rules. |
+| `assert_ne(a, b)` | Requires different values under the same rules. |
+| `assert_true(value)` | Requires a truthy value. Empty collections fail. |
+| `assert_raises(fn, ...args)` | Calls the function once and requires a recoverable error. |
+| `describe(name)` | Writes a blank line and a suite heading indented two spaces. |
+| `it(name)` | Writes four spaces, a check mark, a space and the test label. |
+
+A comparison between a Boolean and a number raises a type error. A failed
+assertion omits operand values from its message. Use `spillage` to handle
+a failed assertion. An uncaught failure stops the program with an error.
+
+Pass a callable to `assert_raises`. A non-callable argument is an error in
+the test itself. Callback policy denials, execution stops and required
+receipt failures propagate out of the helper. The callback keeps both
+the caller's and its own restrictions.
+
+Reports use the full target `thirst::test.describe:name` or
+`thirst::test.it:name`. For an empty label omit the colon and label.
+Each report consumes the shared stdout byte budget including indentation,
+the UTF-8 check mark when present and all newlines. A report prints the
+label you supply. Place it after the assertions it describes.
+
+### Private output diagnostics
+
+Both hosts check the full message when authorizing log writes and test reports.
+
+If a write is refused, the diagnostic identifies the method and omits
+the message and the matched condition. Pure modules also omit the
+message from their effect error. The original proof remains available to
+the operator. A policy containing private text can put that literal in
+the proof's matched condition. Keep policies and proof archives private.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to
@@ -3471,8 +3751,8 @@ publication. The verified Node launcher can reuse the
 [stdout process](EXECUTION_CONTROL.md#ordinary-node-stdout) within one run.
 Each write requires fresh authorization and a separate receipt when audited.
 The broker flushes the record directly to stdout. Losing a reply stops the
-run without retrying that write. Reference logging and test-reporting imports use the same
-journal with their existing policy targets. Time-bound approvals must
+run without retrying that write. Both hosts journal log records and test
+reports with their method-specific targets. Time-bound approvals must
 remain live after intent storage. The journal contains identifiers,
 timestamps, and status. Output text stays out of it.
 
