@@ -1,6 +1,6 @@
 # Thirsty-Lang — Feature Reference
 
-> Feature reference for Thirsty-Lang 0.9.1. See
+> Feature reference for Thirsty-Lang 0.9.24. See
 > [STATUS.md](STATUS.md) for the authoritative capability-to-test map and
 > [THREAT_MODEL.md](THREAT_MODEL.md) for security acceptance status. The
 > [canonical Thirsty-Lang UTF 101 manual](THIRSTY_LANG_UTF_101.md) is the integrated
@@ -90,13 +90,20 @@ checker, a type system, and a formatter.
   alternatives with exact, nominal-aware deduplication; calls must satisfy
   every alternative, including known `|` and `->` calls. Results join the
   possible return types. This represents a selected callable, not overload
-  dispatch. Type-variable descriptors consistently match by name. Callable
-  annotation syntax, lambda inference, mixed callable/noncallable joins, and
-  complete type soundness remain outside this increment. See the
+  dispatch. Type-variable descriptors match by name. Different names retain
+  both alternatives in a value choice. See the
   [callable and iteration contract](GENERAL_PURPOSE_LANGUAGE.md#callable-consistency-and-iteration-m34)
   and [separate verification record](operations/M3_CALLABLE_ITERATION_VERIFICATION.md).
   M3.4's constructor-alias and cascade-result limitations are addressed by
   the M3.5 implementation below; its historical evidence remains unchanged.
+- **Mixed pipeline stages:** A function and an ordinary value keep their
+  distinct types. The checker verifies the input for every callable and joins
+  the possible results with the fallback for the selected operator. See
+  [Choosing a pipeline stage](GENERAL_PURPOSE_LANGUAGE.md#choosing-a-pipeline-stage).
+- **Typed bindings** check initializers and writes on the reference and
+  governed Node hosts. A rejected dynamic value leaves the old binding
+  unchanged, including inside a closure. See
+  [checking initializers and captured writes](GENERAL_PURPOSE_LANGUAGE.md#checking-initializers-and-captured-writes).
 - **Typed callbacks:** `Callable[Arg, Result]` checks producer signatures and
   positional calls. On the reference and governed Node hosts, annotations also
   validate dynamic bindings, arguments, returns, and nested collection writes.
@@ -111,14 +118,17 @@ checker, a type system, and a formatter.
   noncallable calls/`new` report E031. Instance pipe fallbacks remain unchanged.
   Cascade infers the actual awaited result, including known returned callbacks,
   instead of `Task[T]`; invalid dynamic callees reject after once-only operand
-  evaluation. Explicit/host Task descriptors, fountains, mixed callable/noncallable
-  joins, and unknown foreign values retain gradual limits. See the
+  evaluation. Immutable fountain factories check the initializer's explicit
+  arguments, including names and defaults. At a typed value boundary the checker
+  distinguishes the constructor from the instance it creates and checks a
+  constructor used as a callback. Bound methods, host Task descriptors
+  and unknown foreign values retain gradual limits. See the
   [value-identity contract](GENERAL_PURPOSE_LANGUAGE.md#value-identity-m35).
 - **Runtime arity in M3.4:** ordinary/lambda/morph/governed functions, bound
-  methods, and fountain constructors reject missing or excess positional
-  arguments before callee bodies, contracts, or field defaults. Caller argument
-  expressions still evaluate before the check. Structs retain exact field counts;
-  default/named arguments and foreign Python signature enforcement remain open.
+  methods, and fountain constructors reject missing required or excess arguments
+  before callee bodies, contracts, or field defaults. Caller expressions still
+  evaluate before the check. Named and default arguments are supported. Structs
+  require every field. Foreign Python signatures remain the host's responsibility.
 - **Parameter binding in M3.5:** duplicate names report E010 across functions,
   lambdas, morphs, and methods. Runtime binders reject them before binding,
   contracts, or bodies; initializer guards also precede field defaults. Source
@@ -215,7 +225,11 @@ its result for the operator. The bundled `run --demo` prints its fixed greeting.
 
 The governed Node host supports checked list aliases and brokers stdout against
 the bound TARL policy and a host-supplied subject. The installed launcher verifies
-the source, policy and generated JavaScript before execution. The compatibility
+the source, policy and generated JavaScript before execution. Ordinary
+[Node stdout](EXECUTION_CONTROL.md#ordinary-node-stdout) reuses a dedicated
+process within one launch and rechecks each output request. Both ordinary
+hosts [format nested output within the remaining allowance](EXECUTION_CONTROL.md#formatting-a-record-within-the-remaining-allowance).
+The compatibility
 JS, LLVM and Pyodide targets require an explicit governance-loss disclosure.
 
 ### 2.3 Cryptographic proofs

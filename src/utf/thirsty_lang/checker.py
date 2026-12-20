@@ -154,6 +154,7 @@ from utf.thirsty_lang.flow_facts import (
 )
 from utf.thirsty_lang.generator_support import generator_paths
 from utf.thirsty_lang.grapheme_tools import MODULE as GRAPHEME_MODULE
+from utf.thirsty_lang.grapheme_tools import signature as grapheme_signature
 from utf.thirsty_lang.https_stream import MODULE as HTTPS_STREAM_MODULE
 from utf.thirsty_lang.https_tools import MODULE as HTTPS_MODULE
 from utf.thirsty_lang.invocation_instructions import (
@@ -244,6 +245,27 @@ def _plain_read(expr: Expr) -> bool:
     if isinstance(expr, BinaryOp):
         return _plain_read(expr.left) and _plain_read(expr.right)
     return isinstance(expr, Identifier) or _closed_literal(expr)
+
+
+def _callee_label(callee: Expr | str) -> str:
+    """Identify the call without serializing source expressions into diagnostics."""
+    if isinstance(callee, str):
+        return callee
+    if isinstance(callee, Identifier):
+        return callee.name
+    if isinstance(callee, MemberAccess):
+        if isinstance(callee.obj, Identifier):
+            return f"{callee.obj.name}.{callee.member}"
+        return callee.member
+    if isinstance(callee, Subscript):
+        if isinstance(callee.obj, Identifier):
+            return f"{callee.obj.name}[...]"
+        return "indexed value"
+    if isinstance(callee, GeneratorExpr):
+        return "anonymous generator"
+    if isinstance(callee, LambdaExpr):
+        return "anonymous function"
+    return "selected callable"
 
 
 def _alternatives(value: Type) -> tuple[Type, ...]:
@@ -387,6 +409,7 @@ class Checker:
     ):
         self.scope = Scope()
         self._annotation_leaves = annotation_leaves
+        self._factory_reads: dict[int, FountainConstructorType] = {}
         self._alias_annotations = alias_annotations
         self._resolved_annotations = resolved_annotations
         self._callable_effects = callable_effects
@@ -456,6 +479,7 @@ class Checker:
         )
 
         self.errors = BoundedDiagnostics()
+        self._factory_reads.clear()
         if self._resolved_annotations is not None:
             self._resolved_annotations.clear()
         if self._callable_effects is not None:
@@ -588,12 +612,18 @@ class Checker:
                 else:
                     self._alias_declarations[id(stmt)] = alias
                     self._type_aliases[stmt.name] = alias
+        # An earlier function body can construct a later fountain. Its initializer
+        # sees the immutable aliases available where the fountain is declared.
+        # Keep those aliases separate from the ordinary expression scope.
+        factory_scope = Scope(self.scope)
         for stmt in stmts:
-            if isinstance(stmt, EnumDecl) and not stmt.payloads:
+            if isinstance(stmt, (ImportStmt, VariableDecl)):
+                self._record_factory_alias(factory_scope, stmt)
+            elif isinstance(stmt, EnumDecl) and not stmt.payloads:
                 self._check_enum_decl(stmt)
                 self._prechecked_nominals.add(id(stmt))
-            elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl)):
-                # Populate forward field information provisionally. The actual
+            elif isinstance(stmt, (EnumDecl, StructDecl, InterfaceDecl, ClassDecl)):
+                # Populate forward fields and initializer signatures provisionally. The actual
                 # declaration is checked again in source order, after preceding
                 # constructor aliases exist. Report its diagnostics there once.
                 diagnostics = self.errors
@@ -603,6 +633,11 @@ class Checker:
                         self._check_enum_decl(stmt)
                     elif isinstance(stmt, StructDecl):
                         self._check_struct_decl(stmt)
+                    elif isinstance(stmt, ClassDecl):
+                        if id(stmt) in nominals:
+                            self._bind_fountain_signature(
+                                stmt, forward_scope=factory_scope
+                            )
                     else:
                         self._check_interface_decl(stmt)
                 finally:
@@ -778,7 +813,7 @@ class Checker:
                         make_error(
                             "E023",
                             span=stmt.span,
-                            found=type_to_string(actual),
+                            found=type_to_string(self._value_type(stmt.value, actual)),
                             expected=type_to_string(expected),
                         )
                     )
@@ -891,6 +926,7 @@ class Checker:
         *,
         deferred: bool = False,
         provisional: bool = False,
+        forward_scope: Scope | None = None,
     ) -> Type:
         primitive = {
             "int": "Int",
@@ -905,7 +941,7 @@ class Checker:
         def resolve_leaf(leaf: str) -> Type | None:
             if self._reject_pending_capture(leaf, node, deferred=deferred):
                 return ErrorType()
-            info = self.scope.lookup(leaf)
+            info = (forward_scope or self.scope).lookup(leaf)
             value_type = info.get("type") if info else None
             if info and info.get("unresolved_source_type"):
                 return AnyType()
@@ -1032,7 +1068,7 @@ class Checker:
                     make_error(
                         "E021",
                         span=stmt.span,
-                        found=type_to_string(expr_type),
+                        found=type_to_string(self._value_type(init, expr_type)),
                         expected=type_to_string(expected),
                     )
                 )
@@ -1187,6 +1223,7 @@ class Checker:
         stmt: FunctionDecl | GovernedFunctionDecl | MorphDef,
         *,
         member_scope: Scope | None = None,
+        resolved_parameters: list[Type] | None = None,
     ):
         # A fountain's members are reached through the receiver at runtime.
         # Keep their declaration names out of the method's lexical environment.
@@ -1211,10 +1248,12 @@ class Checker:
                 return
         # Runtime contracts resolve signature types in the defining environment
         # when called, before parameters are bound.
-        param_types = [
-            self._resolve_type(ptype, stmt, deferred=True) if ptype else AnyType()
-            for _, ptype in stmt.params
-        ]
+        param_types = resolved_parameters
+        if param_types is None:
+            param_types = [
+                self._resolve_type(ptype, stmt, deferred=True) if ptype else AnyType()
+                for _, ptype in stmt.params
+            ]
         generator = isinstance(stmt, GeneratorDecl)
         annotation = None if isinstance(stmt, MorphDef) else stmt.return_type
         ret_type = (
@@ -1316,15 +1355,36 @@ class Checker:
                 make_error(
                     "E021",
                     span=default.span,
-                    found=type_to_string(actual),
+                    found=type_to_string(self._value_type(default, actual)),
                     expected=type_to_string(expected),
                 )
             )
 
         return actual
 
+    def _value_type(self, expr: Expr | None, actual: Type) -> Type:
+        """Recover stable factory reads only at the current value boundary.
+
+        Resolve the read in its lexical scope, including comprehension clauses.
+        Inferred mutable containers must never retain constructor identity.
+        """
+        if isinstance(expr, ReservoirComprehension) and isinstance(
+            actual, ReservoirType
+        ):
+            member = self._value_type(expr.projection, actual.inner_type)
+            return ReservoirType(member) if member is not actual.inner_type else actual
+        if isinstance(expr, DictComprehension) and isinstance(actual, DictType):
+            key = self._value_type(expr.key, actual.key_type)
+            value = self._value_type(expr.value, actual.value_type)
+            if key is not actual.key_type or value is not actual.value_type:
+                return DictType(key, value)
+        if isinstance(actual, AnyType) and expr is not None:
+            return self._factory_reads.get(id(expr), actual)
+        return actual
+
     def _is_expr_assignable(self, expr: Expr, actual: Type, expected: Type) -> bool:
         """Contextual construction may widen fresh values, never shared children."""
+        actual = self._value_type(expr, actual)
         if isinstance(expected, ValueChoiceType):
             if not isinstance(
                 expr,
@@ -1414,11 +1474,78 @@ class Checker:
                     make_error(
                         "E021",
                         span=element.span,
-                        found=type_to_string(element_actual),
+                        found=type_to_string(self._value_type(element, element_actual)),
                         expected=type_to_string(element_expected),
                     )
                 )
         return valid
+
+    def _record_factory_alias(
+        self, scope: Scope, stmt: ImportStmt | VariableDecl
+    ) -> None:
+        """Follow only stable nominal names and source exports, without evaluation."""
+        descriptor: Type | None = None
+        if isinstance(stmt, ImportStmt):
+            name = stmt.alias or stmt.module_path
+            if self._source_imports is not None:
+                descriptor = self._source_imports.get(id(stmt))
+        else:
+            if stmt.is_mut or stmt.var_type is not None:
+                return
+            name = stmt.name
+            expr = stmt.init_expr
+            if isinstance(expr, Identifier):
+                binding = scope.lookup(expr.name)
+                if binding and not binding.get("is_mut"):
+                    descriptor = binding.get("type")
+            elif isinstance(expr, MemberAccess) and isinstance(expr.obj, Identifier):
+                binding = scope.lookup(expr.obj.name)
+                namespace = binding.get("type") if binding else None
+                if isinstance(namespace, ModuleType):
+                    descriptor = namespace.exports.get(expr.member)
+        if isinstance(
+            descriptor, (ConstructorType, FountainConstructorType, ModuleType)
+        ):
+            scope.declare(
+                name, {"type": descriptor, "is_mut": False, "kind": "variable"}
+            )
+
+    def _bind_fountain_signature(
+        self, stmt: ClassDecl, *, forward_scope: Scope | None = None
+    ) -> list[Type]:
+        """Bind before checking fields and methods, including recursive calls."""
+        factory = self.scope.bindings[stmt.name]["type"]
+        initializer = next((m for m in stmt.methods if m.name == "init"), None)
+        if initializer is None:
+            factory.signature = FunctionType([], factory.instance_type, param_names=())
+            return []
+
+        params = initializer.params
+        resolved = [
+            (
+                self._resolve_type(
+                    annotation,
+                    initializer,
+                    deferred=True,
+                    provisional=forward_scope is not None,
+                    forward_scope=forward_scope,
+                )
+                if annotation
+                else AnyType()
+            )
+            for _, annotation in params
+        ]
+        offset = 1 if params and params[0][0] in ("self", "this") else 0
+        names = tuple(name for name, _ in params[offset:])
+        # Invalid receiver defaults are diagnosed on the method itself.
+        required = max(0, len(names) - len(initializer.defaults))
+        factory.signature = FunctionType(
+            resolved[offset:],
+            factory.instance_type,
+            param_names=names,
+            required=required,
+        )
+        return resolved
 
     def _check_class_decl(self, stmt: ClassDecl):
         from utf.thirsty_lang.iteration_protocol import require_iterator_method
@@ -1429,8 +1556,11 @@ class Checker:
                 iterator_method = require_iterator_method(stmt)
             except ValueError as error:
                 self._unsupported(stmt, str(error))
+        initializer_types = None
         if self._declare_nominal(stmt) is None:
             self.errors.append(make_error("E010", span=stmt.span, name=stmt.name))
+        else:
+            initializer_types = self._bind_fountain_signature(stmt)
         members = Scope()
         self.enter_scope(deferred=True)
         for field_spec in stmt.fields:
@@ -1446,7 +1576,9 @@ class Checker:
                         make_error(
                             "E021",
                             span=default_expr.span,
-                            found=type_to_string(actual),
+                            found=type_to_string(
+                                self._value_type(default_expr, actual)
+                            ),
                             expected=type_to_string(t),
                         )
                     )
@@ -1476,7 +1608,13 @@ class Checker:
                     )
                 except ValueError as error:
                     self._unsupported(method, str(error))
-            self._check_function_decl(method, member_scope=members)
+            self._check_function_decl(
+                method,
+                member_scope=members,
+                resolved_parameters=(
+                    initializer_types if method.name == "init" else None
+                ),
+            )
             if iterator_method is not None and method is iterator_method:
                 signature = members.bindings[iterator_method.name]["type"]
                 if isinstance(signature, FunctionType) and not isinstance(
@@ -1997,7 +2135,7 @@ class Checker:
                 make_error(
                     "E023",
                     span=stmt.span,
-                    found=type_to_string(actual),
+                    found=type_to_string(self._value_type(value, actual)),
                     expected=type_to_string(expected),
                 )
             )
@@ -2070,7 +2208,7 @@ class Checker:
                     make_error(
                         "E021",
                         span=stmt.span,
-                        found=type_to_string(actual),
+                        found=type_to_string(self._value_type(stmt.value, actual)),
                         expected=type_to_string(target_type),
                     )
                 )
@@ -2211,12 +2349,8 @@ class Checker:
             descriptor = ModuleType(
                 GRAPHEME_MODULE,
                 {
-                    "split": FunctionType(
-                        [StringType()], ReservoirType(StringType()), effects=frozenset()
-                    ),
-                    "count": FunctionType(
-                        [StringType()], IntType(), effects=frozenset()
-                    ),
+                    name: grapheme_signature(name)
+                    for name in ("split", "count", "slice")
                 },
             )
         elif stmt.module_path == BINARY_MODULE:
@@ -2505,6 +2639,9 @@ class Checker:
                 return ErrorType()
             if isinstance(expr.index, StringLiteral):
                 member = MemberAccess(expr.span, expr.obj, expr.index.value)
+                factory = self._fountain_constructor_reference(member)
+                if factory is not None:
+                    self._factory_reads[id(expr)] = factory
                 return self._check_member_type(collection_type, member)
             return AnyType()
         if isinstance(collection_type, QuenchedType):
@@ -2525,7 +2662,7 @@ class Checker:
                     make_error(
                         "E021",
                         span=expr.index.span,
-                        found=type_to_string(index_type),
+                        found=type_to_string(self._value_type(expr.index, index_type)),
                         expected=type_to_string(collection_type.key_type),
                     )
                 )
@@ -2811,7 +2948,9 @@ class Checker:
                 for item in callee_type.alternatives
             )
         elif isinstance(callee_type, FountainConstructorType):
-            return callee_type.instance_type
+            if callee_type.signature is None:
+                return callee_type.instance_type
+            signatures = (callee_type.signature,)
         elif isinstance(callee_type, (AnyType, TaskType)):
             return AnyType()
         elif isinstance(callee_type, ErrorType):
@@ -2842,7 +2981,7 @@ class Checker:
                         make_error(
                             "E030",
                             span=call.span,
-                            name=str(callee),
+                            name=_callee_label(callee),
                             expected=(
                                 maximum
                                 if minimum == maximum
@@ -2875,7 +3014,7 @@ class Checker:
                         make_error(
                             "E021",
                             span=arg.span,
-                            found=type_to_string(actual),
+                            found=type_to_string(self._value_type(arg, actual)),
                             expected=type_to_string(expected_type),
                         )
                     )
@@ -3257,11 +3396,11 @@ class Checker:
                 self.errors.append(Diagnostic("E011", msg, expr.span, "error"))
                 return ErrorType()
             descriptor = self._read_type(info)
-            return (
-                AnyType()
-                if isinstance(descriptor, FountainConstructorType)
-                else descriptor
-            )
+            if isinstance(descriptor, FountainConstructorType):
+                if not info.get("is_mut"):
+                    self._factory_reads[id(expr)] = descriptor
+                return AnyType()
+            return descriptor
         elif isinstance(expr, TypeTest):
             tested_type = self._check_expr(expr.value)
             before = len(self.errors)
@@ -3498,6 +3637,10 @@ class Checker:
                 expr,
                 result_ok=binding.get("result_ok") if binding else None,
             )
+            if isinstance(member_type, AnyType):
+                factory = self._fountain_constructor_reference(expr)
+                if factory is not None:
+                    self._factory_reads[id(expr)] = factory
             if self._expression_instructions is not None:
                 self._expression_instructions[id(expr)] = MemberInstruction(
                     expr.obj, expr.member, object_type, member_type

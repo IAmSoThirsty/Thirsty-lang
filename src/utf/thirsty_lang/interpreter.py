@@ -26,6 +26,7 @@ from utf.thirsty_lang import (
     async_dns,
     async_https,
     dns_tools,
+    grapheme_tools,
     https_stream,
     https_tools,
     task_operations,
@@ -162,6 +163,7 @@ from utf.thirsty_lang.stdout_audit import (
     PublicationIntentDenied,
     require_unprotected_audit_destination,
 )
+from utf.thirsty_lang.stdout_display import format_stdout
 from utf.thirsty_lang.task_scope import TaskAuthorization
 from utf.thirsty_lang.token import TokenType
 from utf.thirsty_lang.typesys import (
@@ -878,7 +880,7 @@ class Interpreter:
             except PublicationIntentDenied as exc:
                 raise GovernanceViolation(f"write {target}", str(exc)) from exc
 
-            text = " ".join(str(arg) for arg in args) + "\n"
+            text = format_stdout(args, self._execution_domain.check_stdout_size)
             self._execution_domain.prepare_stdout(text)
             if not dispatch.audited:
                 print(text, end="")
@@ -1237,9 +1239,8 @@ class Interpreter:
         value = None
         if stmt.init_expr:
             value = self._evaluate(stmt.init_expr)
-        expected = self._container_type(
-            stmt.var_type, self.env, check_scalars=stmt.init_expr is None
-        )
+        # Keep the same binding contract for the initializer and later writes.
+        expected = self._container_type(stmt.var_type, self.env, check_scalars=True)
         if expected is not None and stmt.init_expr is not None:
             self._restrictions.mutable_contracts.bind(((value, expected),))
         source_origin: Literal["namespace", "fountain", "member"] | None = None
@@ -1899,7 +1900,15 @@ class Interpreter:
                 "filter": partial(module["filter"], bind=self._bind_callable, invoke=self._invoke),
             }
         wrapped = {
-            name: self._bind_callable(function) for name, function in module.items()
+            name: self._bind_callable(
+                function,
+                signature=(
+                    partial(grapheme_tools.signature, name)
+                    if module_path == grapheme_tools.MODULE
+                    else None
+                ),
+            )
+            for name, function in module.items()
         }
         for name, action in policy.items():
             fn = module[name]

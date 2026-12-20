@@ -16,11 +16,21 @@ WRITE = 'when action == "write" and target == "stdout" => ALLOW\n'
 DENY = "when true => DENY\n"
 
 
+def test_variant_arity_names_the_member_and_locates_the_whole_call():
+    _, errors, _ = _check_source(DECL + "Outcome.Ready(2)")
+    assert [(e.code, e.message, e.span) for e in errors] == [
+        (
+            "E030",
+            "Call arity mismatch for Outcome.Ready (expected 2, got 1)",
+            (2, 1, 2, 17),
+        )
+    ]
+
+
 @pytest.mark.parametrize(
     ("body", "diagnostic"),
     [
         ('Outcome.Ready("wrong", "review")', "Type mismatch"),
-        ("Outcome.Ready(2)", "argument"),
         ("enum Bad { Ready(value: Int, value: Bool) }", "duplicate field"),
         ("enum Bad { Ready() }", "requires at least one field"),
         (

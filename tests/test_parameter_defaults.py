@@ -47,17 +47,30 @@ def test_default_syntax_and_static_binding_preserve_omission_rules():
             "glass f(a: Int, b: Int = 2) { return b }\nf(b: 9)",
             "missing required argument",
         ),
-        ("glass f(a: Int, b: Int = 2) { return b }\nf(1, 2, 3)", "expects"),
-        (
-            "glass f(a: Int = 1) { return a }\nglass g(a: Int) { return a }\n"
-            "drink chosen = f or g\nchosen()",
-            "expects",
-        ),
     ],
 )
 def test_invalid_defaults_and_calls_are_diagnosed(source, message):
     _, errors, _ = cli._check_source(source)
     assert any(message in item.message.lower() for item in errors)
+
+
+@pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        (
+            "glass f(a: Int, b: Int = 2) { return b }\nf(1, 2, 3)",
+            "Call arity mismatch for f (expected 1 to 2, got 3)",
+        ),
+        (
+            "glass f(a: Int = 1) { return a }\nglass g(a: Int) { return a }\n"
+            "drink chosen = f or g\nchosen()",
+            "Call arity mismatch for chosen (expected 1, got 0)",
+        ),
+    ],
+)
+def test_invalid_arity_with_defaults_reports_retained_bounds(source, expected):
+    _, errors, _ = cli._check_source(source)
+    assert [(e.code, e.message) for e in errors] == [("E030", expected)]
 
 
 def run_both(root, program, output, *, code=0, error=None):

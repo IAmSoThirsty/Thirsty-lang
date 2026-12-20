@@ -1,10 +1,10 @@
 # Thirsty-Lang UTF 101 (Universal Thirsty Family)
 
-- **Canonical bridge manual for Thirsty-Lang 0.9.23**
+- **Canonical bridge manual for Thirsty-Lang 0.9.24**
 - **Python:** 3.11 or later
 - **Package:** `thirsty-lang`
 - **License:** Apache-2.0
-- **Edition:** 2026-12-12
+- **Edition:** 2026-12-15
 
 This edition covers governance by default, the static and mutable type contracts,
 reference execution limits, the installed Node host, TSCG-B text frames and the
@@ -34,7 +34,7 @@ find the authoritative source or test for a claim.
 |---|---|
 | **Contract** | Behavior implemented by active source and protected by deterministic tests. |
 | **Security contract** | Fail-closed behavior whose test or threat-model evidence is part of the security boundary. |
-| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.23 package build. |
+| **Package surface** | Code, metadata, or commands configured for the `thirsty-lang` 0.9.24 package build. |
 | **Operational requirement** | A control that an embedding or deployment must configure; installing the package alone does not satisfy it. |
 | **Repository-local** | Material present in the repository but not included in the package build. |
 | **Historical** | Evidence or behavior retained to explain a previous release. It does not override the current contract. |
@@ -74,7 +74,7 @@ The primary maintained references are:
 
 ### 1.3 Package boundary
 
-The 0.9.23 wheel configuration packages these namespaces:
+The 0.9.24 wheel configuration packages these namespaces:
 
 ```text
 utf
@@ -90,7 +90,7 @@ after installation:
 python -c "import sys; from pathlib import Path; print(Path(sys.prefix) / 'share/doc/thirsty-lang/Thirsty-Lang-UTF-101.pdf')"
 ```
 
-The [0.9.23 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in this release's source and wheel.
+The [0.9.24 PDF](../output/pdf/Thirsty-Lang-UTF-101.pdf) is included in the source archive and wheel.
 
 The canonical import is:
 
@@ -101,7 +101,7 @@ from utf import thirsty_lang
 `import thirsty_lang` is a compatibility shim to the same implementation.
 
 The top-level `governance/` tree and `src/psia` are **repository-local**. They
-are not included in the 0.9.23 Python package build and are not part of its
+are not included in the 0.9.24 Python package build and are not part of its
 installed runtime or security boundary. Their presence in a checkout must not
 be presented as a capability of a clean PyPI installation.
 
@@ -144,7 +144,7 @@ audit evidence until an attached archive successfully stores it.
 
 ### 3.1 Isolated installation on PowerShell
 
-Use an isolated environment for the pinned 0.9.23 installation.
+Place the 0.9.24 wheel in your working directory and create an isolated environment.
 
 ```powershell
 $ErrorActionPreference = "Stop"
@@ -154,7 +154,7 @@ Set-ExecutionPolicy -Scope Process -ExecutionPolicy Bypass
 .\.venv\Scripts\Activate.ps1
 
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.23-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.24-py3-none-any.whl
 ```
 
 On POSIX shells:
@@ -163,7 +163,7 @@ On POSIX shells:
 python3.11 -m venv .venv
 . .venv/bin/activate
 python -m pip install --upgrade pip
-python -m pip install --no-cache-dir ./thirsty_lang-0.9.23-py3-none-any.whl
+python -m pip install --no-cache-dir ./thirsty_lang-0.9.24-py3-none-any.whl
 ```
 
 Development and analysis extras are explicit:
@@ -488,8 +488,8 @@ to infer its parameter types. This applies to a direct pipeline stage as well.
 Explicit `Any` and unannotated parameters of stored callables retain gradual
 typing. Only annotations establish runtime callable contracts.
 
-Runtime calls require the exact positional argument count for functions,
-lambdas, morphs, governed functions, methods, and fountain initializers.
+Functions, lambdas, morphs, governed functions, methods and fountain
+initializers require a value for each parameter without a default.
 Both hosts support `morph` as a named transform with typed, named, and default
 arguments, lexical capture, and an explicit or final-statement result. Morphs
 can be imported from local source modules and run under the ordinary call
@@ -515,7 +515,11 @@ bypass handlers and finalizers.
 
 Compiled variable declarations and assignments use checked bindings. Both
 hosts evaluate the assigned value before the receiver and index. The runtime
-checks writes to a typed collection even through an `Any` alias.
+checks writes to a typed collection even through an `Any` alias. A declared
+type also applies to the initializer and later assignments. Passing a string
+through `Any` into a mutable `Int` binding raises a type error and leaves
+the previous integer in place. The [captured write example](GENERAL_PURPOSE_LANGUAGE.md#checking-initializers-and-captured-writes)
+shows this behavior on both hosts.
 
 M3.5 rejects duplicate parameter names with E010 in functions, lambdas, morphs,
 and methods. Runtime binders raise `TypeError` before parameter binding,
@@ -676,6 +680,17 @@ A fountain name can serve as an instance type. For example,
 instance type. Both hosts enforce declaration identity in typed bindings,
 arguments, results, and collection writes.
 
+Use `Account()` to supply an account and `Account` to pass the factory.
+For example, `drink account: Account = Account` reports E021 because the
+value is `Constructor[Account]`. The [factory example](GENERAL_PURPOSE_LANGUAGE.md#passing-a-factory-as-a-value)
+shows how to accept a factory and check the instance it returns.
+
+A direct call, `new` or a pipeline through an immutable constructor alias
+checks the initializer's parameter types, names and defaults. `Account(3)`
+reports E030 because `Account` takes no caller arguments. Both hosts check
+dynamic inputs before running field defaults. See the
+[ticket example](GENERAL_PURPOSE_LANGUAGE.md#checking-fountain-constructor-arguments).
+
 Source methods support explicit leading `self` and implicit `this`. Explicit
 leading `this` is a host-created AST convention only; the parser rejects the
 reserved keyword as a source parameter. A remaining method parameter named
@@ -717,8 +732,8 @@ known aliases can also resolve nominal instance annotations. Ordinary calls and
 enum takes one argument whose variant value is checked at runtime. Constructor
 values cannot satisfy instance annotations. Calling a known instance, including
 through `new`, reports E031. Struct field access requires an instance and enum
-variant access requires the constructor or its known alias. Fountain types and
-unknown foreign values retain their existing gradual limits.
+variant access requires the constructor or its known alias. Fountain member
+access and unknown foreign values remain gradual.
 
 ### 7.6 Error and asynchronous structure
 
@@ -829,10 +844,12 @@ In Tier 1, `^` and `||` require Boolean operands. The pipe tokens `|>` and bare
 check the left operand as one argument against every possible signature and
 infer the joined return type. M3.5 retains struct/enum constructor identity
 through aliases and known function/constructor alternatives; every possible
-signature must accept the call. Mixed callable/noncallable joins remain gradual.
-Existing
-noncallable fallbacks remain: pipes return the left operand, while `->` returns
-the right operand. Consult the grammar for the exact parse forms.
+signature must accept the call. A stage that can be a function or a string
+retains both choices. Use `is String` on an immutable binding and call the
+function in the `hydrated` branch. A direct call before narrowing reports E031.
+With the string selected, `|` and `|>` return the input and `->` returns the
+string. The result type includes this fallback. See the example under
+[Choosing a pipeline stage](GENERAL_PURPOSE_LANGUAGE.md#choosing-a-pipeline-stage).
 
 ## 8. Modules, standard library, and project files
 
@@ -843,59 +860,65 @@ import "thirst::json" as json
 import "thirst::fs" as fs
 ```
 
-The 0.9.23 reference host registers 36 standard library namespaces:
+The reference host registers 36 standard modules. Governed Node shares
+29 of them. These names use the `thirst::` prefix shown above.
 
-```text
-thirst::async_dns     thirst::async_https   thirst::binary
-thirst::casing        thirst::collections   thirst::crypto
-thirst::csv           thirst::decimal       thirst::dns
-thirst::env           thirst::file_chunks   thirst::file_lines
-thirst::fs            thirst::grapheme      thirst::http
-thirst::https         thirst::https_stream  thirst::iter
-thirst::json          thirst::log           thirst::net
-thirst::path          thirst::process       thirst::range
-thirst::reservoir     thirst::sqlite        thirst::statistics
-thirst::tasks         thirst::test          thirst::text
-thirst::time          thirst::timezone      thirst::toml
-thirst::tscgb         thirst::url           thirst::yaml
+| Shared modules | Names |
+|---|---|
+| Collections and iteration | `collections`, `iter`, `range`, `reservoir` |
+| Numbers and time | `decimal`, `statistics`, `time`, `timezone` |
+| Text and formats | `text`, `grapheme`, `casing`, `binary`, `csv`, `json`, `tscgb` |
+| Files and host data | `fs`, `file_chunks`, `file_lines`, `path`, `env`, `sqlite` |
+| Networking and tasks | `url`, `dns`, `async_dns`, `https`, `async_https`, `https_stream`, `tasks` |
+| Cryptography | `crypto` |
+
+The reference host also provides `http`, `process`, `log`, `test`, `net`,
+`yaml` and `toml`. Four shared modules have smaller Node dictionaries.
+Node omits `time.sleep`, `fs.write_file`, `env.set`, `env.all` and the live
+SQLite calls `connect`, `query`, `execute` and `close`. Both hosts expose
+`sqlite.query_snapshot` and the two atomic file writers.
+
+Each import creates a fresh dictionary. The shared entries retain their
+relative order. Select a function by name when writing portable code.
+The following example requires permission to import both modules and
+write to stdout.
+
+```thirsty
+import "thirst::collections" as c
+import "thirst::decimal" as dec
+pour c.keys(dec)
+drink ops = c.dict(c.items(dec))
+drink convert = ops["from_int"]
+pour convert(23)
 ```
 
-Governed Node accepts 29 of those namespace imports. Individual exports vary by host, so check the runtime limits for each module.
+The first line lists the decimal functions in order, starting with
+`parse`, `from_int` and `to_int`. The second prints `23`. A copied
+function retains its permission checks.
 
-```text
-thirst::async_dns     thirst::async_https   thirst::binary
-thirst::casing        thirst::collections   thirst::crypto
-thirst::csv           thirst::decimal       thirst::dns
-thirst::env           thirst::file_chunks   thirst::file_lines
-thirst::fs            thirst::grapheme      thirst::https
-thirst::https_stream  thirst::iter          thirst::json
-thirst::path          thirst::range         thirst::reservoir
-thirst::sqlite        thirst::statistics    thirst::tasks
-thirst::text          thirst::time          thirst::timezone
-thirst::tscgb         thirst::url
-```
-
-Global built-ins are:
-
-```text
-length     contains    split       abs
-min        max         push        pop
-size       get         flood       condense
-evaporate  strain      transmute   distill
-```
+Both hosts provide the global functions `length`, `contains`, `split`,
+`abs`, `min`, `max`, `push`, `pop`, `size` and `get`. The reference
+registry also includes `flood`, `condense` and `evaporate`. It reserves
+`strain`, `transmute` and `distill` as unsupported built-in calls.
 
 ### 8.2 Sensitive capability map
 
-Governed mode wraps the functions currently declared in
-`SENSITIVE_STDLIB_CAPABILITIES`:
+The reference host classifies 61 functions in
+`SENSITIVE_STDLIB_CAPABILITIES`. A grant to import a module permits
+access to its dictionary. Calling a protected function requires the
+applicable action and target.
 
 | Namespace | Mapped actions |
 |---|---|
 | `thirst::fs` | `read_file`, `read_bytes`, `exists`, `list_dir` as `read`. `write_file`, `write_file_atomic`, `write_bytes_atomic`, `mkdir`, `remove` as `write`. |
-| `thirst::file_chunks` | `read` requires a file-specific `read` grant for each positioned binary read. |
-| `thirst::time` | `now` and `epoch_ms` as `read`. `sleep` as `execute`. |
-| `thirst::crypto` | `random_bytes` and `uuid4` as `read`. |
-| `thirst::path` | `absolute` and `relative` as `read`. |
+| `thirst::file_chunks`, `thirst::file_lines` | Each module's `read` requires a file-specific `read` grant. |
+| `thirst::time` | `now`, `epoch_ms` require `read`. `sleep` requires `execute`. |
+| `thirst::crypto` | `random_bytes`, `uuid4` require `read`. |
+| `thirst::path` | `absolute`, `relative` require `read`. |
+| `thirst::dns`, `thirst::async_dns` | `lookup` and the asynchronous `begin`, `join` use `network`. |
+| `thirst::https`, `thirst::https_stream` | `get` on either module and `https.post` use `network`. |
+| `thirst::async_https` | `begin_get`, `begin_post`, `join` use `network`. |
+| `thirst::tasks` | `join`, `ready`, `wait_any`, `wait_all` recheck the network authority associated with the tasks. |
 | `thirst::http` | `get`, `post`, `put`, `delete` as `network` |
 | `thirst::net` | TCP/UDP connect, listen/bind, accept, send, receive, and close as `network` |
 | `thirst::env` | `get`, `all` as `read`; `set` as `write` |
@@ -904,9 +927,10 @@ Governed mode wraps the functions currently declared in
 | `thirst::test` | `describe`, `it` as `write` |
 | `thirst::sqlite` | `connect`, `execute`, `close` as `write`; `query` as `read` |
 
-The capability map identifies the operations that require a grant beyond the
-namespace import. A production embedding must inspect every
-additional host adapter it exposes and route external effects through the broker.
+Other classified exports have no ambient host capability. For example,
+`tasks.cancel` retires an existing task without reading its result.
+Embeddings must review additional adapters and route external effects
+through the broker.
 
 Guarded removal on the reference and Node hosts opens exactly one named file
 or empty directory under the applicable host rules. The Node policy grants
@@ -932,7 +956,7 @@ denials and execution stops use their existing diagnostics.
 
 ## 9. All seven installed CLIs
 
-The following is the 0.9.23 command family. Use each command's `--help` for
+The following is the 0.9.24 command family. Use each command's `--help` for
 all flags and positional arguments.
 
 ### 9.1 `thirsty`
@@ -1461,9 +1485,11 @@ external head.
 ### Unicode grapheme clusters
 
 On both the reference and governed Node hosts, import `thirst::grapheme`
-to split or count Unicode 17.0 extended grapheme clusters. The import
-requires TARL admission. Grapheme splitting preserves the exact input
-characters. String indices and lengths continue to use scalar values.
+to split, count or slice Unicode 17.0 extended grapheme clusters. The
+import requires TARL admission. Use `grapheme.slice(text, 0, 8)` to keep
+up to eight clusters, or `grapheme.slice(text, 1, -1)` to omit the first
+and last. A slice preserves combining marks and emoji joiners with their
+clusters. Ordinary String indices and lengths still use scalar values.
 [Namespace reference](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
 
 ## 13. Hardened policy operation
@@ -1609,7 +1635,10 @@ wasm-pyodide
 ```
 
 The governed JavaScript profile runs checked guest code on Node and delegates
-stdout to the installed TARL capability broker. Put the policy under host control.
+stdout to the installed TARL capability broker. Repeated output in an ordinary
+run can share one broker process. Each `pour` still requires permission before
+evaluating its operand and again before writing. If a reply is lost, the host
+stops without repeating the write. Put the policy under host control.
 For example, grant `when action == "write" and target == "stdout" and authority == "reader" => ALLOW`
 and use `when true => DENY` as the fallback.
 
@@ -1618,6 +1647,14 @@ thirsty build governed_app.thirsty --target js --policy policy.tarl
 thirsty run-js governed_app.js --policy policy.tarl --authority reader
 ```
 
+When you print a struct, both ordinary hosts show its name and fields,
+such as `Row(name='water', count=4)`. A function prints as `<callable>`.
+Calling it explicitly prints its return value when passed to `pour`.
+Nested values spend the same output allowance, including quotes, separators
+and the final newline. If a record cannot fit, the host stops before writing
+that record. Earlier lines can remain visible.
+
+Rebuild ordinary governed JavaScript after the output formatting change.
 The adjacent source and selected policy must reproduce the compiled artifact.
 The ordinary Node profile uses a host-asserted subject. A governed module
 containing a single `shield` block has a signed, one-use stdout profile on both
@@ -2054,7 +2091,7 @@ Other targets that drop governance require the explicit compatibility flag.
 Install the analysis extra:
 
 ```bash
-python -m pip install "./thirsty_lang-0.9.23-py3-none-any.whl[analysis]"
+python -m pip install "./thirsty_lang-0.9.24-py3-none-any.whl[analysis]"
 ```
 
 ### LLVM object, executable, assembly, or JIT build fails
@@ -2095,12 +2132,12 @@ those requirements, and file execution bypasses the global module cache.
 ### Docker behavior does not match the published package
 
 Verify the exact versioned GHCR image and digest. Do not use the stale Docker
-Hub 0.8.1 image as evidence for 0.9.1. Verify publication of the requested image
+Hub 0.8.1 image as evidence for 0.9.24. Verify publication of the requested image
 separately before using it.
 
 ## 19. Glossary
 
-| Term | Meaning in Thirsty-Lang 0.9.23 |
+| Term | Meaning in Thirsty-Lang 0.9.24 |
 |---|---|
 | Authority | Identity requesting governed action; hardened authority is a verified signed claim, not a raw string. |
 | Broker | Central admission point for governed effects and external adapters. |
@@ -2216,7 +2253,7 @@ Security reports should be sent privately to
 
 ---
 
-- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.23 edition
+- **Document identity:** Thirsty-Lang UTF 101 (Universal Thirsty Family), 0.9.24 edition
 - **Canonical context representation:** `tarl.context.nested-json.v1`
 - **Default governed verdict:** `DENY`
 **Package build boundary:** `utf`, `utf.*`, and compatibility package

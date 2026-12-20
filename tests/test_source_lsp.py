@@ -84,6 +84,34 @@ def did_change(text, version, uri=URI):
     )
 
 
+def test_arity_message_preserves_the_utf16_call_span_without_the_index_key(tmp_path):
+    call = 'ops["private 🍹 key"]()'
+    text = (
+        "glass identity(n: Int) -> Int { return n }\n"
+        'drink ops = {"private 🍹 key": identity}\n' + call + "\n"
+    )
+    messages, stderr = run_server(
+        tmp_path,
+        rpc("initialize", {"capabilities": {}}, request=1),
+        rpc("initialized", {}),
+        did_open(text),
+        rpc("shutdown", request=2),
+        rpc("exit"),
+    )
+    assert not stderr
+    _, published, _ = messages
+    assert published["method"] == "textDocument/publishDiagnostics"
+    (diagnostic,) = published["params"]["diagnostics"]
+    assert diagnostic["code"] == "E030"
+    assert (
+        diagnostic["message"] == "Call arity mismatch for ops[...] (expected 1, got 0)"
+    )
+    assert diagnostic["range"] == {
+        "start": {"line": 2, "character": 0},
+        "end": {"line": 2, "character": len(call.encode("utf-16-le")) // 2},
+    }
+
+
 def test_versioned_utf16_diagnostics_and_nested_source_outline(tmp_path):
     declaration = (
         "type Count = Int\r\n"

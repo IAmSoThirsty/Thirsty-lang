@@ -1,6 +1,6 @@
 # Priority corrections and General Purpose Language
 
-Updated 2026-11-18 for Thirsty-Lang 0.9.1. This edition includes M3.1–M3.5
+Updated 2026-12-15 for Thirsty-Lang 0.9.24. This edition includes M3.1–M3.5
 sequence, type and governance work and M4.1 reference execution controls.
 It adds runtime checks on typed mutable aliases, the local TSCG-B v1 text-frame
 module, the packaged data-report example, the governed Node host and the
@@ -116,9 +116,9 @@ verification record determines whether integration passed.
 | Struct/interface parser errors could repeat without consuming input; standalone cascade calls missed statement checking | Fixed in current M3.2 implementation: ensure parser progress on malformed declaration members and check cascade operands/arguments as statements. Regression tests cover diagnostics and valid execution. |
 | A declaration without an initializer lost its annotation in the checker | M3.2 retained the write type. Local definite-assignment analysis now includes none in the read type until a write is established, with runtime enforcement on subsequent writes to those typed bindings. |
 | Z3 could equate Boolean true with integer 1 and admit stale assurance | Fixed in current M3.2 implementation: preserve Boolean/numeric result distinctions and reject invalid Boolean operations in modeled paths. Advance Shadow engine to 0.4.0 and convergence methods v4; older engines require explicit historical integrity verification and reanalysis for current assurance. |
-| Callable common-type joining could conceal different arities or erase a narrower known alternative through Any compatibility | Fixed in M3.4: flatten known alternatives and deduplicate exact descriptors; require every possible signature at direct and known pipe/pipeline calls. Keep mixed callable/noncallable heterogeneous joins explicitly gradual. |
+| Callable common-type joining could conceal different arities or erase a narrower known alternative through Any compatibility | Fixed in M3.4: flatten known alternatives and deduplicate exact descriptors; require every possible signature at direct and known pipe/pipeline calls. A mixed stage retains known alternatives, checks the callable inputs and includes the fallback result in the join. |
 | Runtime call binding used zip, silently dropping excess arguments or leaving missing parameters unbound | Fixed in M3.4: exact positional arity before parameter binding, body/contract evaluation, and fountain defaults. Caller argument expressions retain their existing evaluation order. `test_callable_arity.py` covers the repair; named arguments and trailing data-expression defaults now have explicit binding on both hosts. |
-| TypeVariable descriptors with different names could assign or join as the same type | Fixed in M3.4: compare names consistently; different names do not assign and join to Any. This does not implement quantified generic functions. |
+| TypeVariable descriptors with different names could assign or join as the same type | Fixed in M3.4: compare names consistently; different names remain incompatible and join as a value choice. This does not implement quantified generic functions. |
 | Pipe fallback typing treated nominal constructors as noncallable, rejecting valid calls and accepting incorrect result annotations | Fixed in M3.4: direct struct/enum constructor names retain nominal return types; struct fields supply argument checks. Explicit instances keep fallback behavior. Ambiguous nominal aliases remain Any until constructor identity has its own descriptor. |
 
 ## General Purpose Language
@@ -267,11 +267,11 @@ and omitted type arguments retain compatibility defaults. This is gradual
 typing, not a whole-program type-soundness claim.
 
 Known dictionary key types are checked on reads and writes; Any keys remain a
-dynamic boundary. Declared types survive declarations without initializers in
-the checker, while Core runtime values still begin as none. The increment does
-not provide definite-assignment analysis or add general runtime enforcement of
-variable/function annotations. Existing struct construction and field-write
-validation remains active; mutation through aliases can escape those checks.
+dynamic boundary. The checker tracks assignment on continuing paths. In Core,
+a declaration without an initializer begins as `none`. The reference and
+governed Node hosts check explicitly typed initializers and later writes,
+including captured assignments through `Any`. The checks preserve an existing
+binding when an incoming value fails its declared contract.
 
 Connected repairs ensure malformed struct/interface parsing makes progress and
 standalone cascade statements check their operands. Shadow's Boolean/numeric
@@ -341,8 +341,8 @@ ambiguous nominal aliases and Task/cascade operands remained `Any`; runtime
 cascade awaited its result while the checker described `Task[T]`. M3.5 addresses
 those recorded constructor and cascade gaps below.
 
-The runtime requires exact positional arity for ordinary functions, lambdas,
-morphs, governed functions, bound fountain methods, and fountain construction.
+The runtime checks required arguments and accepts declared defaults for functions,
+lambdas, morphs, governed functions, bound methods and fountain constructors.
 Struct construction retains its existing exact field count. The checks precede
 callee parameter binding, body execution, contract predicates, and function-policy
 evaluation; fountain construction checks before field defaults. Existing caller
@@ -359,13 +359,14 @@ iterator once, and preserves sequencing, per-iteration scope, exceptions,
 returns, cascades, and governance denials. Host `__getitem__` sequence objects
 now iterate through the native protocol instead of being silently skipped.
 
-This increment does not complete M3. Lambda signature inference, unresolved
-annotation diagnostics, mutable alias validation, source generics, guest
-iterators/generators/comprehensions, and broader tooling remain open. Mixed
-callable/noncallable joins retain `Any`. Host iterator methods remain trusted
-Python code; global resource limits and cancellation remain M4. Consult the
-separate M3.4 verification record for current integration results, without
-reusing M3.1-M3.3 totals. Robotics remains deferred.
+The M3.4 verification record covers its original increment. Current behavior
+also includes checked lambda returns, direct argument inference, runtime
+checks on typed aliases, generators and comprehensions. A known mixed
+callable and noncallable choice retains both alternatives. Direct calls,
+protected branches and operator-specific results are exercised in
+`tests/test_mixed_callable_choices.py`. E030 uses a concise callee label
+and preserves the source span. Host iterator methods remain trusted Python
+code. Broader resource accounting remains in M4. Robotics remains deferred.
 
 ### M3.5 value identity and governed native values
 
@@ -375,9 +376,14 @@ nominal annotations still describe instances. Known calls, `new`, and pipes use
 the same signature checks, including every possible function/constructor
 alternative. Struct parameters follow declared fields; enum constructors take
 one argument and validate the variant value at runtime. Known noncallable calls
-and `new` report E031. Instance pipe fallbacks remain unchanged. Fountains and
-unknown/foreign values retain their existing gradual typing; this is not a
-complete object-type or source callable-annotation system.
+and `new` report E031. Instance pipe fallbacks remain unchanged. A stable
+fountain constructor now checks the explicit parameters of its initializer
+in declaration scope, including names and defaults. Direct factory reads,
+stable aliases and source exports carry their constructor identity into
+typed assignments, inputs, returns, yields and fresh collection checks.
+Callback checks use the initializer inputs and the runtime callback result
+`Any`. See `tests/test_fountain_signatures.py`. Bound methods, mutable
+factory aliases and unknown foreign values still require runtime checks.
 
 `cascade expression` is checked as the awaited expression's result, including
 known returned callbacks and nested collection types, rather than `Task[T]`.
@@ -430,6 +436,11 @@ robotics remains deferred. Final candidate evidence belongs in the separate
 
 ### Milestones and dependency order
 
+M4 [ordered set results](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-costs)
+spend the shared sequence allowance on both hosts. See
+`test_ordered_set_result_budget.py` for aliases, distinct members,
+comprehension projection order, imports and terminal stops.
+
 M4 [binary integer fields](GENERAL_PURPOSE_LANGUAGE.md#binary-integer-fields)
 reserve encoded bytes on both hosts after validation. See
 `test_binary_result_budget.py` for exact allowances, failure order,
@@ -454,7 +465,7 @@ errors and the distinction between a budget stop and denied publication.
 
 M4 [Unicode result costs](GENERAL_PURPOSE_LANGUAGE.md#unicode-result-costs)
 extend the run-wide sequence allowance to trimming, normalization, locale
-casing and grapheme splitting. Both hosts account for UTF-16 expansion
+casing, grapheme splitting and grapheme slicing. Both hosts account for UTF-16 expansion
 and contraction. The private broker checks a bounded reply allowance and
 Node charges the actual returned units. See `test_unicode_result_budget.py`.
 
@@ -650,8 +661,8 @@ inside an empty function effect bound. The same namespace now offers explicit,
 bounded NFC, NFD, NFKC, and NFKD normalization through the Python supervisor's
 Unicode database on both hosts. The separate
 [grapheme namespace](GENERAL_PURPOSE_LANGUAGE.md#unicode-grapheme-clusters)
-splits and counts Unicode 17.0 extended grapheme clusters on both hosts,
-with bounded scans, import authorization, and the full Unicode
+splits, counts and slices Unicode 17.0 extended grapheme clusters on both
+hosts with bounded scans, import authorization and the full Unicode
 conformance corpus. The [casing namespace](GENERAL_PURPOSE_LANGUAGE.md#locale-aware-unicode-casing)
 now applies bounded Unicode 17 lower and upper casing on both hosts, with
 explicit default, Turkish, Azerbaijani, and Lithuanian profiles.
@@ -909,6 +920,10 @@ uses the same commands at the compiler's guest statement locations.
 
 | Issue | Classification | Next concrete work |
 |---|---|---|
+| Positional access to standard module dictionaries selected different functions across hosts | Fixed in local development | Governed Node keeps reference order for supported exports across 29 shared modules. See `test_stdlib_order.py` and the [host inventory](THIRSTY_LANG_UTF_101.md#81-imports). The reference host retains seven additional modules and eight additional members. |
+| Identical floating-point records consumed different byte budgets on the two ordinary hosts | Fixed in local development | Both hosts use the same fixed and scientific notation boundaries. The 75-byte example in `test_stdout_display.py` now fits on both. |
+| Ordinary output could expand a shared value before checking its byte budget and reveal host implementation details | Fixed for guest stdout in local development | Both hosts traverse nested output incrementally and use portable struct and callable displays. See `test_stdout_display.py`. Rebuild and re-sign ordinary governed JS artifacts when upgrading. |
+| Repeated ordinary Node output started a process for each check and write, exhausting the execution deadline | Fixed in local development | The verified launcher reuses one stdout process per launch for bounded requests. Each request enters the policy broker independently. The private data and shield paths remain separate. See `test_js_broker_transport.py` and `test_stdout_receipts.py`. |
 | Authorized guest stdout could accumulate across a run without an output cap | Fixed in local development | Both ordinary hosts have a host-selected canonical UTF-8 stdout budget. Oversize records stop execution before publication. Reference calls and cascades share the budget. See `test_stdout_budget.py`. |
 | Oversized source and deeply nested syntax could reach decoding or recursive analysis without a common limit | Fixed in local development | Source reads, tokens, grammar nesting, AST size and pass diagnostics are bounded before either host runs code. See [frontend source limits](EXECUTION_CONTROL.md#frontend-source-limits) and `test_frontend_limits.py`. |
 | Reference imports lacked shared source limits and Node checked total dependency bytes after initial analysis | Fixed in local development | Both import paths cap attempts, nesting, and total source bytes, including repeated cached expansion. See [local source import budget](EXECUTION_CONTROL.md#local-source-import-budget) and `test_source_import_budget.py`. |
@@ -938,8 +953,8 @@ uses the same commands at the compiler's guest statement locations.
 | Loop variables lost known element/key types and noniterables silently skipped execution | Fixed now in M3.4 | Known iterable descriptors retain element/key identity; E025 rejects known noniterables and native iteration raises for dynamic invalid values. Unknown Any and host iterators retain the documented dynamic/trusted boundary. |
 | Explicit annotations could silently fall back to Any | Fixed in local development | The shared checker reports E026 for unknown names and unsupported generic constructors in checked entry files and imports. Known forward declarations and explicit Any remain supported. The reference runtime rejects type checks against nominal definitions that are pending initialization. |
 | Filtering and projection required temporary loops or standard-library callbacks | Reservoir, dictionary and ordered set comprehensions work on reference and governed Node | Chained clauses verify dependent sources, per-clause filters, lexical shadowing, cursor cleanup and terminal denial, along with ordered dictionary key admission before value evaluation. |
-| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Inference for stored callables, mixed callable/noncallable joins, and quantified generics require separate follow-up. |
-| Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Fountain typing remains gradual. |
+| Function parameter variance and callable common types erased incompatible possibilities | Fixed now in M3.4 | Contravariant parameters, covariant returns, exact retained alternatives, and checks against every known signature. Source `Callable` annotations also work on both hosts. Lambda result inference uses checked completion paths. Direct lambda invocations infer parameters from arguments and omitted defaults. Mixed callable and noncallable choices retain all known types. Inference for stored callables and quantified generics require separate follow-up. |
+| Constructor aliases and nominal instances shared one descriptor | Fixed in 0.9.1; consult its integration record | ConstructorType retains struct/enum constructor identity through aliases, selections, and calls; known instances are not callable and constructor values cannot satisfy instance annotations. Stable fountain constructors check initializer signatures in development. Member access remains gradual. |
 | Cascade returned an awaited value while the checker described Task[T] | Fixed in 0.9.1; consult its integration record | Actual result inference covers callbacks, aliases, collections, and pipes; noncallable operands evaluate once. A general runtime Task-value protocol remains separate work. |
 | Governed native arguments/receivers/results and callback mutation could invalidate admission | Fixed in 0.9.1; consult its integration record | Bounded registered projection, receiver inclusion, reserved result binding, live snapshot checkpoints, and original policy-context proof binding; final evidence is recorded separately for M3.5. |
 | Governed predicates could reorder a dictionary or split shared collections without changing the policy hash | Fixed at checkpoints in local development | Both hosts compare order and sharing during projection. See `test_governed_container_integrity.py`. |

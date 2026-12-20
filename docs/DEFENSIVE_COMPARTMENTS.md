@@ -1,6 +1,6 @@
 # Defensive execution with `shield`
 
-**Thirsty-Lang 0.9.1.** The first milestone implements a one-use stdout grant, voluntary surrender and a host stop at the dispatch boundary. The later milestones below extend protection to the worker process and additional effects. The unit of authority is one host-owned run and its descendants.
+**Thirsty-Lang 0.9.24.** The first milestone implements a one-use stdout grant, voluntary surrender and a host stop at the dispatch boundary. The later milestones below extend protection to the worker process and additional effects. The unit of authority is one host-owned run and its descendants.
 
 ## Where the language stands
 

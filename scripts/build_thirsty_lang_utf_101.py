@@ -24,7 +24,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
-from urllib.parse import quote
+from urllib.parse import quote, unquote
 
 try:
     import reportlab
@@ -375,6 +375,7 @@ class Heading(Paragraph):
         super().__init__(text, style)
         self.toc_level = level
         self.bookmark_key = key
+        self.markdown_key: str | None = None
         self.plain_text = re.sub(r"<[^>]+>", "", text)
 
 
@@ -645,6 +646,8 @@ class CanonicalDocTemplate(BaseDocTemplate):
         key = flowable.bookmark_key
         level = flowable.toc_level
         self.canv.bookmarkPage(key)
+        if flowable.markdown_key:
+            self.canv.bookmarkPage(flowable.markdown_key)
         if level <= 2:
             self.canv.addOutlineEntry(
                 flowable.plain_text, key, level=level, closed=level > 0
@@ -715,9 +718,18 @@ def plain_markdown(value: str) -> str:
     return value.strip()
 
 
+def _fragment_key(source: Path, fragment: str) -> str:
+    """Scope Markdown anchors to their own source in the combined manual."""
+    path = source.relative_to(ROOT) if source.is_relative_to(ROOT) else source
+    identity = path.as_posix() + "\0" + fragment
+    return "md-" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
 def resolve_link(target: str, source: Path) -> str:
     target = html.unescape(target).strip()
-    if target.startswith(("https://", "http://", "mailto:", "#")):
+    if target.startswith("#") and len(target) > 1:
+        return "#" + _fragment_key(source, unquote(target[1:]))
+    if target.startswith(("https://", "http://", "mailto:")):
         return target
     path_part, marker, fragment = target.partition("#")
     if not path_part:
@@ -876,7 +888,8 @@ class MarkdownRenderer:
                 self.styles["PartKicker"],
             )
         )
-        flows.append(self.heading(html.escape(document.title), 0, "PartTitle"))
+        part = self.heading(html.escape(document.title), 0, "PartTitle")
+        flows.append(part)
         flows.append(
             Paragraph(
                 f'Maintained source: <font name="Courier">{html.escape(source_label)}</font>',
@@ -886,7 +899,9 @@ class MarkdownRenderer:
         flows.append(ArchitectureFlow(LETTER[0] - 1.34 * inch, dark=False))
         flows.append(HRFlowable(width="100%", color=LINE, thickness=1.1, spaceAfter=13))
         text = document.path.read_text(encoding="utf-8")
-        flows.extend(self.render_markdown(text, document.path, skip_first_h1=True))
+        flows.extend(
+            self.render_markdown(text, document.path, skip_first_h1=True, part=part)
+        )
         return flows
 
     def render_markdown(
@@ -895,11 +910,13 @@ class MarkdownRenderer:
         source: Path,
         *,
         skip_first_h1: bool = False,
+        part: Heading | None = None,
     ) -> list[Flowable]:
         lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
         flows: list[Flowable] = []
         paragraph: list[str] = []
         first_h1_seen = False
+        anchors: set[str] = set()
 
         def flush_paragraph() -> None:
             if not paragraph:
@@ -948,9 +965,20 @@ class MarkdownRenderer:
                 flush_paragraph()
                 markdown_level = len(heading_match.group(1))
                 title = heading_match.group(2).rstrip("#").strip()
+                plain = plain_markdown(title).lower()
+                stem = re.sub(r"[^\w -]", "", plain).replace(" ", "-")
+                slug = stem
+                suffix = 0
+                while slug in anchors:
+                    suffix += 1
+                    slug = f"{stem}-{suffix}"
+                anchors.add(slug)
+                anchor = _fragment_key(source, slug)
                 if markdown_level == 1 and not first_h1_seen:
                     first_h1_seen = True
                     if skip_first_h1:
+                        if part is not None:
+                            part.markdown_key = anchor
                         index += 1
                         continue
                 # Each maintained document is wrapped by a generated level-0
@@ -960,9 +988,11 @@ class MarkdownRenderer:
                 if markdown_level >= 4:
                     style_name = "H4"
                     toc_level = 2
-                flows.append(
-                    self.heading(inline_markup(title, source), toc_level, style_name)
+                heading = self.heading(
+                    inline_markup(title, source), toc_level, style_name
                 )
+                heading.markdown_key = anchor
+                flows.append(heading)
                 index += 1
                 continue
             if (

@@ -690,14 +690,14 @@ function __zip(...values) {
   }
   return result;
 }
-function __distinct(values, loc, keyOf, reserveResult = false) {
+function __distinct(values, loc, keyOf) {
   const first = new Map();
   for (const item of values) {
     __step(loc);
     const key = keyOf(item);
     if (first.has(key)) continue;
     if (first.size >= __sequenceLimit) throw new RangeError('JS sequence resource limit exceeded');
-    if (reserveResult) __reserveSequenceUnits(1);
+    __reserveSequenceUnits(1);
     first.set(key, item);
   }
   return first;
@@ -751,39 +751,6 @@ function __dictionarySnapshot(value, kind) {
 }
 function __collections() {
   return new Map([
-    ['kind', __stdlibFunction(__kind, 1)],
-    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __collectionSnapshot(values)), 0, 1)],
-    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __collectionSnapshot(values, true, __checkedByte)), 0, 1)],
-    ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
-    ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
-    ['to_list', __stdlibFunction(values => __collectionSnapshot(values), 1)],
-    ['keys', __stdlibFunction(value => __dictionarySnapshot(value, 'keys'), 1)],
-    ['values', __stdlibFunction(value => __dictionarySnapshot(value, 'values'), 1)],
-    ['items', __stdlibFunction(value => __dictionarySnapshot(value, 'items'), 1)],
-    ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
-    ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
-    ['has', __stdlibFunction(__collectionHas, 2)],
-    ['dict', __stdlibFunction((pairs = []) => {
-      const result = new __GuestDictionary();
-      for (const entry of __sequence(pairs)) {
-        __step('dict');
-        const tuple = __immutableSequences.get(entry);
-        const pair = tuple?.kind === 'tuple' ? tuple.items : entry;
-        if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
-        const key = pair[0];
-        if (result.has(key)) throw new TypeError('Duplicate dictionary key' + __keyLabel(key));
-        __checkDictionaryEntry(result, key);
-        result.set(key, pair[1]);
-      }
-      return result;
-    }, 0, 1)],
-    ['set', __stdlibFunction((values = []) => __makeSet(__sequence(values), 'set'), 0, 1)],
-    ['flatten', __stdlibFunction(__flatten, 1)],
-    ['zip', __stdlibFunction(__zip, 0, Infinity)],
-    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique', __collectionKeys(), true).values()), 1)],
-    ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
-    ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],
-    ['set_difference', __stdlibFunction((left, right) => __setOperation(left, right, 'difference'), 2)],
     ['map', __stdlibFunction((fn, values) => {
       const result = [];
       __transform(fn, values, value => result.push(value));
@@ -811,6 +778,40 @@ function __collections() {
       if (!haveValue) throw new TypeError('reduce() of empty iterable with no initial value');
       return total;
     }, 2, 3)],
+    ['sort', __stdlibFunction(__stableSort, 1, 3)],
+    ['unique', __stdlibFunction(values => Array.from(__distinct(__sequence(values), 'unique', __collectionKeys()).values()), 1)],
+    ['flatten', __stdlibFunction(__flatten, 1)],
+    ['zip', __stdlibFunction(__zip, 0, Infinity)],
+    ['dict', __stdlibFunction((pairs = []) => {
+      const result = new __GuestDictionary();
+      for (const entry of __sequence(pairs)) {
+        __step('dict');
+        const tuple = __immutableSequences.get(entry);
+        const pair = tuple?.kind === 'tuple' ? tuple.items : entry;
+        if (!Array.isArray(pair) || pair.length !== 2) throw new TypeError('Expected a key/value pair');
+        const key = pair[0];
+        if (result.has(key)) throw new TypeError('Duplicate dictionary key' + __keyLabel(key));
+        __checkDictionaryEntry(result, key);
+        result.set(key, pair[1]);
+      }
+      return result;
+    }, 0, 1)],
+    ['keys', __stdlibFunction(value => __dictionarySnapshot(value, 'keys'), 1)],
+    ['values', __stdlibFunction(value => __dictionarySnapshot(value, 'values'), 1)],
+    ['items', __stdlibFunction(value => __dictionarySnapshot(value, 'items'), 1)],
+    ['has', __stdlibFunction(__collectionHas, 2)],
+    ['with_item', __stdlibFunction((value, key, item) => __mergeMaps(value, [[key, item]], true), 3)],
+    ['merge', __stdlibFunction((left, right, overwrite = false) => __mergeMaps(left, __mapping(right), overwrite), 2, 3)],
+    ['tuple', __stdlibFunction((values = []) => __immutable('tuple', __collectionSnapshot(values)), 0, 1)],
+    ['set', __stdlibFunction((values = []) => __makeSet(__sequence(values), 'set'), 0, 1)],
+    ['set_union', __stdlibFunction((left, right) => __setOperation(left, right, 'union'), 2)],
+    ['set_intersection', __stdlibFunction((left, right) => __setOperation(left, right, 'intersection'), 2)],
+    ['set_difference', __stdlibFunction((left, right) => __setOperation(left, right, 'difference'), 2)],
+    ['bytes', __stdlibFunction((values = []) => __immutable('bytes', __collectionSnapshot(values, true, __checkedByte)), 0, 1)],
+    ['encode_utf8', __stdlibFunction(__encodeUtf8, 1)],
+    ['decode_utf8', __stdlibFunction(__decodeUtf8, 1)],
+    ['to_list', __stdlibFunction(values => __collectionSnapshot(values), 1)],
+    ['kind', __stdlibFunction(__kind, 1)],
     ['group_by', __stdlibFunction((fn, values) => {
       const result = new __GuestDictionary();
       __transform(fn, values, (key, value) => {
@@ -834,7 +835,6 @@ function __collections() {
       }
       return total;
     }, 1)],
-    ['sort', __stdlibFunction(__stableSort, 1, 3)],
   ]);
 }
 function __encodeJson(value) {
@@ -1021,16 +1021,6 @@ function __files() {
     }
     return __immutable('bytes', bytes);
   }, 1, 2)],
-  ['exists', __stdlibFunction(path => __readInput('file-exists', {value: __inputPath(path)}), 1)],
-  ['list_dir', __stdlibFunction(path => __readInput('list-directory', {value: __inputPath(path)}), 1)],
-  ['mkdir', __stdlibFunction(path => {
-    if (__pure) throw new Error('Output effects are not allowed in a pure module');
-    return __broker('make-directory', {value: __inputPath(path)});
-  }, 1)],
-  ['remove', __stdlibFunction(path => {
-    if (__pure) throw new Error('Output effects are not allowed in a pure module');
-    return __broker('remove-entry', {value: __inputPath(path)});
-  }, 1)],
   ['write_file_atomic', __stdlibFunction((path, text) => {
     if (__pure) throw new Error('Output effects are not allowed in a pure module');
     if (typeof path !== 'string' || Buffer.byteLength(path, 'utf8') > 4096 ||
@@ -1052,7 +1042,17 @@ function __files() {
       buffer[index] = Number(record.items[index]);
     }
     return __broker('write-bytes', {value: path, hex: buffer.toString('hex')});
-  }, 2)]]);
+  }, 2)],
+  ['exists', __stdlibFunction(path => __readInput('file-exists', {value: __inputPath(path)}), 1)],
+  ['list_dir', __stdlibFunction(path => __readInput('list-directory', {value: __inputPath(path)}), 1)],
+  ['mkdir', __stdlibFunction(path => {
+    if (__pure) throw new Error('Output effects are not allowed in a pure module');
+    return __broker('make-directory', {value: __inputPath(path)});
+  }, 1)],
+  ['remove', __stdlibFunction(path => {
+    if (__pure) throw new Error('Output effects are not allowed in a pure module');
+    return __broker('remove-entry', {value: __inputPath(path)});
+  }, 1)]]);
 }
 function __environment() {
   return new Map([['get', __stdlibFunction((key, fallback = '') => {

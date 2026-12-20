@@ -3,6 +3,7 @@ Thirsty-Lang — A governance-first programming language
 Part of the Universal Thirsty Family (UTF) language stack.
 """
 
+from utf._version import PACKAGE_VERSION as _package_version
 from utf.thirsty_lang.ast import (
     ArmorExpr,
     AssignStmt,
@@ -125,12 +126,11 @@ def main():
     return _cli_main()
 
 
-try:
-    from importlib.metadata import version as _version
+if _package_version is None:
+    __version__ = "0.9.24"  # fallback
+else:
+    __version__ = _package_version
 
-    __version__ = _version("thirsty-lang")
-except Exception:
-    __version__ = "0.9.23"  # fallback
 __all__ = [
     "Token",
     "TokenType",

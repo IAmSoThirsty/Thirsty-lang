@@ -5,6 +5,29 @@ All notable changes to Thirsty-Lang are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.9.24] - 2026-12-15
+
+Development commits 221–230 after 0.9.1, ending at `76a170a8ea344bcab0425ac4af22441d9a0af4ab`. Local release tag `pypi-v0.9.24`.
+
+Use `thirst::grapheme.slice(text, start, stop)` to select whole Unicode 17
+grapheme clusters. Both hosts charge the selected UTF-16 units before copying.
+Distinct ordered-set results now consume the shared sequence allowance,
+including when the allowance is zero. Rebuild governed JavaScript artifacts
+with this release and renew their signatures before deployment. The v1
+stdout shield retains its original decimal export order so previously
+signed shield programs can still be verified.
+
+- Charge distinct ordered set results on both governed hosts (`e8a70662d7f8`)
+- Keep syntax trees out of arity diagnostics and verify mixed pipeline choices (`6025ea87bdb1`)
+- Check stable fountain constructor calls in declaration scope (`2c77e58a0540`)
+- Enforce declared binding types on initialization and captured writes (`e60a37e58ab6`)
+- Distinguish stable fountain factories from instances at typed value boundaries (`377cd16d1b94`)
+- Reuse the governed Node stdout broker while reauthorizing each publication (`fbbe25ffe316`)
+- Bound nested guest stdout and align record and float formatting across hosts (`ead13699feb0`)
+- Preserve reference export order for governed Node standard modules (`2fdf44736973`)
+- Bind reported language and TARL versions to the imported package (`989b0a403726`)
+- Slice Unicode grapheme clusters within shared execution limits on both hosts (`76a170a8ea34`)
+
 ## [0.9.23] - 2026-12-12
 
 Development commits 211–220 after 0.9.1, ending at `f0f4acf9b7a66608ab2ee923395d61d0241d8c8e`. Local release tag `pypi-v0.9.23`.

@@ -143,7 +143,7 @@ from utf.thirsty_lang.invocation_instructions import (
     CallInstruction,
     PipelineInstruction,
 )
-from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME
+from utf.thirsty_lang.js_decimal import DECIMAL_RUNTIME, SHIELD_V1_DECIMAL_RUNTIME
 from utf.thirsty_lang.sequence_comparison import MAX_COMPARISON_DEPTH
 from utf.thirsty_lang.sequences import MAX_SEQUENCE_RESULT_UNITS, RESERVOIR_MODULE
 from utf.thirsty_lang.shield_profile import (
@@ -2933,7 +2933,8 @@ def _emit_js_module(
         elif isinstance(stmt, DeclareVariable):
             annotation = stmt.annotation
             descriptor = stmt.binding_type if annotation is not None else None
-            field = stmt.initializer is None and annotation is not None
+            # An explicit scalar or nominal type applies from the first write.
+            field = annotation is not None
         else:
             descriptor = (
                 checked.resolve_annotation(stmt, annotation)
@@ -3260,7 +3261,7 @@ function __truth(v) {
   }
   throw new Error('Unsupported operator');
 }
-""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n") + DECIMAL_RUNTIME
+""".replace("/*__REPEAT_INDEX_MAX__*/", f"{sys.maxsize}n")
 
 _JS_INTEGER_LIMIT_HELPERS = r"""const __integerBitLimit = Number(
   process.env./*__INTEGER_BITS_ENV__*/ ?? /*__DEFAULT_MAX_INTEGER_BITS__*/
@@ -3405,7 +3406,7 @@ function __sequencePair(op, a, b, depth) {
 """.replace("/*__PAIR_DEPTH__*/", str(MAX_COMPARISON_DEPTH))
 
 _JS_PRIMITIVES_WITH_CONCAT = (
-    _JS_PRIMITIVES_TEMPLATE.replace(
+    (_JS_PRIMITIVES_TEMPLATE + DECIMAL_RUNTIME).replace(
         "/*__SEQUENCE_RESULT_LIMIT__*/", str(MAX_SEQUENCE_RESULT_UNITS)
     )
     .replace(
@@ -3469,7 +3470,8 @@ _JS_SHIELD_TEXT_ORDER = """  if (['<','<=','>','>='].includes(op) && typeof a ==
   }
 """
 _JS_SHIELD_PRIMITIVES = _plain_integer_arithmetic(
-    _JS_PRIMITIVES_TEMPLATE.replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
+    (_JS_PRIMITIVES_TEMPLATE + SHIELD_V1_DECIMAL_RUNTIME)
+    .replace("/*__SEQUENCE_RESULT_LIMIT__*/", "1000000")
     .replace("/*__RESERVE_REPEAT__*/", "")
     .replace("/*__TEXT_COMPARE__*/", "")
     .replace("/*__SHIELD_TEXT_ORDER__*/", _JS_SHIELD_TEXT_ORDER)
@@ -4625,7 +4627,7 @@ def _emit_js_stmt(
         action, _ = instruction.effect
         lines.append(f"{prefix}__broker('check-{action}');")
         lines.append(
-            f"{prefix}__broker('{action}', {{text: __display({emit(instruction.value)})}});"
+            f"{prefix}__broker('{action}', {{text: __stdoutText({emit(instruction.value)})}});"
         )
     else:
         raise ValueError(f"JS target does not support statement {type(stmt).__name__}")

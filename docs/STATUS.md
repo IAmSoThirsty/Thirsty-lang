@@ -1,6 +1,6 @@
 # Feature Status
 
-Thirsty-Lang 0.9.1. The [UTF 101 manual](THIRSTY_LANG_UTF_101.md) explains the
+Thirsty-Lang 0.9.24. The [UTF 101 manual](THIRSTY_LANG_UTF_101.md) explains the
 installed release. The [development plan](DEVELOPMENT_PLAN.md) tracks remaining
 work. The [threat model](THREAT_MODEL.md) and the Competence Register below
 retain their independent acceptance criteria.

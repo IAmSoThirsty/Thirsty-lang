@@ -151,6 +151,101 @@ pour count + ticket.value
     )
 
 
+def test_initialized_bindings_reject_dynamic_values_without_mutation(tmp_path):
+    program = """struct Ticket { value: Int }
+struct Other { value: Int }
+fountain Item {}
+drink Factory = Item
+drink mut checks = 0
+drink wrong: Any = "bad"
+drink number: Any = 1
+drink flag: Any = true
+drink absent: Any = none
+drink unlike: Any = Other(7)
+drink ticket: Any = Ticket(9)
+drink raw: Any = Factory
+spillage { drink a: Int = wrong } error { checks = checks + 1 }
+spillage { drink b: Int = flag } error { checks = checks + 1 }
+spillage { drink c: Float = flag } error { checks = checks + 1 }
+spillage { drink d: Bool = number } error { checks = checks + 1 }
+spillage { drink e: String = number } error { checks = checks + 1 }
+spillage { drink f: Ticket = unlike } error { checks = checks + 1 }
+spillage { drink g: Ticket = absent } error { checks = checks + 1 }
+spillage { drink h: Int = raw } error { checks = checks + 1 }
+spillage { drink i: String = raw } error { checks = checks + 1 }
+spillage { drink j: Item = raw } error { checks = checks + 1 }
+drink mut current: Ticket = ticket
+drink mut count: Int = number
+spillage { current = unlike } error { checks = checks + 1 }
+spillage { count = wrong } error { checks = checks + 1 }
+drink widened: Float = number
+drink copy: Any = wrong
+pour checks
+pour current.value
+pour count
+pour widened + 2.5
+pour copy
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output="12\n9\n1\n3.5\nbad\n",
+    )
+
+
+def test_initialized_binding_keeps_its_contract_across_captured_writes(tmp_path):
+    program = """drink mut limit: Int = 5
+glass change(value: Any) {
+    limit = value
+}
+spillage { change("wrong") } error { pour "rejected" }
+pour limit
+change(8)
+pour limit
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output="rejected\n5\n8\n",
+    )
+
+
+def test_dynamic_initializer_stops_before_following_effect_on_both_hosts(tmp_path):
+    program = """type Limit = Int
+drink input: Any = "bad"
+drink limit: Limit = input
+pour "unreachable"
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        code=1,
+        output="",
+        error="typed value requires Int",
+    )
+
+
+def test_failed_shadow_binding_evaluates_the_input_once_and_preserves_outer(tmp_path):
+    program = """drink mut calls = 0
+drink count: Int = 7
+glass read_count(value: Int) -> Any {
+    calls = calls + 1
+    return "wrong"
+}
+spillage {
+    drink count: Int = read_count(count)
+    pour "accepted"
+} error { pour count }
+pour calls
+pour count
+"""
+    run_both(
+        tmp_path,
+        *compile_program(tmp_path, program),
+        output="7\n1\n7\n",
+    )
+
+
 def test_deferred_typed_write_keeps_the_contract_when_a_closure_escapes(tmp_path):
     program = """glass build() {
     drink mut value: Int

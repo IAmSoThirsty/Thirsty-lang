@@ -218,7 +218,7 @@ def test_callable_mixed_with_noncallable_is_not_an_unconstrained_dynamic_call():
     assert_rejected(
         "glass identity(value: Int) -> Int { return value }\n"
         "drink values = [identity, 0]\nvalues[0](1)",
-        codes=("E031", "E901"),
+        codes=("E031",),
     )
 
 

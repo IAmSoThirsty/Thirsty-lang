@@ -517,6 +517,12 @@ class ExecutionDomain:
                 run.stop(str(error))
                 run.check()
 
+    def check_stdout_size(self, size: int) -> None:
+        """Check a prospective record against the live balance without spending."""
+        run = _CURRENT_RUN.get()
+        if run is not None:
+            run.check_stdout(size)
+
     def prepare_stdout(self, record: str | None = None) -> None:
         """Check space for a record, or reserve its exact canonical UTF-8 size."""
         run = _CURRENT_RUN.get()

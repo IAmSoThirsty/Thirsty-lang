@@ -1,9 +1,10 @@
 """Canonical stdout and import checks for the governed JavaScript host.
 
-The host sends one UTF-8 JSON request per process. A bind validates the policy
+The host sends a UTF-8 JSON request for every check. A bind validates the policy
 and asserted subject, check-write requests permission, and write requests it
 again immediately before publishing UTF-8 bytes to stdout. JSON operations
-send their results over a pipe read by the verified Node host.
+send their results over a pipe read by the verified Node host. Verified stdout
+sessions publish directly on inherited stdout and acknowledge on descriptor 3.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, closing, contextmanager
@@ -175,15 +177,21 @@ _STATIC_FUNCTIONS = {
     "MATCHES",
 }
 _CSV_OPERATIONS = {"csv-parse": csv_codec.parse, "csv-stringify": csv_codec.stringify}
-_GRAPHEME_OPERATIONS = {
+_GRAPHEME_OPERATIONS: dict[str, Callable[..., object]] = {
     grapheme_tools.SPLIT_OP: grapheme_tools.split,
     grapheme_tools.COUNT_OP: grapheme_tools.count,
+    grapheme_tools.SLICE_OP: grapheme_tools.slice_offsets,
 }
 _CASING_OPERATIONS = {
     casing_tools.LOWER_OP: casing_tools.lower,
     casing_tools.UPPER_OP: casing_tools.upper,
 }
-_UNICODE_RESULTS = {"normalize-text", *_CASING_OPERATIONS, grapheme_tools.SPLIT_OP}
+_UNICODE_RESULTS = {
+    "normalize-text",
+    *_CASING_OPERATIONS,
+    grapheme_tools.SPLIT_OP,
+    grapheme_tools.SLICE_OP,
+}
 _TZ_INSTANT_OPERATIONS: dict[str, Callable[[int, str], str | int]] = {
     timezone_tools.FORMAT_OP: timezone_tools.format_local,
     timezone_tools.OFFSET_OP: timezone_tools.offset_seconds,
@@ -436,6 +444,7 @@ def _serve(
     *,
     private_json: bool = False,
     private_session: bool = False,
+    stdout_session: bool = False,
     tasks: TaskScope | None = None,
     streams: https_stream.HttpsStreamScope | None = None,
     network_budget: NetworkBudget | None = None,
@@ -464,6 +473,10 @@ def _serve(
         op = request.get("op")
         if type(op) is not str:
             raise ValueError("expected an operation name")
+        if stdout_session and (
+            private_json or private_session or op not in ("check-write", "write")
+        ):
+            raise ValueError("Unexpected stdout session operation")
         keys = {"op", "policy", "authority"}
         context_schema = None
         schema_hash = os.environ.get("THIRSTY_JS_CONTEXT_SCHEMA_HASH")
@@ -538,6 +551,12 @@ def _serve(
                     keys.add("occurrence")
             elif op in _GRAPHEME_OPERATIONS:
                 keys.add("grapheme_version")
+                if op == grapheme_tools.SLICE_OP:
+                    keys.update({"start", "stop", "result_units"})
+                    for field in ("start", "stop"):
+                        position = request.get(field)
+                        if type(position) is not int or abs(position) > MAX_TEXT_BYTES:
+                            raise ValueError("Invalid grapheme slice position")
             elif op == "json-parse-checked":
                 keys.add("schema")
             elif op == "governed-call":
@@ -1074,6 +1093,8 @@ def _serve(
                     return 1
                 data_operation = _GRAPHEME_OPERATIONS[op]
                 data_args = (request["value"],)
+                if op == grapheme_tools.SLICE_OP:
+                    data_args += (request["start"], request["stop"])
                 failure = "Grapheme operation failed"
             elif op in _CASING_OPERATIONS:
                 if request["casing_version"] != CASING_VERSION:
@@ -1421,9 +1442,25 @@ def _session_network_budget() -> NetworkBudget | None:
     return NetworkBudget(int(operations), int(input_bytes))
 
 
+def _serve_stdout_session() -> int:
+    """Keep the pipe and process alive, with fresh admission for every request."""
+    mode = os.fstat(3).st_mode
+    if not (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode)):
+        raise ValueError("Missing stdout broker control pipe")
+
+    def publish(request: BinaryIO, _reply: BinaryIO, diagnostics: TextIO) -> int:
+        # Never copy output into the acknowledgment or replay a lost response.
+        return _serve(request, sys.stdout.buffer, diagnostics, stdout_session=True)
+
+    with os.fdopen(3, "wb") as control:
+        return serve_session(sys.stdin.buffer, control, publish)
+
+
 def main() -> int:
     try:
         arguments = sys.argv[1:]
+        if arguments == ["--stdout-session"]:
+            return _serve_stdout_session()
         if arguments == ["--private-session"]:
             network_budget = _session_network_budget()
             deadline = int(os.environ.get("THIRSTY_JS_DEADLINE_NS", "0"))

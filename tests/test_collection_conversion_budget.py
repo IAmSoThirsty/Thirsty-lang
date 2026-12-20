@@ -35,7 +35,7 @@ def test_guide_conversion_pipeline(tmp_path):
     ("name", "source", "cost", "size"),
     [
         ("tuple", "[1, 2, 3]", 3, 3),
-        ("to_list", "c.set([1, 1, 2])", 2, 2),
+        ("to_list", "c.set([1, 1, 2])", 4, 2),
         ("bytes", "[0, 255]", 2, 2),
         ("encode_utf8", '"aΩ🌊"', 7, 7),
         ("decode_utf8", "[97,206,169,240,159,140,138]", 4, 3),

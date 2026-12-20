@@ -181,7 +181,7 @@ NO_AMBIENT_STDLIB_EXPORTS: dict[str, frozenset[str]] = {
             "median",
         }
     ),
-    grapheme_tools.MODULE: frozenset({"split", "count"}),
+    grapheme_tools.MODULE: frozenset({"split", "count", "slice"}),
     casing_tools.MODULE: frozenset({"lower", "upper"}),
     decimal_statistics.MODULE: frozenset(
         {"variance", "sample_variance", "stddev", "sample_stddev"}
@@ -340,7 +340,11 @@ def _make_text_module() -> dict:
 
 
 def _make_grapheme_module() -> dict:
-    return {"split": grapheme_tools.split, "count": grapheme_tools.count}
+    return {
+        "split": grapheme_tools.split,
+        "count": grapheme_tools.count,
+        "slice": grapheme_tools.slice_text,
+    }
 
 
 def _make_time_module() -> dict:
@@ -1025,7 +1029,6 @@ class _OrderedSet:
         values=(),
         *,
         populate: Callable[[Callable[[Any], None]], None] | None = None,
-        reserve_result: bool = False,
     ):
         ordered: dict[Any, None] = {}
 
@@ -1036,8 +1039,7 @@ class _OrderedSet:
                 return
             if len(ordered) >= MAX_SEQUENCE_RESULT_UNITS:
                 raise ValueError("Sequence resource limit exceeded")
-            if reserve_result:
-                charge_sequence_result(1)
+            charge_sequence_result(1)
             ordered[value] = None
 
         for value in values:
@@ -1159,7 +1161,7 @@ def _make_collections_module() -> dict:
         return stable_sort(_collection_snapshot(sequence(values)), reverse, key)
 
     def unique(values) -> list:
-        return list(_OrderedSet(sequence(values), reserve_result=True))
+        return list(_OrderedSet(sequence(values)))
 
     def flatten(values) -> list:
         # Bound visits as well as output: shared empty lists can expand exponentially.

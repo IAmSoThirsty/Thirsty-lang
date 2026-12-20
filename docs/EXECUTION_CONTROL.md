@@ -1,6 +1,6 @@
 # Execution control and lexical scope
 
-Thirsty-Lang 0.9.1 gives each reference interpreter finite cooperative
+Thirsty-Lang 0.9.24 gives each reference interpreter finite cooperative
 execution limits, ownership of its active state, shared import scheduling and
 explicit teardown. Native callables resolve lexical names in their defining
 scope. Process isolation and the broader M4 portable-execution requirements
@@ -46,6 +46,25 @@ covers an in-flight broker request and its workers.
 This transport changes the verified launcher. Existing artifact bytes,
 signatures, and program source locations remain usable through the same
 artifact verification rules.
+
+### Ordinary Node stdout
+
+The verified launcher starts a separate stdout broker on the first
+eligible output request. The broker processes one request at a time and
+exits with the launch. Every `pour` still checks permission before the
+operand runs. It checks again just before publication. Nested output
+performs its own checks in evaluation order. Each request gets fresh
+policy, authority, effect-bound and audit checks.
+
+The broker writes the approved UTF-8 bytes and newline directly to
+inherited stdout. A separate pipe on descriptor 3 carries bounded
+acknowledgments and diagnostics to the worker. The private data broker
+continues to refuse stdout operations. Records larger than the frame
+limit use the original direct process, subject to the same output budget.
+A missing or malformed reply ends execution. The launcher never resends a
+record whose publication is uncertain. The deadline still covers the
+entire process tree. Shielded dispatch uses its separate grant and stop
+controls.
 
 ## Windows process containment
 
@@ -122,6 +141,24 @@ the reference host, reentrant calls and cascades. A reference call into
 another interpreter can tighten the limit for the remainder of the current
 run. A fresh run gets a fresh allowance. A `pour` reached with no bytes
 remaining stops before evaluating its expression.
+
+### Formatting a record within the remaining allowance
+
+Ordinary reference and governed Node runs account for the final line feed,
+separators, field names and escaped text while formatting a record. Both
+hosts visit list, dictionary, tuple, ordered set, result and struct values
+incrementally. A shared value costs space at each occurrence. A reference
+back to a container on the current path prints a cycle marker. Traversal
+uses an explicit stack, so deeply nested values do not require a matching
+number of host language calls. Large quoted strings and bytes use bounded
+escape buffers. The reference host rechecks the live run as it builds the
+record. The final reservation counts the whole record once.
+
+For example, a 24-byte allowance stops `pour ["x" * 1024] * 4096` on the
+first element. The output budget does not bound allocation while evaluating
+the expression itself. Other limits still apply, including existing step
+costs for tuple fields and quoting on Node. Host-provided Python objects
+can run their own formatting code and remain trusted.
 
 Each record must fit in the remaining budget before its stdout adapter may
 write it. Exceeding the budget stops execution with status 1, including
@@ -444,7 +481,11 @@ remaining result allowance before encoding a reply.
 spend the UTF-16 length of their output. This includes `text.trim`,
 `text.normalize`, `casing.upper` and `casing.lower`. A grapheme split
 spends the original text length in UTF-16 units plus one slot per cluster.
-A grapheme count returns an integer and spends no sequence units. Invalid
+A grapheme count returns an integer and spends no sequence units.
+A grapheme slice reserves the selected UTF-16 units before copying any text.
+It scans the entire input even for empty intervals. A negative start or
+stop requires one extra full scan to count clusters. The broker checks the
+remaining allowance before returning the two UTF-16 offsets to Node. Invalid
 forms, profiles and individual size violations remain ordinary errors
 without a result charge.
 
@@ -474,6 +515,21 @@ the resulting UTF-16 units before creating the full string. Malformed
 input to either codec spends no result units. The individual ceiling is
 1,000,000 bytes for encoded output or decoder input. A supplementary
 character uses four bytes in UTF-8 and two result units when decoded.
+
+[Ordered sets](GENERAL_PURPOSE_LANGUAGE.md#ordered-set-costs) reserve one
+unit immediately before retaining a new member. The constructor, set
+comprehensions and set algebra use the same rule. Each candidate still
+costs a visit and any applicable key traversal steps. Invalid keys and
+duplicates leave the result allowance unchanged. An error after a
+successful insertion leaves its cost spent. `unique` charges each
+distinct member once.
+
+In a set comprehension each selected row spends a comprehension entry
+before projection. After projection the host validates the key, checks
+membership and the individual size ceiling, then reserves a result slot
+for a distinct member. A short result allowance stops the run before
+insertion. Earlier projection effects remain visible and later
+projections never run.
 
 [Dictionary snapshots](GENERAL_PURPOSE_LANGUAGE.md#dictionary-snapshots)
 reserve one slot per key or value for `keys` and `values`. For `items`

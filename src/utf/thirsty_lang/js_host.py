@@ -1598,7 +1598,7 @@ function __immutableBinary(op, a, b, left, right) {
   }
   return __binary(op, BigInt(left.items.length), BigInt(right.items.length));
 }
-function __quotedSequence(value, bytes = false) {
+function __quotedSequence(value, bytes = false, emit = null) {
   let single = false, double = false;
   for (const point of value) {
     __step('sequence display');
@@ -1618,9 +1618,128 @@ function __quotedSequence(value, bytes = false) {
       const [tag, width] = code < 256 ? ['x', 2] : code < 65536 ? ['u', 4] : ['U', 8];
       parts.push('\\' + tag + code.toString(16).padStart(width, '0'));
     } else parts.push(ch);
+    if (emit && parts.length >= 512) {
+      emit(parts.join(''));
+      parts.length = 0;
+    }
   }
   parts.push(quote);
-  return parts.join('');
+  const tail = parts.join('');
+  if (emit) emit(tail);
+  else return tail;
+}
+// Match the reference host's shortest round-trip representation. Scientific
+// notation changes the byte cost as well as the spelling of these magnitudes.
+function __stdoutFloat(value) {
+  if (Object.is(value, -0)) return '-0.0';
+  if (Number.isNaN(value)) return 'nan';
+  if (value === Infinity) return 'inf';
+  if (value === -Infinity) return '-inf';
+  const magnitude = Math.abs(value);
+  if (magnitude >= 1e16 || (magnitude !== 0 && magnitude < 1e-4)) {
+    const [digits, exponent] = value.toExponential().split('e');
+    return digits + 'e' + exponent[0] + exponent.slice(1).padStart(2, '0');
+  }
+  return String(value) + (Number.isInteger(value) ? '.0' : '');
+}
+// Emit only complete records. A local check never spends the shared balance:
+// the broker still charges the final UTF-8 record after argument evaluation.
+function __stdoutText(root) {
+  const active = new Set(), chunks = [];
+  let pending = '', size = 1n; // final LF
+  function check(extra) {
+    if (size + BigInt(extra) > __stdoutBytesLeft) __stop('stdout byte limit exceeded');
+  }
+  function emit(text) {
+    check(text.length);
+    const bytes = Buffer.byteLength(text, 'utf8');
+    check(bytes);
+    size += BigInt(bytes);
+    pending += text;
+    if (pending.length >= 4096) { chunks.push(pending); pending = ''; }
+  }
+  function* visit(value, nested) {
+    if (typeof value === 'string') {
+      if (nested) {
+        check(value.length + 2);
+        __quotedSequence(value, false, emit);
+      } else emit(value);
+      return;
+    }
+    if (typeof value === 'number') { emit(__stdoutFloat(value)); return; }
+    if (typeof value === 'function') { emit('<callable>'); return; }
+    const nominal = __nominalValues.get(value);
+    const immutable = __immutableSequences.get(value);
+    const result = __resultValues.get(value);
+    if (immutable?.kind === 'bytes') {
+      check(immutable.items.length + 3);
+      emit('b');
+      __quotedSequence(immutable.items, true, emit);
+      return;
+    }
+    if (nominal?.kind === 'struct') {
+      if (active.has(value)) { emit(nominal.name + '(...)'); return; }
+      active.add(value);
+      emit(nominal.name + '(');
+      let first = true;
+      for (const [name, item] of nominal.record) {
+        __step('struct display');
+        if (!first) emit(', ');
+        first = false;
+        emit(name);
+        emit('=');
+        yield item;
+      }
+      emit(')');
+    } else if (result) {
+      if (active.has(value)) { emit('...'); return; }
+      active.add(value);
+      emit(result.ok ? 'result ok(' : 'result err(');
+      yield result.payload;
+      emit(')');
+    } else if (value instanceof Map) {
+      if (active.has(value)) { emit('{...}'); return; }
+      active.add(value);
+      emit('{');
+      let first = true;
+      for (const [key, item] of value) {
+        if (!first) emit(', ');
+        first = false;
+        yield key;
+        emit(': ');
+        yield item;
+      }
+      emit('}');
+    } else if (immutable || Array.isArray(value) || value instanceof __GuestSet) {
+      const set = value instanceof __GuestSet;
+      const left = immutable ? '(' : set ? 'set([' : '[';
+      const right = immutable ? ')' : set ? '])' : ']';
+      if (active.has(value)) { emit(left + '...' + right); return; }
+      active.add(value);
+      emit(left);
+      let first = true;
+      for (const item of immutable ? immutable.items : value) {
+        if (immutable) __step('tuple display');
+        if (!first) emit(', ');
+        first = false;
+        yield item;
+      }
+      if (immutable?.items.length === 1) emit(',');
+      emit(right);
+    } else {
+      emit(__display(value));
+      return;
+    }
+    active.delete(value);
+  }
+  const stack = [visit(root, false)];
+  while (stack.length) {
+    const next = stack[stack.length - 1].next();
+    if (next.done) stack.pop();
+    else stack.push(visit(next.value, true));
+  }
+  chunks.push(pending);
+  return chunks.join('');
 }
 function __displayImmutable(value, record, active) {
   if (record.kind === 'bytes') return 'b' + __quotedSequence(record.items, true);

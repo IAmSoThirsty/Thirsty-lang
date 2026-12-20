@@ -2,8 +2,8 @@
 
 ## Supported Versions
 
-Thirsty-Lang 0.9.1 is the supported alpha release. Security updates apply to the
-latest release. In 0.9.1 the CLI, REPL and embedding interpreter require
+This policy covers the Thirsty-Lang 0.9.24 source and packages. Security updates
+apply to the latest release. The CLI, REPL and embedding interpreter require
 governance by default. Upgrade older installations to use these controls.
 
 The reference interpreter enforces exclusive logical execution and finite
@@ -34,7 +34,7 @@ directives are rejected, expiry can never grant `ALLOW`, and proof authority is
 
 | Version           | Supported          |
 | ----------------- | ------------------ |
-| 0.9.1             | :white_check_mark: |
+| 0.9.24            | :white_check_mark: |
 | 0.9.0 and earlier | :x:                |
 
 ## Reporting a Vulnerability
@@ -88,7 +88,7 @@ priority attention:
   replay, revocation, time, and persistence controls
 
 The top-level `governance/` tree and `src/psia` are repository-local surfaces;
-the 0.9.1 Python distribution excludes them from its installed security boundary.
+the 0.9.24 Python distribution excludes them from its installed security boundary.
 
 ## Offensive Threat Model
 

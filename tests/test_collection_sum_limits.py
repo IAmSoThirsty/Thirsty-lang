@@ -70,8 +70,17 @@ def test_oversize_input_or_intermediate_sum_is_terminal(tmp_path, values):
         IMPORT + "drink accumulate = c.sum\n"
         f'spillage {{ pour accumulate({values}) }} error {{ pour "caught" }}\n'
         'pour "escaped"\n',
-        units=2 if values.startswith(("c.bytes(", "c.tuple(")) else 0,
+        units=2 if values.startswith(("c.bytes(", "c.tuple(", "c.set(")) else 0,
         error=INTEGER_BIT_LIMIT_ERROR,
+    )
+
+
+def test_set_construction_can_stop_before_integer_overflow(tmp_path):
+    run_sum(
+        tmp_path,
+        IMPORT + 'spillage { pour c.sum(c.set([6, 10])) } error { pour "caught" }\n',
+        units=1,
+        error=TOTAL_SEQUENCE_LIMIT_ERROR,
     )
 
 
@@ -98,7 +107,7 @@ spillage { c.sum([true]) } error { pour "bad number" }
 spillage { c.sum(["1"]) } error { pour "bad text" }
 spillage { c.sum({"one": 1}) } error { pour "bad input" }
 """,
-        units=5,  # Only the two-byte and three-element input conversions.
+        units=7,  # Two bytes, two distinct set members and three tuple elements.
         output="0\n15\n15\n7\n16.5\nbad number\nbad text\nbad input\n",
     )
 

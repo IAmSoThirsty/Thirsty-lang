@@ -1,8 +1,10 @@
 """Coverage for small leaf modules: console, package __init__, token,
 diagnostics."""
 
-import importlib
+import shutil
+import subprocess
 import sys
+from pathlib import Path
 
 from utf.thirsty_lang.diagnostics import (
     Diagnostic,
@@ -40,19 +42,35 @@ def test_package_main(monkeypatch, capsys):
     assert "usage" in capsys.readouterr().out.lower()
 
 
-def test_version_fallback(monkeypatch):
-    import importlib.metadata as md
+def test_version_fallback(tmp_path):
+    import utf
 
-    import utf.thirsty_lang as tl
-
-    def boom(_name):
-        raise RuntimeError("not installed")
-
-    monkeypatch.setattr(md, "version", boom)
-    importlib.reload(tl)
-    assert tl.__version__ == "0.9.23"
-    monkeypatch.undo()
-    importlib.reload(tl)  # restore real metadata version
+    # An unpacked runtime has neither a source manifest nor wheel metadata.
+    shutil.copytree(
+        Path(utf.__file__).parent,
+        tmp_path / "utf",
+        ignore=shutil.ignore_patterns("__pycache__"),
+    )
+    subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-B",
+            "-c",
+            """
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd()))
+import utf.thirsty_lang as tl
+from utf.tarl.lsp import PACKAGE_VERSION
+assert Path(tl.__file__).is_relative_to(Path.cwd())
+assert tl.__version__ == "0.9.24"
+assert PACKAGE_VERSION == tl.__version__
+""",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
 
 
 # --- token ----------------------------------------------------------------

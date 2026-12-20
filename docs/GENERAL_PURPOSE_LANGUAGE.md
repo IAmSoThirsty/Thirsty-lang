@@ -1,12 +1,22 @@
 # General Purpose Language
 
-Thirsty-Lang 0.9.1, 18 November 2026. This reference describes the language
+Thirsty-Lang 0.9.24, 15 December 2026. This reference describes the language
 contracts shared by the checker and interpreter, the installed workloads and
 the subset available on the governed Node host. The reference runtime enforces
 typed mutable aliases and cooperative execution limits. Both hosts provide
 one-use signed stdout shields. [Development plan](DEVELOPMENT_PLAN.md) ·
 [Implementation qualification](operations/LANGUAGE_DEVELOPMENT_QUALIFICATION_20261118.md) ·
 [Shield contract](DEFENSIVE_COMPARTMENTS.md)
+
+## Identifying the running build
+
+`thirsty --version` and `tarl-lsp --version` identify the imported language
+package. A wheel uses its own installation record. A source checkout or
+editable install uses the version in its adjacent `pyproject.toml`. When
+ownership is ambiguous or the version is unavailable, both use the version
+stamped into the code. Generated documentation, the Chimera release resource
+and browser launchers use the same value. A browser launcher also checks the
+installed runtime's source fingerprint before running a program.
 
 ## Execution control: M4.1
 
@@ -479,14 +489,47 @@ right value after evaluating both operands. An unknown callable remains dynamic.
 
 M3.4 initially checked direct nominal constructor names and kept ambiguous
 constructor aliases and Task/cascade operands gradual. The M3.5 rules below
-replaces those constructor and awaited-result limitations with explicit types.
+replace those constructor and awaited-result limitations with explicit types.
 
-The descriptor API also compares `TypeVariable` names consistently: equal
-names match, different names do not assign and join to `Any`. This is descriptor
-consistency, with no quantified generic functions or whole-program type-soundness
-guarantee. Source callable annotations are described below.
-Mixed callable/noncallable heterogeneous joins and unknown values still become
-`Any`; container mutation through aliases can still escape annotation checks.
+The descriptor API compares `TypeVariable` names. Equal names match. Different
+names are incompatible for assignment and their join preserves both descriptors
+in `ValueChoice`. Quantified generic functions remain separate work.
+
+### Choosing a pipeline stage
+
+A collection can contain a function and an ordinary value. A read with a
+variable index or a loop binding retains both possibilities. Calling the read
+directly produces E031 when a known alternative cannot be called. A type test
+can rule out that alternative for an immutable local binding.
+
+~~~thirsty
+glass triple(n: Int) -> Int { return n * 3 }
+drink stages = [triple, "text"]
+for selected in stages {
+    drink piped: Int = 4 |> selected
+    pour piped
+    pour 4 -> selected
+    thirsty (selected is String) {
+        pour selected + "!"
+    } hydrated {
+        pour selected(4)
+    }
+}
+~~~
+
+The function iteration prints `12` three times. The string iteration prints
+`4`, `text` and `text!`. With a noncallable stage, `|` and `|>` keep the
+input and `->` selects the stage itself. The first result can be assigned to
+`Int`. The arrow result can be either `Int` or `String`.
+
+Every possible callable must accept the input. A wrong argument type produces
+E021. A wrong number of arguments produces E030. Its message uses a name or
+an expression category. It omits the function body and subscript keys. The
+CLI can still display the source line at the error location.
+
+An explicit `Any` can defer a callability check to the host. Both hosts fail
+at the call if the actual value is a string. A mutable binding can change after
+a guard, so the checker keeps its alternatives.
 
 ### Source callable annotations
 
@@ -512,7 +555,7 @@ runtime. Use an explicit result declaration when the caller requires a concrete
 type, including on lambdas. Untyped inputs accept any value. An annotation may
 contain other callable annotations, typed containers, or nominal types.
 
-On the reference host, a bound fountain method's signature starts with the first
+On both hosts, a bound fountain method's signature starts with the first
 explicit argument after the receiver. A fountain constructor with at most one
 initializer has result type `Any` in a callable annotation.
 
@@ -556,17 +599,17 @@ through immutable local aliases.
 
 ### Runtime arity
 
-Runtime positional arity is exact for ordinary functions, lambdas, morphs,
-governed functions, bound fountain methods, and fountain constructors. Missing
-or excess arguments raise `TypeError` before parameter binding, body execution,
+Runtime calls must supply the required parameters of functions, lambdas, morphs,
+governed functions, bound fountain methods and fountain constructors. Missing
+required or excess arguments raise `TypeError` before binding, body execution,
 contract predicates, or function-policy evaluation. Caller expressions still
 evaluate once in their existing order before entering the callable; an arity
 error does not undo argument effects. Fountain initialization checks the explicit
 argument count before field defaults, excludes a leading `self` receiver, and
 requires zero arguments when no initializer exists. The implicit `this` receiver
 continues to work. Struct construction retains its exact field-count check.
-This does not add default or named arguments or validate foreign Python callable
-signatures on behalf of the host.
+Named arguments bind to the corresponding declared parameters. Omitted optional
+arguments use their defaults. Foreign Python signatures depend on host metadata.
 
 M3.5 also rejects duplicate parameter names: the checker reports E010 for
 functions, lambdas, morphs, and methods; runtime binders raise `TypeError`
@@ -629,8 +672,9 @@ Known ordinary calls, `new`, `|`/`|>`, and `->` check the same signatures.
 `FunctionUnionType` may retain function and constructor alternatives; every
 alternative must accept the argument count and types, and returns are joined.
 This remains one selected callable, without overload dispatch. Instance pipe
-fallbacks remain unchanged. Fountain types, explicit `Any`, foreign values, and
-mixed callable/noncallable joins retain their documented gradual limits.
+fallbacks remain unchanged. A [mixed pipeline stage](#choosing-a-pipeline-stage)
+retains the result of each possible path. Explicit `Any` and unknown foreign
+values can still defer checks to the host.
 
 The type of `cascade expression` is now the expression's awaited result. For
 example, cascading a known `Int`-returning function yields `Int`; a known
@@ -1043,6 +1087,23 @@ Import with `import "thirst::collections" as c`. Arguments are positional.
 | `group_by(fn, values)` | Ordered dictionary of lists keyed by a callback result |
 | `sum(values)` | Sum finite Int/Float values; bool and non-finite results are rejected |
 
+### Standard module dictionaries
+
+An import binds a new dictionary. For example, `keys` on `thirst::tasks`
+returns `join`, `ready`, `cancel`, `wait_any` and `wait_all` in that order
+on both hosts. The matching entries of `values` and `items` refer to the
+same functions. Looking one up through a copy preserves its permission
+checks. Use names when selecting operations across hosts. A member
+available only on the reference host can shift later positions.
+
+The [module inventory](THIRSTY_LANG_UTF_101.md#81-imports) lists the
+shared modules and the reference-only members. For file writes, use
+`write_file_atomic` or `write_bytes_atomic` with a permitted target.
+Rebuild ordinary governed JavaScript and renew any artifact signatures
+after upgrading from the earlier Node export order.
+
+### Collection limits
+
 Tuple, bytes, and ordered-set construction prevents structural mutation of that
 container. Copying is shallow: a tuple can still refer to a mutable list.
 Native dictionaries have a [1,000,000-key ceiling](EXECUTION_CONTROL.md#dictionary-capacity).
@@ -1145,6 +1206,32 @@ that name for a type alias or alias parameter, choose a different name.
 Numeric duplicates keep the first representative. The expression
 `c.set([true, 1])` satisfies `Set[Bool]` and fails `Set[Int]`. Use a list of
 serializable values to send set members across a JSON or policy boundary.
+
+### Ordered set costs
+
+Every new ordered set spends one unit of the shared sequence allowance
+per distinct member. Building a new set from an existing set costs one
+unit per retained member again. Union, intersection and difference
+charge the members of the result. Members excluded by the operation
+and repeated values use no additional result slots.
+
+~~~thirsty
+import "thirst::collections" as c
+drink left = c.set([1, 1, 2])
+drink right = {n for n in [2, 3, 3]}
+drink both = c.set_union(left, right)
+drink common = c.set_intersection(left, right)
+drink only_left = c.set_difference(left, right)
+pour size(both)
+pour size(common)
+pour size(only_left)
+~~~
+
+The two inputs cost two units each. The results cost three, one and
+one, for a total of nine. With `--max-total-sequence-units 9` the example
+prints 3, 1 and 1 on separate lines. With eight units it stops before
+printing. Both runs need a policy allowing the import and standard
+output, plus the host authority to print.
 
 ### Testing membership
 
@@ -1951,6 +2038,68 @@ A fountain uses identity equality and displays as `<Name fountain>`.
 Field names must be unique within a fountain. Annotated fields check
 assignments, including when the value is dynamic. An unset field starts at `none`.
 Use a policy-bound Node build to compile fountains.
+
+## Checking fountain constructor arguments
+
+A stable factory carries the parameter types from its own declaration. The
+checker excludes the receiver, matches named inputs to parameters and honors
+defaults. You can call the factory directly, use `new` or pass a single value
+through a pipeline. The same checks follow immutable aliases and stable source
+module exports. A function can refer to a later fountain whose parameter
+type names an immutable alias declared before that fountain. The alias
+stays local to the declaration during this check. It does not become
+available to ordinary expressions earlier in the program.
+
+~~~thirsty
+fountain Ticket {
+    number: Int = 0
+    glass init(self, base: Int, offset: Int = 1) {
+        this.number = base + offset
+    }
+}
+drink issue = Ticket
+drink first: Ticket = new Ticket(offset: 3, base: 4)
+drink nextTicket = 9 |> issue
+pour first.number
+pour nextTicket.number
+~~~
+
+The first ticket prints `7` because the names select the parameters even in
+reverse order. The pipeline prints `10` because the omitted offset defaults to
+one. Calling `issue()` reports E030. Passing `"9" |> issue` reports E021.
+An unknown argument such as `issue(cost: 2)` reports E901.
+
+## Passing a factory as a value
+
+`Item` creates an instance when called. Passing `Item` itself to a
+parameter of type `Item` reports E021 with `Constructor[Item]` in the
+diagnostic. For a zero-argument factory use `Callable[Any]` to pass the
+factory, then check the result as it enters the typed binding.
+
+~~~thirsty
+fountain Item {}
+drink Factory = Item
+glass create(make: Callable[Any]) -> Item {
+    drink value: Item = make()
+    return value
+}
+drink first: Item = create(Factory)
+drink second: Item = Factory()
+pour [first, second]
+~~~
+
+With stdout allowed both hosts print `[<Item fountain>, <Item fountain>]`.
+The callback contract uses the initializer's explicit parameter types
+and an `Any` result on both hosts. A direct call through the immutable
+alias has the declared instance type. In `[Factory for Factory in [first]]`
+the loop variable supplies the instance. In `[Factory for n in [1]]`
+the outer name supplies the constructor. Only the first expression can
+initialize a `Reservoir[Item]` directly.
+
+The checker keeps explicit `Any` and mutable factory references dynamic.
+Both runtime hosts still check the actual inputs before evaluating field
+defaults. A factory stored behind a callable annotation follows that
+annotation's own contract. Field access and detached methods remain gradual.
 
 ## Named fountain instance types
 
@@ -3285,12 +3434,44 @@ verified JavaScript bytes intact. The host deadline includes time at a
 breakpoint. Quitting ends the paused execution before the next statement can
 run. Governed `sip` continues to use the program's standard input.
 
+### Displaying records and functions
+
+```thirsty
+struct Row { name: String
+count: Int }
+glass identify(n: Int) -> Int { return n }
+drink row = new Row("water", 4)
+pour [row, row]
+pour identify
+```
+
+With an allowing stdout policy, both ordinary hosts print these two lines.
+
+```text
+[Row(name='water', count=4), Row(name='water', count=4)]
+<callable>
+```
+
+The repeated row spends space twice. Both hosts print `0.000001` as
+`1e-06`, which spends six bytes with the final newline. They preserve
+`-0.0` and the `.0` on a fixed integral float.
+A function value displays as a label.
+The output omits the reference environment, function addresses and generated
+JavaScript. Use a serialization codec for machine-readable records. The
+[stdout budget](EXECUTION_CONTROL.md#formatting-a-record-within-the-remaining-allowance)
+covers the complete formatted line. Rebuild ordinary governed JavaScript
+and refresh any artifact signatures before running it with this compiler.
+
 ### Stdout receipts
 
 Audited ordinary reference and Node runs record a stdout intent linked to
-the exact stored TARL ALLOW proof before writing. The reference host checks
-permission before evaluating a `pour` operand and checks again at
-publication. Reference logging and test-reporting imports use the same
+the exact stored TARL ALLOW proof before writing. Both hosts check
+permission before evaluating a `pour` operand and check again at
+publication. The verified Node launcher can reuse the
+[stdout process](EXECUTION_CONTROL.md#ordinary-node-stdout) within one run.
+Each write requires fresh authorization and a separate receipt when audited.
+The broker flushes the record directly to stdout. Losing a reply stops the
+run without retrying that write. Reference logging and test-reporting imports use the same
 journal with their existing policy targets. Time-bound approvals must
 remain live after intent storage. The journal contains identifiers,
 timestamps, and status. Output text stays out of it.
@@ -3957,11 +4138,32 @@ continuation. The checker assumes loops can be skipped. A nested function's
 body establishes assignments for its own reads. The enclosing code can
 establish its own assignment or check an immutable snapshot for `none`.
 
-The reference and governed Node hosts enforce supported scalar, nominal,
-and collection contracts on writes to typed bindings declared without
-initializers. This covers writes through captured mutable bindings and
-dynamic values. In strict mode, each
-declaration requires an initializer. On the reference host, a successful
+### Checking initializers and captured writes
+
+The reference and governed Node hosts apply a binding's declared type to
+its initializer and later writes. This includes a write from a function
+that captures a mutable binding. The host evaluates the input once before
+checking its type. A rejected value leaves the previous binding in place.
+Any effects from evaluating the input have already occurred.
+
+```thirsty
+drink mut limit: Int = 5
+glass change(value: Any) {
+    limit = value
+}
+spillage { change("wrong") } error { pour "rejected" }
+pour limit
+change(8)
+pour limit
+```
+
+The program prints `rejected`, `5` and `8`. The `Any` parameter accepts the
+string, then the assignment to `limit` fails. The handler runs and the
+previous integer is still available. The next call supplies an integer and
+changes the binding. The same check applies to nominal values. Two structs
+with identical fields still have distinct declaration identities.
+
+In strict mode, each declaration requires an initializer. On the reference host, a successful
 `sip` into a mutable String binding establishes its assignment after the
 host admits the stdin read.
 
@@ -4210,14 +4412,26 @@ drink family = @"\u{1F469}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}"
 drink sample = @"e\u{301}" + family + @"\u{1F1FA}\u{1F1F8}"
 drink total: Int = grapheme.count(sample)
 drink parts: Reservoir[String] = grapheme.split(sample)
+drink select: Callable[String, Int, Int, String] = grapheme.slice
+drink middle: String = select(sample, 1, -1)
 ~~~
 
 The example counts three clusters. Split returns the original spelling of
-each cluster, in order. Empty input yields zero or an empty list. Both
-operations accept at most 1 MiB of well-formed UTF-8 text and charge one
-step per block of up to 256 Unicode scalars scanned. Split limits the
-result to 65,536 parts. Count processes the same boundaries without
-building a list and accepts inputs containing more clusters.
+each cluster, in order. The slice selects the entire family emoji, including
+its joiners. No operation normalizes the text.
+
+`grapheme.slice(text, start, stop)` returns a String. Both positions are
+required integers. Positions start at zero and exclude the stop position.
+Negative positions count back from the end. Positions outside the text
+clamp to its ends. Empty and reversed intervals return the empty string.
+The split, count and slice functions also support typed callable bindings.
+
+All three accept up to 1 MiB of well-formed UTF-8 input. Each scan costs
+one step per started block of 256 Unicode scalars. Split returns at most
+65,536 parts. Count and slice stream boundaries without collecting a list
+and accept more clusters. Slice scans the full input once, or twice if
+either position is negative. It reserves only the UTF-16 units of the
+selected text before copying it.
 
 The policy must allow the `thirst::grapheme` import. The namespace can be
 used in functions with an empty effect bound after import. Node invokes

@@ -35,8 +35,9 @@ fountain Meter {
     }
 }
 drink ctor = Meter
-spillage { ctor("bad"); pour "accepted" } error { pour "rejected" }
-spillage { ctor(offset: "bad"); pour "accepted" } error { pour "default rejected" }
+drink invalid: Any = "bad"
+spillage { ctor(invalid); pour "accepted" } error { pour "rejected" }
+spillage { ctor(offset: invalid); pour "accepted" } error { pour "default rejected" }
 drink first = new Meter(start: 10)
 drink second = ctor(offset: 20)
 drink read: Callable[Int, Int] = first.read

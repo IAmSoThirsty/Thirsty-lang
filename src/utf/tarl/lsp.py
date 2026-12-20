@@ -25,14 +25,14 @@ import logging
 import sys
 import threading
 from dataclasses import replace
-from importlib.metadata import PackageNotFoundError, version
 
+from utf._version import PACKAGE_VERSION as _package_version
 from utf.lsp_transport import write_message as _write_message
 
-try:
-    PACKAGE_VERSION = version("thirsty-lang")
-except PackageNotFoundError:  # source checkout before installation
-    PACKAGE_VERSION = "0.9.23"
+if _package_version is None:
+    PACKAGE_VERSION = "0.9.24"
+else:
+    PACKAGE_VERSION = _package_version
 
 log = logging.getLogger(__name__)
 

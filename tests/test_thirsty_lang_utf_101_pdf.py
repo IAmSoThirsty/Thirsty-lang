@@ -66,6 +66,38 @@ def test_inline_code_keeps_operators_and_markdown_literals_opaque():
     )
 
 
+def test_local_heading_links_stay_in_their_source_document(tmp_path: Path):
+    from pypdf import PdfReader
+    from reportlab.platypus import NextPageTemplate, PageBreak, Paragraph
+
+    register_fonts()
+    styles = make_styles()
+    renderer = MarkdownRenderer(styles)
+    output = tmp_path / "anchors.pdf"
+    document = CanonicalDocTemplate(str(output), load_manifest(MANIFEST), "0" * 64)
+    story = [Paragraph("Cover", styles["Body"]), NextPageTemplate("portrait")]
+    for name in ("left", "right"):
+        part = renderer.heading(name, 0, "PartTitle")
+        source = MANIFEST.parent / f"{name}.md"
+        body = renderer.render_markdown(
+            "# Local guide\n\n[Start](#local-guide) [Second](#read%2D1)\n\n"
+            "## Read\n\nFirst passage.\n\n## Read\n\nSecond passage.",
+            source,
+            skip_first_h1=True,
+            part=part,
+        )
+        story.extend([PageBreak(), part, *body[:-2], PageBreak(), *body[-2:]])
+    document.build(story)
+    pages = PdfReader(output).pages
+    assert len(pages) == 5
+    for index in (1, 3):
+        page = pages[index]
+        links = [item.get_object() for item in page["/Annots"]]
+        assert len(links) == 2
+        assert links[0]["/Dest"][0] == page.indirect_reference
+        assert links[1]["/Dest"][0] == pages[index + 1].indirect_reference
+
+
 def test_thirsty_code_preserves_tokens_and_rejects_lossy_rendering():
     example = 'pour @"\\u{1F4A7}"\n// café — unchanged'
     assert wrap_code(example, language="thirsty") == example
@@ -385,7 +417,7 @@ def test_adjacent_wide_tables_do_not_insert_a_blank_portrait_page(
 
 def test_manifest_is_complete_and_repository_confined():
     config = load_manifest(MANIFEST)
-    assert config.software_version == "0.9.23"
+    assert config.software_version == "0.9.24"
     assert len(config.documents) >= 14
     paths = {
         document.path.relative_to(ROOT).as_posix() for document in config.documents
@@ -514,7 +546,7 @@ def test_embedded_docs_report_the_package_version(tmp_path: Path):
         text=True,
     )
     generated = (output / "index.html").read_text(encoding="utf-8")
-    assert "v0.9.23" in generated
+    assert "v0.9.24" in generated
     assert "v1.0.0" not in generated
     assert "tarl-lsp" in generated
     assert "Documentation:" in completed.stdout

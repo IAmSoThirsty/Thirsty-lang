@@ -1,6 +1,6 @@
 # Thirsty-Lang Language Specification
 
-**Version:** Thirsty-Lang 0.9.1
+**Version:** Thirsty-Lang 0.9.24
 **Copyright:** 2026 Thirsty's Projects LLC (Apache 2.0)
 
 This is the concise normative family specification. For the integrated
@@ -369,6 +369,14 @@ sequence units per entry respectively before copying. An item is an
 immutable two-element tuple. Building a dictionary from pairs consumes
 one execution step per visited pair plus any nested key traversal.
 
+Each successful standard-library import creates a fresh dictionary in
+the module's declared export order. Governed Node omits unsupported
+members and preserves the relative order of the remaining functions.
+The same order governs `keys`, `values`, `items` and dictionary display.
+A copied function retains its action and target checks. Mutating one
+dictionary leaves earlier snapshots and later imports independent.
+Source-file namespaces keep their separate read-only rules.
+
 In `thirst::collections`, `zip` reserves one list slot per row and one
 tuple slot per cell before copying the shortest input length. With no
 inputs the result is empty. `flatten` charges one slot per emitted leaf,
@@ -426,6 +434,17 @@ Dynamic `Any` retains runtime/native-key behavior. An annotation is
 retained for later assignment checks even without an initializer. A delayed
 typed binding begins as `none` in the Core runtime. The checker requires a
 definite assignment before a typed read.
+
+On the reference and governed Node hosts a declared scalar, nominal or
+collection type applies to the initializer and every subsequent assignment
+to that binding. The host evaluates the right-hand side once, then checks
+the value before installing or replacing the binding. A failed write raises
+a type error and preserves the previous binding. Effects already performed
+while evaluating the expression remain. This rule applies to captured
+assignments and values passed through `Any`. An explicit `Any` destination
+remains dynamic. Integer values can satisfy `Float` and booleans cannot
+satisfy `Int`.
+
 The local development checker reports `E026` for unresolved annotation names
 and unrecognized generic constructors in checked source. Bare built-in
 wrappers use `Any` for omitted arguments, such as `Reservoir[Any]` for
@@ -498,15 +517,16 @@ must satisfy every alternative's arity and parameter types; the result type
 joins the alternatives' returns. There is no overload dispatch. Arity and
 argument mismatches report E030 and E021 respectively.
 
-Runtime calls require exact positional arity for ordinary functions, lambdas,
-morphs, governed functions, bound fountain methods, and fountain constructors.
+Runtime calls to ordinary functions, lambdas, morphs, governed functions,
+bound methods and fountain constructors must supply every required parameter.
+Parameters with defaults may be omitted.
 Argument expressions retain their source evaluation order before callable entry.
 The arity check then precedes parameter binding, body/contract execution, and
 function-policy evaluation. Fountain construction checks before field defaults;
 a leading `self` receiver is implicit in the caller's argument count, and no
-initializer means zero arguments. Missing or excess arguments raise `TypeError`.
-Struct construction keeps its existing exact field-count contract. These rules
-do not add default/named arguments or a foreign-callable signature guarantee.
+initializer means zero arguments. Missing required arguments and excess
+arguments raise `TypeError`. Struct construction requires every declared field.
+Foreign callables depend on host signature metadata.
 
 M3.5 rejects duplicate parameters in functions, lambdas, morphs, and methods
 with E010. Runtime binders raise `TypeError` before binding, contracts, or body
@@ -523,10 +543,15 @@ With a known function or callable choice on the right, both `left | right` and
 `left -> right` are checked as calls with one argument and use the callable's
 result type. Both operands evaluate once, left to right. Their noncallable
 fallbacks remain distinct: `|` returns the left value and `->` the right value.
-Unknown callables remain dynamic. `TypeVariable` descriptors match by name;
-different names do not assign and join to `Any`. Callable annotation syntax,
-lambda signature inference, and quantified generics are not introduced.
-Mixed callable/noncallable common types still fall back to `Any`.
+Unknown callables remain dynamic. `TypeVariable` descriptors match by name.
+Different names are incompatible for assignment and join as a `ValueChoice`.
+Source `Callable` annotations and inference for directly invoked lambdas are
+supported. Quantified generic functions remain open.
+
+A known callable joined with a known noncallable retains both alternatives.
+Calling the mixed value directly reports E031. A proven type guard can narrow
+an immutable binding before invocation. The E030 message names the binding or
+expression category and omits nested expressions. The span identifies the call.
 
 The initial M3.4 constructor and cascade pipe fallbacks are superseded by the
 M3.5's value-identity rules below. Historical M3.4 evidence remains
@@ -563,15 +588,33 @@ Struct signatures follow declared field order/types and return their nominal
 instance type. Enum signatures take one argument and return their enum type;
 variant-value validity is checked at runtime. The existing `new name(args)`
 form and ordinary calls use the same known-signature rules. Known noncallables
-report E031; dynamic invalid calls raise `TypeError`. Fountains and unresolved
-foreign values retain their existing gradual typing.
+report E031; dynamic invalid calls raise `TypeError`. A fountain name, an immutable constructor alias, or a
+stable source-module export checks arguments against the initializer declared
+in its defining scope. Ordinary calls, `new`, and the three pipeline operators
+use that signature. A leading receiver is implicit. The checker reports E030
+for an invalid argument count, E021 for incompatible inputs and E901 for an
+invalid named binding within the accepted count. The result is the declared
+instance type.
+
+As a value, a known fountain constructor is distinct from its instances.
+For example, `drink a: Item = Item` reports E021 and
+`drink a: Item = Item()` constructs the required value. A return or yield
+that supplies a constructor where an instance is required reports E023.
+The checker also checks direct projections under the lexical bindings of
+a fresh reservoir or dictionary comprehension. A callback annotation must
+match the number of explicit initializer inputs, accept the factory's
+`Any` callback result and promise only arguments the factory accepts.
+Values obtained through mutable storage, explicit `Any` or
+unresolved foreign bindings remain gradual.
 
 `FunctionUnionType` alternatives may be functions or constructors. Calls and
 known `|`/`|>`/`->` invocations must satisfy every possible signature and join
 their returns. Exact nominal-aware deduplication and callable variance still
 apply. A constructor is callable without becoming interchangeable with an
 instance. Noncallable pipe fallbacks remain: `|`/`|>` returns the left operand,
-`->` the right operand. Mixed callable/noncallable joins remain `Any`.
+`->` the right operand. For a mixed stage, the checker joins the callable
+results with the appropriate fallback type. It checks the input against
+every known callable alternative. See [choosing a pipeline stage](GENERAL_PURPOSE_LANGUAGE.md#choosing-a-pipeline-stage).
 
 `cascade expression` has the type of its awaited expression, including nested
 collections and known returned callable choices; it does not wrap that type in
@@ -654,7 +697,23 @@ Governed Node execution requires the adjacent `.thirsty` source, the installed l
 package, Node.js, the host-selected policy and a host-asserted subject. The launcher
 recompiles with that policy, compares the complete artifact and passes the verified
 bytes to Node. The canonical TARL broker authorizes source output such as `pour`
-as `write` to `stdout`. Only an explicit ALLOW permits the write. A binding
+as `write` to `stdout`. Only an explicit ALLOW permits the write.
+An ordinary `pour` checks permission before evaluating the operand and
+requires a fresh decision at publication. Reusing the stdout broker within
+a verified launch preserves both checks and the cumulative byte allowance.
+If the broker reply is lost, the host stops without replaying the write.
+Ordinary guest stdout formats a struct as `Name(field=value, ...)` in field
+order and a callable as `<callable>`. Nested strings use quoted text.
+Finite `Float` values use the shortest round-trip digits. Nonzero magnitudes
+below `0.0001` or at least `1e16` use scientific notation with a signed
+exponent of at least two digits. Other integral floats keep `.0`, including
+`-0.0`. These spellings apply to stdout and leave JSON encoding unchanged.
+Repeated aliases print in full. Cycles on the active path use an ellipsis,
+for example `Link(child=Link(...))`. The cumulative UTF-8 budget includes
+delimiters, escapes and the final LF. Exceeding it interrupts formatting
+and withholds the record. Rebuild ordinary governed JavaScript from source
+with the selected policy after this compiler change.
+A binding
 named `main` is an ordinary variable in this host. A policy can restrict
 `authority` or `authority_subject`. These bare subjects are unauthenticated.
 The host accepts scalar and flat typed reservoir annotations, including indexed reads
@@ -909,7 +968,7 @@ A version 1 frame starts with `TSGB`, followed by a one-byte version, one-byte
 flags and a two-byte big-endian payload length. The trailer contains CRC32 of
 the header and payload, then SHA-256 of those bytes and the stored CRC32.
 
-The 0.9.1 standard library exposes the single-frame UTF-8 text profile:
+The 0.9.24 standard library exposes the single-frame UTF-8 text profile:
 
 ```thirsty
 import "thirst::tscgb" as frames

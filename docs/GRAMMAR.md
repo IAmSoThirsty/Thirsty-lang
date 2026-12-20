@@ -1,6 +1,6 @@
 # Thirsty-Lang Grammar (Tier 1)
 
-**Edition:** Thirsty-Lang 0.9.1
+**Edition:** Thirsty-Lang 0.9.24
 
 **Scope:** syntax accepted by `utf.thirsty_lang.lexer.Lexer` and
 `utf.thirsty_lang.parser.Parser`
@@ -15,7 +15,7 @@ with this document.
 Several words used by higher tiers are reserved by the Tier 1 lexer. Some also
 have a Tier 1 parse form: `shield` and `detect` wrap a block; `sanitize` and
 `armor` wrap an expression; `morph` declares a callable transform; and `defend`
-records a strategy form. Version 0.9.1 implements the one-use stdout profile
+records a strategy form. Version 0.9.24 implements the one-use stdout profile
 for a governed module containing exactly one top-level `shield` block. See the
 [shield contract](DEFENSIVE_COMPARTMENTS.md) and [governance model](governance_model.md).
 
@@ -75,17 +75,27 @@ requires at least one digit after the dot.
 ### 1.3 Strings and escapes
 
 ```ebnf
-string         = double_quoted_string | single_quoted_string ;
+string         = double_quoted_string | single_quoted_string | scalar_string ;
+scalar_string  = "@" ( scalar_double | scalar_single ) ;
+scalar_double  = '"' { string_character | scalar_escape } '"' ;
+scalar_single  = "'" { string_character | scalar_escape } "'" ;
+scalar_escape  = escape | "\\r" | "\\u{" hex_digit { hex_digit } "}" ;
 double_quoted_string = '"' { string_character | escape } '"' ;
 single_quoted_string = "'" { string_character | escape } "'" ;
 
 escape         = "\\n" | "\\t" | "\\0" | "\\\\" | "\\\"" | "\\'" ;
 ```
 
-The decoded escapes in 0.9.1 are newline (`\n`), tab (`\t`), NUL (`\0`),
+An `@` immediately before the opening quote selects strict escapes. Both
+quote styles accept the ordinary escapes plus `\r` and `\u{...}`. Use one to
+six ASCII hexadecimal digits for one Unicode scalar. Surrogates, values above
+`U+10FFFF`, missing braces and unknown escapes are errors in this form.
+For example, `@"e\u{301}"` contains two code points in one grapheme cluster.
+
+In ordinary quoted strings the decoded escapes are newline (`\n`), tab (`\t`), NUL (`\0`),
 backslash (`\\`), double quote (`\"`), and single quote (`\'`). `\r` and
 hex escapes such as `\x41` are not implemented escape forms. For compatibility,
-the current lexer drops the backslash from an unknown escape and retains the
+the ordinary string lexer drops the backslash from an unknown escape and retains the
 following character; code should not rely on that fallback. Quoted strings may
 span physical lines.
 
@@ -393,7 +403,7 @@ fountain_field   = identifier [ ":" type_name ] [ "=" expression ] ;
 ```
 
 Fountain inheritance, mixin lists, and interface lists after the fountain name
-are not supported by the 0.9.1 parser. A constructor is an ordinary method
+are not supported by the 0.9.24 parser. A constructor is an ordinary method
 named `init`, written `glass init(...) { ... }`.
 
 ### 5.3 Error handling and cleanup
@@ -470,19 +480,17 @@ symbol_stmt      = "symbol" identifier [ ";" ] ;
 ## 6. Lexically reserved words
 
 ```text
-drink, let, for, strict, pure,
-pour, sip, thirsty, hydrated, thirst, quench, refill, times,
-glass, reservoir, well, of, flood, drip, evaporate, condense, fountain,
-return, parched, quenched, empty, mut, in, import, from, as,
-shield, sanitize, armor, morph, detect, defend, cascade, this, new,
-public, private, await, spillage, cleanup, finally, error, throw,
-policy, when, allow, deny, escalate, mutation, validated_canonical,
-invariant, shadow, canonical, promote, reject, governed, requires, ensures,
-enum, struct, interface, symbol, module, core, and, or, not,
-true, false, none
+drink, pour, sip, thirsty, hydrated, thirst, quench, refill, times, glass,
+reservoir, well, of, flood, drip, evaporate, condense, fountain, return,
+parched, quenched, empty, mut, in, let, for, import, from, as, shield,
+sanitize, armor, morph, detect, defend, cascade, this, new, public, private,
+await, spillage, cleanup, finally, error, throw, policy, when, allow, deny,
+escalate, mutation, validated_canonical, invariant, shadow, canonical,
+promote, reject, governed, requires, ensures, enum, struct, interface,
+symbol, module, core, strict, pure, and, or, not, true, false, none
 ```
 
-This is the complete 0.9.1 `KEYWORDS` set. Reservation does not mean that each
+This is the complete 0.9.24 `KEYWORDS` set. Reservation does not mean that each
 word starts a Tier 1 parser production. Some tokens exist for higher-tier and
 forward-compatibility work.
 

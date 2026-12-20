@@ -35,7 +35,6 @@ def test_formatter_retains_named_order_and_type_checker_binds_by_name():
         ("run(value: 1, 2)", "positional argument follows"),
         ('run("a", text: "b")', "multiple values for parameter"),
         ('run(value: 1, missing: "a")', "unknown named argument"),
-        ("run(value: 1)", "expects"),
         ('run(value: "a", text: "b")', "int"),
     ],
 )
@@ -44,6 +43,15 @@ def test_invalid_named_calls_are_diagnosed(call, diagnostic):
         "glass run(text: String, value: Int) { return text }\n" + call + "\n"
     )
     assert any(diagnostic in item.message.lower() for item in errors)
+
+
+def test_missing_named_input_reports_the_parameter_count():
+    _, errors, _ = cli._check_source(
+        "glass run(text: String, value: Int) { return text }\nrun(value: 1)\n"
+    )
+    assert [(e.code, e.message) for e in errors] == [
+        ("E030", "Call arity mismatch for run (expected 2, got 1)")
+    ]
 
 
 def test_callable_alternatives_keep_parameter_names():
